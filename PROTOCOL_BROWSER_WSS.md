@@ -17,7 +17,7 @@ it cannot silently turn that policy into unattended observation.
 
 There are two physical TLS/WebSocket connections. Connection control carries
 negotiation, observation challenges/renewals, clock exchange and cumulative
-ReceiverPressure. A separately attached video socket carries configuration,
+ReceiverPressure, and an optional confirmed remote cursor. A separately attached video socket carries configuration,
 recovery and encoded video records under one full immutable decoder binding.
 It does not invent separate QUIC stream IDs. Video retains TCP head-of-line
 blocking; the diagnostic profile is `wss_degraded_tcp_hol_dedicated`.
@@ -149,6 +149,86 @@ the original desktop owner. Neither SessionOpened nor a configured decoder
 proves a decoded or visibly presented frame. View-only readiness never creates
 an input lease. Original source/clock evidence and display deadlines remain
 required at output and final presentation.
+
+## Confirmed remote cursor
+
+The optional `browser-cursor-wss` version **1** capability requires the selected
+`display-selection` v1 catalog and Observe role. Absence preserves the existing
+view-only profile. Both peers must advertise and select it; declaring these
+records alone does not enable runtime forwarding. This capability is distinct from native
+`remote-cursor` v1; native cursor position encoding remains unchanged.
+
+After the host accepts the original FirstFrameDecoded acknowledgment, it may
+sample the confirmed pointer from the **same admitted capture source** at most
+twenty times per second. The sample time is host-monotonic microseconds taken
+before the native read. Coordinates are already relative to the captured
+display in original display pixels; global desktop origin is not subtracted
+again. A moving query retains the last confirmed position and its original
+sample time. Unsupported observation stops this lane, and outside or
+unrepresentable pointers hide the last known target without guessing a new
+location.
+
+Shapes, positions and consumption acknowledgments use the original physical
+control WSS connection. Their FRD0 header binding is the original **control**
+binding. Logical channels remain MediaConfig for CursorShape, Video for
+CursorPosition, and Control for CursorAcknowledged:
+
+| Record | Payload | Complete bytes |
+|---|---|---:|
+| CursorShape, `0x0038` | Existing canonical shape ID, dimensions, hotspot, scale, flags and checked RGBA8 bytes | At most 65,536 and the negotiated control limit |
+| Browser CursorPosition, `0x0039` | Media binding ID; complete decoder view tuple; original sample time; canonical position fields | 161 |
+| CursorAcknowledged, `0x003a` | Media binding ID; complete decoder view tuple; consumed position sequence | 132 |
+
+The view prefix contains a u32 media binding ID, the original host boot,
+OS-session, remote-session and display IDs (four 16-byte values), then geometry,
+codec configuration, recovery and viewport generations (four u64 values).
+The position appends a u64 original host sample followed by native cursor
+position fields: shape ID u32, x and y signed 32-bit values, geometry u64,
+sequence u64 and flags u8. The sequence and sample time must be nonzero, and
+the position geometry must equal the full original view. The acknowledgment
+appends only the exact consumed u64 sequence. Fixed integers use the existing
+big-endian FRD0 representation. Native v1 position records cannot parse as
+browser timed positions, or vice versa.
+
+The host reuses the bounded native cursor shape map and per-viewer cache
+mirror: sixteen shapes and 1 MiB of RGBA bytes in each cache. An image that
+exceeds this viewer's complete-record allowance selects the existing reserved
+fallback shape instead of allocating or transmitting an oversized record.
+Visibility, host-composited and pointer-lock flags retain their canonical
+meaning; only the viewer designated by those flags draws the overlay.
+
+There is at most **one** original update awaiting browser consumption. While
+that update owns the socket, newer pointer observations replace only a single
+unsent target. The client acknowledges only a structurally valid position for
+the exact original view, including valid positions already too old to draw.
+The acknowledgment is not a frame, receiver-credit, presentation, source
+freshness or input-authority receipt. Duplicate or foreign acknowledgments
+refuse. An early acknowledgment cannot release a write that has not finished.
+
+The control writer drains pending authority, clock and ordinary control records
+before taking cursor work. Both a required shape and its position share an
+absolute write deadline of original sample time plus 250 ms; obtaining a writer
+turn does not renew it. An unwritten expired update consumes its sequence but
+creates no delivered-shape receipt. Once any WSS record starts, the existing
+write custody retains cleanup through completion or terminal failure; a
+partially written record is never discarded so another record can overtake it.
+An unanswered update disables cursor forwarding for that original view after
+two seconds from its original sample. A late acknowledgment may retire that
+original receipt but cannot restart forwarding.
+
+The browser correlates the original host sample through its existing clock
+owner. Conservative age must be below 1.5 seconds and the original view must
+still be fresh, visible and focused before an overlay is exposed. Later clock
+samples, repeated sequence-bearing copies, redraws and resize callbacks cannot
+extend an observation's original deadline or revive a retired sample. Expiry,
+focus or visibility loss, stale view, session retirement and replacement hide
+the overlay. A new observation must carry a strictly newer host sample.
+
+Rendering is an independent bounded cursor canvas, clipped to the visible
+video rectangle and scaled from original display pixels. It does not retain
+VideoFrames, repaint desktop pixels, assert a native presentation witness or
+grant remote input control. Physical cursor visibility and live platform
+qualification remain separate evidence requirements.
 
 ## Receive credit and bounds
 

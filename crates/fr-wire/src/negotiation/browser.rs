@@ -8,6 +8,7 @@ use super::{Capability, Error, Message, Offer, Role, Selection};
 use fr_core::limits::{LimitOverrides, ProtocolLimits};
 
 pub mod attachment;
+pub mod cursor;
 use crate::{Kind, Record, record::Writer};
 use core::fmt;
 

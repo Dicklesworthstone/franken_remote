@@ -125,6 +125,7 @@ pub enum Kind {
     Progress = 0x0037,
     CursorShape = 0x0038,
     CursorPosition = 0x0039,
+    CursorAcknowledged = 0x003a,
     Key = 0x0040,
     Button = 0x0041,
     Pointer = 0x0042,
@@ -206,6 +207,7 @@ impl Kind {
             0x0037 => Ok(Self::Progress),
             0x0038 => Ok(Self::CursorShape),
             0x0039 => Ok(Self::CursorPosition),
+            0x003a => Ok(Self::CursorAcknowledged),
             0x0040 => Ok(Self::Key),
             0x0041 => Ok(Self::Button),
             0x0042 => Ok(Self::Pointer),
@@ -245,7 +247,7 @@ impl Kind {
         match self {
             Self::Recovery => Some(Channel::Recovery),
             Self::Fragment | Self::CursorPosition => Some(Channel::Video),
-            Self::Repair => Some(Channel::Control),
+            Self::Repair | Self::CursorAcknowledged => Some(Channel::Control),
             Self::Progress
             | Self::DecoderConfiguration
             | Self::DecoderConfigured

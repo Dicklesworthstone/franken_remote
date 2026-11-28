@@ -383,6 +383,7 @@ the lease. These are policy starting points, not input latency claims.
 | 0x0037 | MediaProgress | H→V / media-config | C | Latest announced frame, dependency/size metadata, source-observation scope/time, pipeline state; A; bounded progress even before idle |
 | 0x0038 | CursorShape | H→V / media-config | C | Shape ID, dimensions, checked RGBA8 bytes, hotspot/scale/visibility/composited owner; A; no unknown-shape allocation |
 | 0x0039 | CursorPosition | H→V / video | D datagram / C WSS | Shape ID, position, geometry/viewport, sequence; A; confirmed host state only; never an input command |
+| 0x003a | CursorAcknowledged | V→H / control | C | Optional browser-cursor-wss v1; exact original media view and consumed cursor sequence; no input, presentation or freshness evidence |
 
 ### Input
 
