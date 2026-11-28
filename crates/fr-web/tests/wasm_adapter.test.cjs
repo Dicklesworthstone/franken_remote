@@ -69,12 +69,13 @@ function noAuthority(adapter) {
 // the fixed offer-role field at offset 33. These are test fixtures, not JS wire
 // implementation for the application.
 const OBSERVER_HELLO = Buffer.from((`
-    46524430 0000 0001 00000000 000000e9 00000000 00000000
+    46524430 0000 0001 00000000 00000104 00000000 00000000
     00000001 0000 03 0000 00
     00010000 00100000 000aa555 00002000 0000000001000000
-    04 0000000000200000 00000006
+    04 0000000000200000 00000007
     00000012 62726f777365722d637572736f722d777373 0001 00
     00000016 62726f777365722d6c6f63616c2d617070726f76616c 0001 00
+    00000014 62726f777365722d7265636f766572792d777373 0001 00
     00000011 62726f777365722d766964656f2d777373 0001 01
     00000011 636c6f636b2d636f7272656c6174696f6e 0001 01
     00000011 646973706c61792d73656c656374696f6e 0001 00
@@ -142,11 +143,11 @@ function approvalOpened(selected, request = 13) {
     ]));
 }
 function openedDesktop(adapter, synchronize = true, displayOptions = {}) {
-    const { legacy = false, cursor = true, displays = [displayFixture.FIRST], index = 0 } = displayOptions;
+    const { legacy = false, cursor = true, recovery = true, displays = [displayFixture.FIRST], index = 0 } = displayOptions;
     const attempt = adapter.begin("observer", 1);
     adapter.acceptBootstrap(attempt, bootstrap(), 2);
     adapter.clientHello(attempt, 3);
-    adapter.receiveControl(attempt, displayFixture.capabilities(OBSERVER_HELLO, { legacy, cursor }), 4);
+    adapter.receiveControl(attempt, displayFixture.capabilities(OBSERVER_HELLO, { legacy, cursor, recovery }), 4);
     const selected = adapter.takeControl(attempt, 4.1);
     assert.equal(kind(selected), 3);
     adapter.controlQueued(attempt, 4.2);
@@ -666,7 +667,7 @@ test("superseded receive allocations release full credit without a decoder callb
 test("the actual module exposes versioned Rust bindings and linear memory", () => {
     assert.ok(rawExports.memory instanceof WebAssembly.Memory);
     assert.equal(typeof rawExports.browseradapter_new, "function");
-    assert.equal(bindings.browserAbiVersion(), 4);
+    assert.equal(bindings.browserAbiVersion(), 5);
     assert.equal(bindings.maxBootstrapBytes(), 4096);
     assert.equal(bindings.maxControlRecordBytes(), 65536);
     withAdapter((adapter) => {
@@ -687,7 +688,7 @@ test("real WASM emits exact canonical hello bytes for both requested roles", () 
             assert.ok(hello instanceof Uint8Array);
             const expected = Buffer.from(OBSERVER_HELLO);
             if (role === "controller") expected[33] = 1;
-            assert.equal(expected.length, 257);
+            assert.equal(expected.length, 284);
             assert.deepEqual(Buffer.from(hello), expected);
             assert.equal(noAuthority(adapter).state_label, "awaiting_host");
             fails("browser_connection_state_invalid", () => adapter.clientHello(attempt, 13));
@@ -949,4 +950,11 @@ test("a non-refusal canonical record cannot fabricate a desktop session", () => 
         fails("browser_control_record_unsupported", () => adapter.receiveControl(attempt, OBSERVER_HELLO, 13));
         assert.equal(noAuthority(adapter).state_label, "refused");
     });
+});
+
+require("./wasm_recovery.cjs")({
+    newAdapter: () => new bindings.BrowserAdapter(),
+    withAdapter, fails, noAuthority, openedDesktop, configuredDesktop,
+    receivePicture, takePicture, pressure, record, kind, progress,
+    scalar, u32, u64, mediaTuple, FRAME_CHARGE, HVCC, PICTURE, cursorFixture,
 });

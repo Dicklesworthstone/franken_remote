@@ -249,7 +249,7 @@ async fn active<S: AsyncRead + AsyncWrite + Unpin>(
     read.until_us = None;
     write.until_us = None;
 
-    let mut receive = pin!(watch_video(read));
+    let mut receive = pin!(watch_video(read, Arc::clone(&session)));
     let mut publish = pin!(publish(
         &session,
         &mut source,
@@ -280,15 +280,56 @@ async fn receive_binary<R: AsyncRead + Unpin>(read: &mut R, maximum: usize) -> i
         _ => Err(failed()),
     }
 }
-async fn watch_video<R: AsyncRead + Unpin>(mut read: GuardedIo<R>) -> io::Result<()> {
-    // No receiver input, repairs, generation replacement or later decoder
-    // acknowledgments are negotiated on this fixed view-only media connection.
-    match websocket::read_ws_frame(&mut read, decoder::FIRST_DECODED_BYTES, true)
-        .await
-        .map_err(|_| failed())?
-    {
-        websocket::WsFrame::Close => Ok(()),
-        _ => Err(failed()),
+async fn watch_video<R: AsyncRead + Unpin>(
+    mut read: GuardedIo<R>,
+    session: Arc<Session>,
+) -> io::Result<()> {
+    let maximum = fr_wire::recovery_request::REQUEST_BYTES.max(decoder::FIRST_DECODED_BYTES);
+    let mut rate_start = session.check()?;
+    let mut count = 0_u32;
+    loop {
+        let frame = websocket::read_ws_frame(&mut read, maximum, true)
+            .await
+            .map_err(|_| failed())?;
+        let bytes = match frame {
+            websocket::WsFrame::Close => return Ok(()),
+            websocket::WsFrame::Binary(bytes) => bytes,
+            _ => return Err(failed()),
+        };
+        if !browser::recovery::selected(&session.selection) {
+            return Err(failed());
+        }
+        let now = session.check()?;
+        if now.saturating_sub(rate_start) >= 1_000_000 {
+            rate_start = now;
+            count = 0;
+        }
+        count = count.checked_add(1).ok_or_else(failed)?;
+        if count
+            > session
+                .selection
+                .limits
+                .max_control_requests_per_sec()
+                .min(16)
+        {
+            return Err(failed());
+        }
+        {
+            let mut state = session.state.lock().map_err(|_| failed())?;
+            let binding = state.descriptor.ok_or_else(failed)?.binding;
+            let kind =
+                browser::record_kind(&bytes, maximum, binding.parent.id).map_err(|_| failed())?;
+            if kind == fr_wire::Kind::RecoveryRequest {
+                state
+                    .recovery
+                    .request(&bytes, binding, &session.selection.limits, now)?;
+            } else {
+                state
+                    .recovery
+                    .acknowledge(&bytes, &session.selection.limits, now)?;
+            }
+        }
+        session.pause(1_000).await?;
     }
 }
 
@@ -309,6 +350,32 @@ async fn publish<W: AsyncWrite + Unpin>(
         .checked_add(1_000_000)
         .ok_or_else(expired)?;
     loop {
+        let pending = {
+            let now = session.check()?;
+            session
+                .state
+                .lock()
+                .map_err(|_| failed())?
+                .recovery
+                .take(now)?
+        };
+        if let Some(request) = pending {
+            // The preceding capture and whole-picture drain completed. No
+            // old reservation is hidden behind a discarded partial WS frame.
+            recover(
+                session,
+                source,
+                configuration,
+                hevc,
+                sender,
+                write,
+                packet,
+                request,
+            )
+            .await?;
+            next = session.check()?.checked_add(interval).ok_or_else(expired)?;
+            continue;
+        }
         // Cursor-only motion creates no frame, presentation or source proof.
         super::cursor::sample(session, source).await?;
         let now = session.check()?;
@@ -349,6 +416,132 @@ async fn publish<W: AsyncWrite + Unpin>(
         drain(write, sender, packet).await?;
         next = session.check()?.checked_add(interval).ok_or_else(expired)?;
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_lines)] // Preserve one original budget through the ordered decoder barrier and IDR.
+async fn recover<W: AsyncWrite + Unpin>(
+    session: &Session,
+    source: &mut CaptureSource,
+    configuration: Configuration,
+    hevc: &mut HevcGuard,
+    sender: &mut Subscription,
+    write: &mut GuardedIo<W>,
+    packet: &mut [u8],
+    request: recovery::Request,
+) -> io::Result<()> {
+    if !sender
+        .request_recovery(source, &request.bytes, request.binding)
+        .map_err(|_| failed())?
+    {
+        return Err(failed());
+    }
+    let until = request
+        .until_us
+        .min(sender.recovery_deadline().map_err(|_| failed())?);
+    let binding = {
+        let now = session.check()?;
+        let mut state = session.state.lock().map_err(|_| failed())?;
+        if state.descriptor.ok_or_else(failed)?.binding != request.binding {
+            return Err(failed());
+        }
+        let binding = state.recovery.announce(until, now)?;
+        state.descriptor = Some(browser::attachment::Descriptor { binding });
+        binding
+    };
+    // The exact original configuration is the ordered generation barrier.
+    // It is neither a new attachment nor a claim that native output was freed.
+    let record = hevc.decoder_record().map_err(|_| failed())?;
+    let codec = decoder_startup::codec_identifier(&record).map_err(|_| failed())?;
+    let declaration =
+        decoder_startup::declaration(configuration, &codec, &record).map_err(|_| failed())?;
+    let mut bytes = vec![0; decoder::CONFIGURATION_OVERHEAD + codec.len() + record.bytes().len()];
+    let size = decoder::encode(
+        decoder::Message::Configuration(declaration),
+        binding,
+        &session.selection.limits,
+        &mut bytes,
+        Direction::HostToViewer,
+        Delivery::Reliable,
+    )
+    .map_err(|_| failed())?;
+    write.until_us = Some(until);
+    let custody = session.begin_write(1)?;
+    websocket::write_server_binary(write, &bytes[..size]).await?;
+    custody.flushed();
+    drop(bytes);
+    drop(record);
+    loop {
+        let now = session.check()?;
+        let ready = {
+            let state = session.state.lock().map_err(|_| failed())?;
+            state.recovery.ready_for_frame(&state.credit, now)?
+        };
+        if ready {
+            break;
+        }
+        session.pause(5_000).await?;
+    }
+    sender
+        .recover_browser_wss(
+            MediaEpoch {
+                configuration: binding.configuration,
+                recovery: binding.recovery,
+            },
+            binding.parent.id,
+        )
+        .map_err(|_| failed())?;
+    source
+        .check_selected_display(&session.control)
+        .await
+        .map_err(|_| failed())?;
+    // Only the original source's coalescer may request the IDR. An unconditional
+    // force would bypass its 500 ms limit across repeated recovery generations.
+    let first = loop {
+        let update = source
+            .capture_if_changed(&session.control, false)
+            .await
+            .map_err(|_| failed())?;
+        session.check()?;
+        if update.encoded().is_some_and(|unit| unit.is_idr()) {
+            break update;
+        }
+        session
+            .pause(1_000_000_u64.div_ceil(u64::from(configuration.fps)))
+            .await?;
+    };
+    let unit = first.encoded().ok_or_else(failed)?;
+    if unit.config_generation() != binding.configuration {
+        return Err(failed());
+    }
+    hevc.validate_length_prefixed(unit.bytes(), true)
+        .map_err(|_| failed())?;
+    let frame = unit.frame().as_raw();
+    let now = session.check()?;
+    session
+        .state
+        .lock()
+        .map_err(|_| failed())?
+        .recovery
+        .expect_frame(frame, now)?;
+    admit_update(session, &first, true).await?;
+    sender.enqueue_capture(first).map_err(|_| failed())?;
+    drain(write, sender, packet).await?;
+    loop {
+        let now = session.check()?;
+        if session
+            .state
+            .lock()
+            .map_err(|_| failed())?
+            .recovery
+            .finish(now)?
+        {
+            break;
+        }
+        session.pause(5_000).await?;
+    }
+    write.until_us = None;
+    Ok(())
 }
 async fn admit_update(session: &Session, update: &CaptureUpdate, first: bool) -> io::Result<()> {
     let Some(unit) = update.encoded() else {

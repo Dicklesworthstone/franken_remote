@@ -9,6 +9,7 @@ use fr_core::limits::{LimitOverrides, ProtocolLimits};
 
 pub mod attachment;
 pub mod cursor;
+pub mod recovery;
 use crate::{Kind, Record, record::Writer};
 use core::fmt;
 
@@ -177,6 +178,11 @@ pub fn offer(ceiling: ProtocolLimits) -> Offer {
             Capability {
                 name: APPROVAL_CAPABILITY.to_owned(),
                 version: APPROVAL_VERSION,
+                required: false,
+            },
+            Capability {
+                name: recovery::CAPABILITY.to_owned(),
+                version: recovery::VERSION,
                 required: false,
             },
             Capability {

@@ -18,7 +18,9 @@ it cannot silently turn that policy into unattended observation.
 There are two physical TLS/WebSocket connections. Connection control carries
 negotiation, observation challenges/renewals, clock exchange and cumulative
 ReceiverPressure, and an optional confirmed remote cursor. A separately attached video socket carries configuration,
-recovery and encoded video records under one full immutable decoder binding.
+recovery and encoded video records under a full decoder binding. Each installed
+tuple is immutable; the optional recovery extension below admits only its exact
+next recovery generation on that same attached socket.
 It does not invent separate QUIC stream IDs. Video retains TCP head-of-line
 blocking; the diagnostic profile is `wss_degraded_tcp_hol_dedicated`.
 
@@ -149,6 +151,74 @@ the original desktop owner. Neither SessionOpened nor a configured decoder
 proves a decoded or visibly presented frame. View-only readiness never creates
 an input lease. Original source/clock evidence and display deadlines remain
 required at output and final presentation.
+
+## Recovery after an established decoder failure
+
+The optional `browser-recovery-wss` version **1** capability permits recovery
+within the original Observe session. It requires positive selection of
+`browser-video-wss` v1, `clock-correlation` v1 and `hevc-decoder-startup` v1.
+Without matching selection, decoder failure retains its existing terminal
+behavior. This extension does not add control, reconnect a socket, replace the
+capture worker, repeat local approval or consume another attachment ticket.
+
+The viewer sends the existing canonical reliable `RecoveryRequest` on the
+**original video socket**, bound to the entire failed decoder tuple. Its reason
+is `ReferenceExpired`, `RecoveryExpired` or `DecodeFailed`; the optional
+last-useful frame names successful decoding, never receipt or presentation.
+The request is 131 complete bytes (the 24-byte FRD0 envelope, 96-byte decoder
+binding and 11-byte version/reason/optional-frame suffix). The request has no
+peer-selected replacement generation or resource allowance.
+
+The host retains the same source, observation authority, display selection,
+codec configuration, logical video channel and cumulative credit owner. Only
+the recovery generation advances, by exactly one checked successor; exhaustion
+terminates rather than wrapping. Host boot, OS session, remote session, display,
+geometry, viewport, codec generation and compact binding ID remain unchanged.
+The same exact HEVC declaration and `hvcC` must still apply. Changed parameter
+sets or display configuration require a separately supported reconfiguration,
+not this recovery path.
+
+Any already-started picture/write completes under its original ownership and
+deadline. The host then sends a canonical `DecoderConfiguration` with the exact
+successor tuple on the same ordered media socket. This record is the chain
+barrier. Decoder configuration, requests and acknowledgments carry the complete
+tuple, but the existing progress, recovery-chunk and video-payload schemas carry
+the compact media binding rather than a separate recovery counter. Their
+generation follows the ordered barrier and original receiver ownership: the host
+must finish every old media write before it, and the client must retire the old
+receiver before admitting media that follows it. The client can discard bounded
+obsolete pictures while awaiting that barrier but must retain and reconcile
+their original receive and native-resource reservations. Unknown bindings,
+unsolicited configurations, generation skips, old acknowledgments and another
+socket cannot advance it.
+
+The failed native decoder is closed and all its escaped output resources are
+positively disposed before a successor decoder is admitted. Its local instance
+identity also changes, so delayed callbacks cannot become output from the new
+decoder even though the codec configuration is unchanged. The startup sequence
+then runs again: `DecoderConfigured`, one complete verified IDR, and
+`FirstFrameDecoded` for that exact recovery picture. Decoding and visible
+presentation remain separate; no recovery milestone asserts input authority or
+refreshes the age of old pixels.
+
+There is one pending recovery, and the browser permits at most three recovery
+attempts during one Observe session. Each endpoint keeps its own original
+six-second absolute budget: the client's starts at the first local failure, and
+the host's starts at first receipt of that request. These budgets include native
+cleanup, outstanding writes, configuration, credit reconciliation, IDR delivery
+and first-decode acknowledgment. Progress, duplicate requests and another
+acknowledgment never restart either clock. Repeated failures also remain subject
+to the original sender's bounded recovery admission policy; a failed recovery
+does not silently create another attempt or observation session.
+
+The original credit epoch, counts and byte ceilings survive recovery. A failed
+picture's reservation is returned only after its actual receive/native resources
+are released. The host waits for the old outstanding reservations to drain
+before admitting the recovery IDR; it neither grants fresh credit nor treats a
+closed decoder as receipt of unseen in-flight data. Control renewal and clock
+exchange continue independently throughout the bounded recovery. Cursor output
+is hidden while the view is not usable, and subsequent cursor observations must
+belong to the successor view rather than reviving a failed-chain observation.
 
 ## Confirmed remote cursor
 

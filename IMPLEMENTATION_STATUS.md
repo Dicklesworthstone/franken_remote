@@ -1,5 +1,51 @@
 # Implementation status
 
+## Browser video recovery within the original observation (2026-11-28)
+
+The established browser Observe path now negotiates optional
+`browser-recovery-wss` v1. Reference expiry/capacity and browser decoder
+failure can restart the decoder on the original ordered video socket. The
+original observation, display, capture worker, media binding ID and cumulative
+credit epoch survive; only recovery generation advances by exactly one.
+The host finishes old whole-picture writes before its exact successor
+configuration barrier, waits for configured acknowledgment and zero outstanding
+old credit, and obtains a verified IDR from the original source/coalescer.
+
+The Rust browser owner fences freshness and native callbacks before cleanup.
+Original submitted inputs and escaped VideoFrames keep their charges until
+positive disposal. A replacement decoder cannot be admitted while any original
+decoder or output remains. Late outputs still return their own cleanup receipt,
+including an output arriving at recovery expiry. A synchronous native decode
+exception enters this same recovery path without closing the original sockets.
+Cursor flights crossing several video barriers retain their original binding
+for acknowledgment and cannot reappear on the recovered view.
+
+One pending recovery retains the first failure's six-second client budget and
+the first request's independent six-second host budget. Duplicates and progress
+renew neither deadline. The browser permits three lifetime attempts; malformed
+input, failed recovery/startup, incompatible configuration, authority loss,
+original host capture/write expiry and unnegotiated recovery remain terminal.
+The browser connection ABI is now 5, with explicit rejection of older packages.
+
+Validation: the exact pinned release-WASM build and its complete browser package
+suite pass **166/166 tests**, including 13 new recovery regressions and the
+71-case actual-WASM adapter/production transport subset. All 621 build/test
+inputs remained unchanged during that final run. The tests exercise real Rust
+protocol/HEVC/credit logic with simulated native decoder and socket boundaries.
+Strict WASM-library, all-target wire and all-target media Clippy pass with
+warnings denied. Separately, 375 wire tests, four new actual sender-cache
+recovery tests, 20 exact-source recovery-lane/WSS policy tests, 59 existing
+browser JavaScript tests and 15 loader tests passed. Full workspace formatting
+and diff checks pass. The static UBS scan reported no critical findings;
+reviewed warnings were test assertions, existing paths and heuristic matches.
+
+Full native host typechecking and live capture/TLS integration remain
+unestablished: the unchanged pinned Asupersync dependency was SIGKILLed during
+native compilation, and a constrained retry was stopped after executor stalls.
+The exact-source policy harness does not replace that gate. Real Chrome/Safari
+HEVC, GPU, live tailnet, and impaired TCP qualification remain open. Tracking:
+`fr-browser-wss-recovery-d6hi`; see [browser desktop](docs/browser-desktop.md).
+
 ## Connected macOS file and folder chooser (2026-11-28)
 
 The running macOS controller now offers **Choose files…** beside **Send copied

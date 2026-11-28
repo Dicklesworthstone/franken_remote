@@ -390,7 +390,11 @@ fn read_only_input_guard_keeps_original_context_without_holding_its_queue() {
     assert_eq!(Arc::strong_count(&receiver.queue), 1);
     {
         let _busy = receiver.queue.lock().unwrap();
-        assert_eq!(original.ready(), Ok(false), "intake checks never block on input");
+        assert_eq!(
+            original.ready(),
+            Ok(false),
+            "intake checks never block on input"
+        );
     }
     receiver.publish_context(view(), 0, false, false).unwrap();
     assert_eq!(original.ready(), Ok(false));

@@ -7,6 +7,8 @@ use fr_wire::{
 };
 use std::sync::Arc;
 
+#[cfg(test)]
+mod browser_recovery_tests;
 mod observation;
 mod recovery;
 mod repair;
@@ -828,6 +830,48 @@ impl SendCache {
         self.last_inserted = None;
         self.needs_recovery = false;
         // Subscription-wide repair AND recovery allowances survive replacement.
+        Ok(())
+    }
+
+    /// Advance only the failed reference chain on an ORIGINAL ordered browser
+    /// video socket. The caller must finish every old write before emitting the
+    /// successor `DecoderConfiguration` barrier; compact media records do not
+    /// carry this full generation. The physical channel and cumulative receiver
+    /// credit remain owned by that same connection and must never be reset.
+    ///
+    /// Unlike native channel replacement, this requires a positively admitted
+    /// recovery request, the identical WSS-only layout, unchanged configuration
+    /// and exactly the next recovery generation. Existing repair/recovery rate
+    /// allowances and old `PacketOffer` fencing remain intact.
+    pub fn recover_browser_wss(
+        &mut self,
+        epoch: MediaEpoch,
+        binding: u32,
+        now: u64,
+    ) -> Result<(), SendError> {
+        self.check_clock(now)?;
+        if self.closed {
+            return Err(SendError::Closed);
+        }
+        self.check_recovery_deadline(now)?;
+        if self.bindings != MediaBindings::browser_wss(binding)?
+            || epoch.configuration != self.epoch.configuration
+            || self.epoch.recovery.next() != Some(epoch.recovery)
+            || !self.needs_recovery
+            || self.recovery_request.as_ref().is_none_or(|request| {
+                request.request.is_none()
+                    || request
+                        .binding
+                        .is_none_or(|original| original.parent.id != binding)
+            })
+        {
+            return Err(DeliveryError::StaleGeneration.into());
+        }
+        self.admit_recovery(now)?;
+        self.clear();
+        self.epoch = epoch;
+        self.last_inserted = None;
+        self.needs_recovery = false;
         Ok(())
     }
     /// Charge at most once for a failed generation. Call only after validating

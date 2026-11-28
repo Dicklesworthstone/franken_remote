@@ -226,6 +226,7 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                 .map_err(|_| failed())?,
             outgoing: VecDeque::new(),
             cursor,
+            recovery: recovery::Lane::default(),
         }),
         prepared: Mutex::new(None),
         retirement: Mutex::new(Some(retirement)),
@@ -572,7 +573,7 @@ async fn read_control<R: AsyncRead + Unpin>(
                     if !state.running {
                         return Err(failed());
                     }
-                    let view = state.descriptor.ok_or_else(failed)?.binding;
+                    let view = state.cursor.acknowledgment_view().ok_or_else(failed)?;
                     let sequence = browser::cursor::decode_ack(
                         &bytes,
                         session.binding,
@@ -763,9 +764,11 @@ async fn write_control<W: AsyncWrite + Unpin>(
             // traffic keep their ordinary FIFO priority and byte/count bounds.
             let update = {
                 let mut state = session.state.lock().map_err(|_| failed())?;
-                if state.running {
+                if state.running && !state.recovery.is_recovering() {
                     let view = state.descriptor.ok_or_else(failed)?.binding;
-                    state.cursor.take(now, session.binding, view, &session.selection.limits)?
+                    state
+                        .cursor
+                        .take(now, session.binding, view, &session.selection.limits)?
                 } else {
                     None
                 }

@@ -19,7 +19,7 @@ use fr_wire::{
 };
 use serde::{Deserialize, Serialize};
 
-pub const BROWSER_ABI_VERSION: u32 = 4;
+pub const BROWSER_ABI_VERSION: u32 = 5;
 pub const MAX_BOOTSTRAP_BYTES: usize = 4096;
 /// Incoming cursor shapes share the bounded control WSS under their own
 /// selected capability. Handshake and outgoing authority records stay small.
@@ -62,6 +62,8 @@ pub enum BrowserAdapterError {
     AttemptExhausted,
     Encoding,
     InvalidMedia,
+    RecoveryExpired,
+    RecoveryLimit,
     MediaCleanup,
     QueueFull,
 }
@@ -88,6 +90,8 @@ impl BrowserAdapterError {
             Self::AttemptExhausted => "browser_attempts_exhausted",
             Self::Encoding => "browser_hello_encoding_failed",
             Self::InvalidMedia => "browser_media_record_invalid",
+            Self::RecoveryExpired => "browser_recovery_expired",
+            Self::RecoveryLimit => "browser_recovery_limit",
             Self::MediaCleanup => "browser_media_cleanup_incomplete",
             Self::QueueFull => "browser_media_capacity",
         }
@@ -347,7 +351,8 @@ impl BrowserConnectionAdapter {
             return self.fail(BrowserAdapterError::Encoding);
         };
         let mut out = [0; MAX_OUTGOING_CONTROL_RECORD_BYTES];
-        let Ok(length) = browser::encode_hello(&hello, MAX_OUTGOING_CONTROL_RECORD_BYTES, &mut out) else {
+        let Ok(length) = browser::encode_hello(&hello, MAX_OUTGOING_CONTROL_RECORD_BYTES, &mut out)
+        else {
             return self.fail(BrowserAdapterError::Encoding);
         };
         // The one-use nonce has been consumed by this hello. The host still

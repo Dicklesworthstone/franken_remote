@@ -26,7 +26,7 @@ before(async () => {
     const exports = await bindings.default({ module_or_path: bytes });
     assert.ok(exports.memory instanceof WebAssembly.Memory);
     assert.equal(typeof exports.browseradapter_new, "function");
-    assert.equal(bindings.browserAbiVersion(), 4);
+    assert.equal(bindings.browserAbiVersion(), 5);
     assert.equal(bindings.maxBootstrapBytes(), 4096);
     assert.equal(bindings.maxControlRecordBytes(), 65536);
 });
@@ -39,12 +39,13 @@ afterEach(() => {
 // byte at offset 33 is the only change for a controller request. No production
 // encoder or simulated protocol implementation constructs these expectations.
 const OBSERVER_HELLO = Buffer.from((`
-    46524430 0000 0001 00000000 000000e9 00000000 00000000
+    46524430 0000 0001 00000000 00000104 00000000 00000000
     00000001 0000 03 0000 00
     00010000 00100000 000aa555 00002000 0000000001000000
-    04 0000000000200000 00000006
+    04 0000000000200000 00000007
     00000012 62726f777365722d637572736f722d777373 0001 00
     00000016 62726f777365722d6c6f63616c2d617070726f76616c 0001 00
+    00000014 62726f777365722d7265636f766572792d777373 0001 00
     00000011 62726f777365722d766964656f2d777373 0001 01
     00000011 636c6f636b2d636f7272656c6174696f6e 0001 01
     00000011 646973706c61792d73656c656374696f6e 0001 00
@@ -188,7 +189,7 @@ test("production transport sends the actual Rust hello for both requested roles"
         const socket = await open(client, f, role);
         const expected = Buffer.from(OBSERVER_HELLO);
         if (role === "controller") expected[33] = 1;
-        assert.equal(expected.length, 232);
+        assert.equal(expected.length, 284);
         assert.equal(socket.sent.length, 1);
         assert.deepEqual(Buffer.from(socket.sent[0]), expected);
         assert.equal(f.requests[0].url, "/api/session/bootstrap");

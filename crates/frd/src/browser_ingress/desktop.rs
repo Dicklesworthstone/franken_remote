@@ -50,6 +50,7 @@ use std::{
 mod control;
 mod cursor;
 mod display;
+mod recovery;
 mod video;
 
 /// Called only after exact-origin, one-use nonce and canonical selection checks.
@@ -334,6 +335,7 @@ struct State {
     credit: ReceiverCreditWindow,
     outgoing: VecDeque<(u8, Vec<u8>)>,
     cursor: cursor::Lane,
+    recovery: recovery::Lane,
 }
 struct Session {
     binding: ControlBinding,
@@ -373,7 +375,9 @@ impl Session {
             return Err(failed());
         }
         let now = self.control.check().map_err(|_| failed())?.as_micros();
-        let running = self.state.lock().map_err(|_| failed())?.running;
+        let state = self.state.lock().map_err(|_| failed())?;
+        state.recovery.check(now)?;
+        let running = state.running;
         if !running && now >= self.startup_until_us {
             return Err(expired());
         }
@@ -558,7 +562,22 @@ impl<S> GuardedIo<S> {
         } else {
             host_now(&self.cx).map_err(|_| failed())?.as_micros()
         };
-        if let Some(until) = self.until_us {
+        // A recovery request starts one absolute deadline before old capture
+        // or TLS work can complete. Either live socket wakes the original
+        // owner at that bound, even while the other future remains parked.
+        let recovery_until = self
+            .session
+            .as_ref()
+            .map(|session| {
+                session
+                    .state
+                    .lock()
+                    .map(|state| state.recovery.deadline())
+                    .map_err(|_| failed())
+            })
+            .transpose()?
+            .flatten();
+        if let Some(until) = self.until_us.into_iter().chain(recovery_until).min() {
             if now >= until {
                 return Err(expired());
             }

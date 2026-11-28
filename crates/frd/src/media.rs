@@ -677,6 +677,23 @@ impl Subscription {
         self.capture_source = None;
         Ok(())
     }
+
+    /// Only the negotiated ordered browser socket may retain its compact
+    /// binding across a decoder barrier. Its owner completed all old writes and
+    /// retains the original credit counters and absolute recovery deadline.
+    pub(crate) fn recover_browser_wss(
+        &mut self,
+        epoch: MediaEpoch,
+        binding: u32,
+    ) -> Result<(), Error> {
+        let now = self.control.check()?;
+        self.cache
+            .recover_browser_wss(epoch, binding, now.as_micros())?;
+        self.epoch = epoch;
+        self.first = true;
+        self.capture_source = None;
+        Ok(())
+    }
     pub fn queue_repair(&mut self, bytes: &[u8]) -> Result<(), Error> {
         self.cache
             .queue_repair(bytes, self.control.check()?.as_micros())?;

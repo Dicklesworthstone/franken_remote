@@ -16,6 +16,7 @@ const SAMPLE_US: u64 = 50_000;
 const ACK_WAIT_US: u64 = 2_000_000;
 
 struct Flight {
+    view: decoder::Binding,
     sequence: u64,
     until_us: u64,
     written: bool,
@@ -152,6 +153,7 @@ impl Lane {
         )
         .map_err(|_| failed())?;
         self.flight = Some(Flight {
+            view,
             sequence: position.sequence,
             until_us: sampled_us.checked_add(ACK_WAIT_US).ok_or_else(failed)?,
             written: false,
@@ -199,6 +201,12 @@ impl Lane {
         Ok(())
     }
 
+    /// A recovery barrier cannot relabel a cursor already admitted to control
+    /// TLS. Its one delayed acknowledgment keeps the exact original view tuple.
+    pub(super) fn acknowledgment_view(&self) -> Option<decoder::Binding> {
+        self.flight.as_ref().map(|flight| flight.view)
+    }
+
     /// Called only BEFORE beginning either WSS record. The consumed sequence
     /// remains consumed, but neither a cache receipt nor socket backlog exists.
     pub(super) fn discard_unwritten(&mut self, update: &Update) -> io::Result<()> {
@@ -225,7 +233,10 @@ pub(super) async fn sample(session: &Session, source: &mut CaptureSource) -> io:
     let sampled_us = session.check()?;
     {
         let mut state = session.state.lock().map_err(|_| failed())?;
-        if !state.running || !state.cursor.begin_sample(sampled_us) {
+        if !state.running
+            || state.recovery.is_recovering()
+            || !state.cursor.begin_sample(sampled_us)
+        {
             return Ok(());
         }
     }

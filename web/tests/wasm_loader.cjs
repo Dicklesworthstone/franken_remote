@@ -50,7 +50,7 @@ function fixture(options = {}) {
                     free() { this.freed++; assert.equal(this.freed, 1); }
                 },
                 browserMediaAbiVersion: () => options.mediaAbi === undefined ? 1 : options.mediaAbi,
-                browserAbiVersion: () => options.abi === undefined ? 4 : options.abi,
+                browserAbiVersion: () => options.abi === undefined ? 5 : options.abi,
                 maxBootstrapBytes: () => options.bootstrapLimit === undefined ? 4096 : options.bootstrapLimit,
                 maxControlRecordBytes: () => options.controlLimit === undefined ? 65536 : options.controlLimit,
                 maxVideoRecordBytes: () => options.videoLimit === undefined ? 65536 : options.videoLimit,
@@ -207,7 +207,7 @@ test("cached ABI2 packages refuse before constructing a display-selection adapte
     assert.equal(f.imports.length, 1);
 });
 
-test("an ABI4 package missing the required display-selection export refuses before adapter allocation", async () => {
+test("an ABI5 package missing the required display-selection export refuses before adapter allocation", async () => {
     const f = fixture({ missingDisplaySelection: true });
     await assert.rejects(f.api.createAdapter(), { code: "browser_client_version_mismatch" });
     assert.equal(f.adapters.length, 0);
@@ -302,10 +302,17 @@ test("cached media creation checks cancellation before allocation and refuses in
     assert.equal(wrong.media.length, 0);
 });
 
-test("cached ABI3 or incomplete ABI4 cursor packages refuse before adapter allocation", async () => {
+test("cached ABI3 or incomplete ABI5 cursor packages refuse before adapter allocation", async () => {
     for (const options of [{ abi: 3 }, { missingCursor: true }, { controlLimit: 4096 }]) {
         const f = fixture(options);
         await assert.rejects(f.api.createAdapter(), { code: "browser_client_version_mismatch" });
         assert.equal(f.adapters.length, 0);
     }
+});
+
+test("cached ABI4 packages refuse before allocating an adapter with obsolete recovery callbacks", async () => {
+    const f = fixture({ abi: 4 });
+    await assert.rejects(f.api.createAdapter(), { code: "browser_client_version_mismatch" });
+    assert.equal(f.adapters.length, 0);
+    assert.equal(f.imports.length, 1);
 });

@@ -67,7 +67,9 @@ fn one_flight_bounds_browser_backlog_and_newer_motion_only_replaces_unsent_state
     assert!(latest.shape.is_none());
     assert_eq!(latest.sampled_us, 1_100);
     assert_eq!(
-        wire::decode_position(&latest.bytes, parent, view, &limits).unwrap().sampled_host_us,
+        wire::decode_position(&latest.bytes, parent, view, &limits)
+            .unwrap()
+            .sampled_host_us,
         1_100,
     );
 }
@@ -96,6 +98,31 @@ fn an_early_ack_never_releases_an_unfinished_original_write() {
 }
 
 #[test]
+fn recovery_keeps_old_cursor_ack_bound_until_its_exact_flight_retires() {
+    let (parent, view) = binding();
+    let successor = browser::recovery::next_binding(view).unwrap();
+    let limits = browser::limits();
+    let mut lane = Lane::new(true);
+    lane.observe(&inside(2, 3), 100, 100);
+    let original = lane.take(100, parent, view, &limits).unwrap().unwrap();
+    lane.written(&original).unwrap();
+    assert_eq!(lane.acknowledgment_view(), Some(view));
+    lane.observe(&inside(8, 9), 101, 101);
+    assert!(
+        lane.take(101, parent, successor, &limits)
+            .unwrap()
+            .is_none()
+    );
+    lane.acknowledge(original.position.sequence, 102).unwrap();
+    assert_eq!(lane.acknowledgment_view(), None);
+    let next = lane.take(103, parent, successor, &limits).unwrap().unwrap();
+    assert_eq!(lane.acknowledgment_view(), Some(successor));
+    assert_eq!(next.position.sequence, original.position.sequence + 1);
+    assert!(wire::decode_position(&next.bytes, parent, view, &limits).is_err());
+    assert!(wire::decode_position(&next.bytes, parent, successor, &limits).is_ok());
+}
+
+#[test]
 fn moving_and_writer_delay_never_renew_the_original_sample() {
     let (parent, view) = binding();
     let limits = browser::limits();
@@ -108,9 +135,17 @@ fn moving_and_writer_delay_never_renew_the_original_sample() {
     // The writer owns no record yet, so expiry can discard this exact slot.
     lane.discard_unwritten(&update).unwrap();
     assert!(lane.viewer.delivered().is_empty());
-    assert!(lane.take(update.until_us, parent, view, &limits).unwrap().is_none());
+    assert!(
+        lane.take(update.until_us, parent, view, &limits)
+            .unwrap()
+            .is_none()
+    );
     lane.observe(&Observation::Moving, update.until_us, update.until_us);
-    assert!(lane.take(update.until_us, parent, view, &limits).unwrap().is_none());
+    assert!(
+        lane.take(update.until_us, parent, view, &limits)
+            .unwrap()
+            .is_none()
+    );
 
     let fresh = update.until_us + 1;
     lane.observe(&inside(2, 3), fresh, fresh);
@@ -132,12 +167,20 @@ fn an_unanswered_original_flight_stops_the_lane_and_a_late_ack_cannot_restart_it
     let deadline = 1_000 + ACK_WAIT_US;
     assert!(!lane.begin_sample(deadline));
     assert!(!lane.enabled);
-    lane.acknowledge(update.position.sequence, deadline + 1).unwrap();
+    lane.acknowledge(update.position.sequence, deadline + 1)
+        .unwrap();
     assert!(lane.flight.is_none());
     lane.observe(&inside(8, 9), deadline + 2, deadline + 2);
     assert!(!lane.begin_sample(deadline + 2));
-    assert!(lane.take(deadline + 2, parent, view, &limits).unwrap().is_none());
-    assert!(lane.acknowledge(update.position.sequence, deadline + 3).is_err());
+    assert!(
+        lane.take(deadline + 2, parent, view, &limits)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        lane.acknowledge(update.position.sequence, deadline + 3)
+            .is_err()
+    );
 }
 
 #[test]
@@ -163,22 +206,30 @@ fn an_oversized_shape_uses_fallback_and_outside_hides_without_inventing_a_positi
     let limits = ProtocolLimits::with_overrides(LimitOverrides {
         max_control_message_bytes: Some(4_096),
         ..Default::default()
-    }).unwrap();
+    })
+    .unwrap();
     let pixels = vec![255; 32 * 32 * 4];
     let mut lane = Lane::new(true);
-    lane.observe(&Observation::Inside(Snapshot {
-        native_serial: 1,
-        x: 10,
-        y: 20,
-        width: 32,
-        height: 32,
-        hotspot_x: 3,
-        hotspot_y: 4,
-        rgba: &pixels,
-    }), 100, 100);
+    lane.observe(
+        &Observation::Inside(Snapshot {
+            native_serial: 1,
+            x: 10,
+            y: 20,
+            width: 32,
+            height: 32,
+            hotspot_x: 3,
+            hotspot_y: 4,
+            rgba: &pixels,
+        }),
+        100,
+        100,
+    );
     let fallback = lane.take(100, parent, view, &limits).unwrap().unwrap();
     assert!(fallback.shape.is_none());
-    assert_eq!(fallback.position.shape_id, fr_media::cursor::FALLBACK_SHAPE_ID);
+    assert_eq!(
+        fallback.position.shape_id,
+        fr_media::cursor::FALLBACK_SHAPE_ID
+    );
     assert!(fallback.position.is_visible());
     lane.written(&fallback).unwrap();
     lane.acknowledge(fallback.position.sequence, 101).unwrap();

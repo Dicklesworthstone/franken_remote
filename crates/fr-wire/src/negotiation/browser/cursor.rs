@@ -29,9 +29,10 @@ pub const ACK_BYTES: usize = HEADER_BYTES + VIEW_BYTES + 8;
 /// catalog is required. An optional capability never implies input control.
 pub fn selected(selection: &Selection) -> bool {
     super::display_selection_selected(selection)
-        && selection.capabilities.iter().any(|capability| {
-            capability.name == CAPABILITY && capability.version == VERSION
-        })
+        && selection
+            .capabilities
+            .iter()
+            .any(|capability| capability.name == CAPABILITY && capability.version == VERSION)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,12 +106,7 @@ pub fn decode_position(
     limits: &ProtocolLimits,
 ) -> Result<TimedPosition, WireError> {
     Descriptor { binding: view }.validate(parent)?;
-    let record = Record::decode_bounded(
-        bytes,
-        maximum(limits),
-        parent.id,
-        Some(Channel::Video),
-    )?;
+    let record = Record::decode_bounded(bytes, maximum(limits), parent.id, Some(Channel::Video))?;
     let mut r = record.reader(Kind::CursorPosition)?;
     check_view(&mut r, view)?;
     let value = TimedPosition {
@@ -161,12 +157,7 @@ pub fn decode_ack(
     limits: &ProtocolLimits,
 ) -> Result<u64, WireError> {
     Descriptor { binding: view }.validate(parent)?;
-    let record = Record::decode_bounded(
-        bytes,
-        maximum(limits),
-        parent.id,
-        Some(Channel::Control),
-    )?;
+    let record = Record::decode_bounded(bytes, maximum(limits), parent.id, Some(Channel::Control))?;
     let mut r = record.reader(Kind::CursorAcknowledged)?;
     check_view(&mut r, view)?;
     let sequence = r.u64()?;

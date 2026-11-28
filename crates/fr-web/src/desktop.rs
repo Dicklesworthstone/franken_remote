@@ -35,6 +35,8 @@ pub use cursor::CursorSnapshot;
 mod display_choice;
 use display_choice::DisplayChoice;
 pub use display_choice::{DisplayCatalogSnapshot, DisplayOptionSnapshot};
+mod recovery;
+use recovery::Recovery;
 
 const MAX_CONTROL_QUEUE: usize = 8;
 const MAX_VIDEO_FEEDBACK: usize = 2;
@@ -144,6 +146,10 @@ pub(crate) struct DesktopSession {
     video_feedback: VecDeque<Vec<u8>>,
     next_clock_us: u64,
     first_decoded: bool,
+    last_decoded_frame: Option<u64>,
+    recovery: Option<Recovery>,
+    recovery_attempts: u8,
+    retired_cursor_views: Vec<decoder::Binding>,
     closed: bool,
     failed: bool,
     quarantined: bool,
@@ -180,6 +186,10 @@ impl DesktopSession {
             video_feedback: VecDeque::with_capacity(MAX_VIDEO_FEEDBACK),
             next_clock_us: 0,
             first_decoded: false,
+            last_decoded_frame: None,
+            recovery: None,
+            recovery_attempts: 0,
+            retired_cursor_views: Vec::with_capacity(usize::from(recovery::MAX_ATTEMPTS)),
             closed: false,
             failed: false,
             quarantined: false,
@@ -189,7 +199,7 @@ impl DesktopSession {
         self.binding.map_or(0, |b| b.id)
     }
     pub fn ready(&self) -> bool {
-        self.first_decoded && !self.closed
+        self.first_decoded && self.recovery.is_none() && !self.closed
     }
     pub fn opened(&self) -> bool {
         self.binding.is_some() && !self.closed
@@ -369,7 +379,9 @@ impl DesktopSession {
         let parent = self.parent()?;
         match kind {
             Kind::DisplayCatalog => self.receive_catalog(core, bytes)?,
-            Kind::CursorShape | Kind::CursorPosition => self.receive_cursor(core, kind, bytes, now)?,
+            Kind::CursorShape | Kind::CursorPosition => {
+                self.receive_cursor(core, kind, bytes, now)?;
+            }
             Kind::Challenge => {
                 let binding = authority::Binding {
                     channel: parent.id,
@@ -438,12 +450,16 @@ impl DesktopSession {
 
     pub fn tick(&mut self, core: &mut BrowserSessionCore, now: u64) -> Result<(), Error> {
         self.live()?;
-        if let Some(receiver) = self.receiver.as_mut() {
-            // Reference expiry fences the stream; v1 has no implicit decoder
-            // reset or reconnect that could conceal a lost dependency chain.
-            if self.receiver_decoder.is_some() {
-                receiver.tick(now)?;
-            }
+        self.check_recovery_deadline(core, now)?;
+        if self.receiver_decoder.is_some()
+            && self
+                .recovery
+                .as_ref()
+                .is_none_or(|r| self.decoder != Some(r.decoder))
+            && let Some(receiver) = self.receiver.as_mut()
+            && let Err(error) = receiver.tick(now)
+        {
+            self.delivery_failed(core, error, now)?;
         }
         self.discard_queued(core)?;
         self.sync_view(core, now)?;
@@ -535,6 +551,7 @@ impl DesktopSession {
         now: u64,
     ) -> Result<&'static str, Error> {
         self.live()?;
+        self.check_recovery_deadline(core, now)?;
         let binding = self.media_binding()?;
         let kind = browser::record_kind(bytes, browser::MAX_VIDEO_RECORD_BYTES, binding.parent.id)?;
         if !self.attached {
@@ -559,7 +576,7 @@ impl DesktopSession {
         }
         if kind == Kind::DecoderConfiguration {
             if self.configuration.is_some() {
-                return Err(Error::InvalidMedia);
+                return self.recovery_configuration(core, bytes, now);
             }
             let decoder::Message::Configuration(config) =
                 decoder::decode(bytes, binding, &self.limits(), HostToViewer, Reliable)?
@@ -596,6 +613,13 @@ impl DesktopSession {
             } else {
                 ""
             });
+        }
+        if self
+            .recovery
+            .as_ref()
+            .is_some_and(|recovery| !recovery.barrier)
+        {
+            return self.discard_old_media(core, kind, bytes);
         }
         if self.receiver_decoder.is_none() {
             return Err(Error::InvalidMedia);
@@ -649,7 +673,9 @@ impl DesktopSession {
             return Err(Error::InvalidMedia);
         }
         let receiver = self.receiver.as_mut().ok_or(Error::InvalidState)?;
-        receiver.receive(channel, bytes, now)?;
+        if let Err(error) = receiver.receive(channel, bytes, now) {
+            self.delivery_failed(core, error, now)?;
+        }
         self.discard_queued(core)?;
         self.sync_view(core, now)?;
         Ok("media")
@@ -745,6 +771,10 @@ impl DesktopSession {
         self.configuration.is_some()
             && self.view.is_some()
             && self.decoder.is_none()
+            && self
+                .recovery
+                .as_ref()
+                .is_none_or(|recovery| recovery.barrier)
             && !self.closed
     }
     pub fn hide(&mut self) {
@@ -825,6 +855,7 @@ impl DesktopSession {
         now: u64,
     ) -> Result<(), Error> {
         self.live()?;
+        self.check_recovery_deadline(core, now)?;
         let decoder = self.decoder(serial)?;
         if self.receiver_decoder.is_some() {
             return Err(Error::InvalidState);
@@ -845,6 +876,14 @@ impl DesktopSession {
         now: u64,
     ) -> Result<Option<PreparedChunk>, Error> {
         self.live()?;
+        self.check_recovery_deadline(core, now)?;
+        if self
+            .recovery
+            .as_ref()
+            .is_some_and(|recovery| !recovery.barrier || self.decoder == Some(recovery.decoder))
+        {
+            return Ok(None);
+        }
         let Some(decoder) = self.decoder else {
             return Ok(None);
         };
@@ -853,7 +892,13 @@ impl DesktopSession {
         };
         let receiver = self.receiver.as_mut().ok_or(Error::InvalidState)?;
         receiver_decoder.check(receiver)?;
-        let picture = receiver.take_decodable(now)?;
+        let picture = match receiver.take_decodable(now) {
+            Ok(picture) => picture,
+            Err(error) => {
+                self.delivery_failed(core, error, now)?;
+                return Ok(None);
+            }
+        };
         self.discard_queued(core)?;
         let Some(picture) = picture else {
             return Ok(None);
@@ -908,17 +953,23 @@ impl DesktopSession {
             .position(|f| f.decoder == decoder && f.callback == callback)
             .ok_or(Error::InvalidMedia)?;
         let descriptor = self.frames[index].picture.descriptor();
+        let charged_bytes = browser::frame_charge(descriptor.total_bytes)?;
         core.retain_video_output(decoder, descriptor.frame)?;
         self.frames[index].escaped = true;
         let mut can_present = false;
         let mut first_decoded = false;
-        if !self.closed {
+        // Once native custody escapes, always return its receipt so JavaScript
+        // can report that exact VideoFrame's positive close, even on expiry.
+        if !self.closed
+            && !self.recovery.as_ref().is_some_and(|r| r.decoder == decoder)
+            && self.check_recovery_deadline(core, now).is_ok()
+        {
             let accepted = core.on_frame_decoded(decoder, descriptor.frame);
             let receive = if accepted.is_ok() {
                 self.receiver
                     .as_mut()
-                    .ok_or(Error::InvalidState)?
-                    .complete_decode(&self.frames[index].picture, now)
+                    .ok_or(fr_media::delivery::DeliveryError::WrongState)
+                    .and_then(|receiver| receiver.complete_decode(&self.frames[index].picture, now))
             } else {
                 Err(fr_media::delivery::DeliveryError::DecodeFailed)
             };
@@ -927,15 +978,27 @@ impl DesktopSession {
                 can_present =
                     now < frame.picture.display_deadline_us() || frame.picture.is_newest();
                 frame.decoded = Some(receipt);
+                self.last_decoded_frame = Some(descriptor.frame);
                 first_decoded = !self.first_decoded;
                 if first_decoded {
                     self.first_decoded = true;
-                    self.queue_video(decoder::Message::FirstDecoded {
-                        frame: descriptor.frame,
-                        decoder_micros: now,
-                    })?;
+                    self.recovery = None;
+                    if self
+                        .queue_video(decoder::Message::FirstDecoded {
+                            frame: descriptor.frame,
+                            decoder_micros: now,
+                        })
+                        .is_err()
+                    {
+                        self.close(core);
+                        can_present = false;
+                        first_decoded = false;
+                    }
                 }
-            } else {
+            } else if self
+                .begin_recovery(core, fr_wire::recovery_request::Reason::DecodeFailed, now)
+                .is_err()
+            {
                 self.failed = true;
             }
             if self.discard_queued(core).is_err() {
@@ -949,7 +1012,7 @@ impl DesktopSession {
             callback,
             frame_id: descriptor.frame.to_string(),
             source_timestamp_us: descriptor.capture_micros.to_string(),
-            charged_bytes: browser::frame_charge(descriptor.total_bytes)?,
+            charged_bytes,
             can_present,
             first_decoded,
         })
@@ -963,6 +1026,7 @@ impl DesktopSession {
         visible: bool,
     ) -> Result<(), Error> {
         self.live()?;
+        self.check_recovery_deadline(core, now)?;
         if !visible {
             return Err(Error::InvalidMedia);
         }
@@ -1038,6 +1102,7 @@ impl DesktopSession {
         drop(frame);
         let pressure = core.on_video_frame_closed(decoder, number)?;
         self.pressure(pressure)?;
+        self.finish_recovery_disposal(core);
         Ok(Self::release_receipt(
             core, decoder, callback, number, charge,
         ))
@@ -1073,6 +1138,7 @@ impl DesktopSession {
         for record in records {
             self.pressure(Some(record))?;
         }
+        self.finish_recovery_disposal(core);
         Ok(released
             .into_iter()
             .map(|(callback, frame, charge)| {
@@ -1086,15 +1152,29 @@ impl DesktopSession {
         serial: u64,
         now: u64,
     ) -> Result<(), Error> {
-        let decoder = self.decoder(serial)?;
-        let _ = core.on_decoder_reclaimed(decoder, now);
-        self.close(core);
-        Ok(())
+        if self.recovery.as_ref().is_some_and(|recovery| {
+            recovery.decoder.serial == serial
+                && self
+                    .decoder
+                    .is_none_or(|decoder| decoder == recovery.decoder)
+        }) {
+            // Native error and close can both report the same original owner.
+            // A duplicate cannot buy another recovery or extend its deadline.
+            return self.check_recovery_deadline(core, now);
+        }
+        let _ = self.decoder(serial)?;
+        match self.begin_recovery(core, fr_wire::recovery_request::Reason::DecodeFailed, now) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                self.close(core);
+                Err(error)
+            }
+        }
     }
     pub fn retire_media(&mut self, core: &mut BrowserSessionCore) {
         // The player's initial configure fences an older media owner, if any.
         // It cannot close a session that has not constructed its first decoder.
-        if self.decoder.is_some() {
+        if self.decoder.is_some() && self.recovery.is_none() {
             self.close(core);
         }
     }
@@ -1107,12 +1187,14 @@ impl DesktopSession {
         self.closed = true;
         self.cursor = None;
         self.cursor_ack = None;
+        self.retired_cursor_views.clear();
         if let Some(view) = self.view.as_mut() {
             view.close();
         }
         self.control.clear();
         self.control_taken = None;
         self.video_feedback.clear();
+        self.recovery = None;
         if let Some(binding) = self.receiver_decoder.as_mut() {
             binding.revoke();
         }
@@ -1139,6 +1221,14 @@ impl DesktopSession {
                 "quarantined"
             } else if self.closed {
                 "closed"
+            } else if self
+                .recovery
+                .as_ref()
+                .is_some_and(|r| self.decoder == Some(r.decoder))
+            {
+                "needs_recovery"
+            } else if self.recovery.as_ref().is_some_and(|r| !r.barrier) {
+                "awaiting_recovery"
             } else {
                 match core.snapshot().decoder_stage {
                     BrowserDecoderStage::AwaitingConfig => "awaiting_configuration",

@@ -33,6 +33,8 @@
             browser_control_too_large: "The host control record exceeded the browser limit.",
             browser_media_record_invalid: "The desktop media stream was refused. Reconnect to start a fresh session.",
             browser_media_cleanup_incomplete: "The browser has not confirmed decoder cleanup. Reload this page before reconnecting.",
+            browser_recovery_expired: "The desktop could not recover its video before the recovery deadline. Connect again.",
+            browser_recovery_limit: "The browser decoder has failed repeatedly. Connect again after checking HEVC support.",
             browser_video_too_large: "The host media record exceeded the negotiated limit.",
             browser_transport_congested: "The browser control connection could not remain responsive.",
             browser_canvas_unavailable: "The desktop canvas is unavailable.",
@@ -333,7 +335,6 @@
                 }
                 if (!this._owns(attempt)) return;
                 if (core.needsVideo() && !attempt.videoStarted) this._openVideo(attempt);
-                if (core.configurationReady() && !attempt.configuring && !attempt.player) this._configurePlayer(attempt);
                 if (this.videoSocket && this.videoSocket.readyState === 1) {
                     for (let i = 0; i < 2 && this._owns(attempt); ++i) {
                         const bytes = core.takeVideoFeedback(attempt.token, this.nowMs());
@@ -341,11 +342,33 @@
                         this._send(this.videoSocket, bytes);
                     }
                 }
+                const mediaState = JSON.parse(core.desktopSnapshot());
+                if ((mediaState.stage === "needs_recovery" || mediaState.stage === "awaiting_recovery")
+                    && attempt.player && !attempt.configuring) {
+                    const original = attempt.player;
+                    // reset may reenter through original output-disposal receipts.
+                    // An unfinished close remains charged; the original recovery
+                    // deadline keeps running while later pump turns retry cleanup.
+                    const clean = original.reset();
+                    if (!this._owns(attempt) || attempt.player !== original) return;
+                    if (!clean) return;
+                    attempt.player = null;
+                }
+                if (core.configurationReady() && !attempt.configuring && !attempt.player) this._configurePlayer(attempt);
                 if (this._owns(attempt) && attempt.player && attempt.player.configured && !attempt.configuring) {
                     const chunk = core.takeVideoChunk(attempt.token, this.nowMs());
                     if (chunk) {
                         const result = attempt.player.submitPreparedChunk(chunk);
-                        if (!result.admitted) throw failure(result.reason, "browser_media_record_invalid");
+                        if (!result.admitted) {
+                            const stage = JSON.parse(core.desktopSnapshot()).stage;
+                            // A synchronous native decode failure has already
+                            // fenced its exact decoder through media.reclaim.
+                            // Other admission failures remain terminal.
+                            if (result.reason !== "decode_submit_failed"
+                                || (stage !== "needs_recovery" && stage !== "awaiting_recovery")) {
+                                throw failure(result.reason, "browser_media_record_invalid");
+                            }
+                        }
                     }
                 }
             } catch (error) {
@@ -377,9 +400,10 @@
                     return;
                 }
                 try {
-                    const action = attempt.binding.core.receiveVideo(attempt.token,
+                    attempt.binding.core.receiveVideo(attempt.token,
                         new Uint8Array(event.data), this.nowMs());
-                    if (action === "configuration") this._configurePlayer(attempt);
+                    // The pump must positively retire the original decoder
+                    // before a successor configuration can construct a player.
                     this._pump(attempt);
                     this._state(attempt);
                 } catch (error) { this._end(attempt, failure(error, "browser_media_record_invalid"), true); }
@@ -420,7 +444,11 @@
                 onFramePresented: progress,
                 onFrameClosed: progress,
                 onDecoderReclaimed: (code) => {
-                    if (this._owns(attempt)) this._end(attempt, failure(code, "browser_media_record_invalid"), true);
+                    if (!this._owns(attempt)) return;
+                    const state = JSON.parse(core.desktopSnapshot());
+                    if (state.stage === "needs_recovery" || state.stage === "awaiting_recovery") {
+                        progress();
+                    } else this._end(attempt, failure(code, "browser_media_record_invalid"), true);
                 },
             }, media);
             attempt.player.setVisible(this.visible);

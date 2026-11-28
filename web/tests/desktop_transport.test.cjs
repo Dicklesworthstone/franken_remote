@@ -27,6 +27,7 @@ function harness() {
     const sockets = [];
     const core = {
         freed: 0, disconnected: 0, retained: 0, needVideo: false, receivedVideo: 0,
+        configurationAvailable: false,
         begin() { return 1; }, lifecycle() {}, tick() {},
         bootstrapRequest() { return '{"role":"observer"}'; },
         acceptBootstrap() {}, clientHello() { return Uint8Array.of(1); },
@@ -34,9 +35,13 @@ function harness() {
         snapshot() { return '{"state_label":"awaiting_host"}'; },
         takeControl() { return undefined; }, controlQueued() {},
         needsVideo() { return this.needVideo; },
-        configurationReady() { return false; },
+        configurationReady() { return this.configurationAvailable; },
         videoAttach() { this.needVideo = false; return Uint8Array.of(2); },
-        receiveVideo() { this.receivedVideo += 1; return "configuration"; },
+        receiveVideo() {
+            this.receivedVideo += 1;
+            this.configurationAvailable = true;
+            return "configuration";
+        },
         takeVideoFeedback() { return undefined; }, takeVideoChunk() { return undefined; },
         configurationParameters() { return '{"hvcc":[]}'; },
         desktopSnapshot() {
@@ -78,6 +83,7 @@ function harness() {
         setVisible() {},
         configure() {
             configured += 1; pending = true; core.retained = 1;
+            core.configurationAvailable = false;
             return new Promise((resolve) => { finish = () => {
                 pending = false; core.retained = 0; resolve({ supported: false, cancelled: true });
             }; });

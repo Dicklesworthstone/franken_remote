@@ -143,7 +143,12 @@ impl Cursor {
 impl DesktopSession {
     fn cursor_eligible(&self, core: &BrowserSessionCore) -> bool {
         let state = core.snapshot();
-        !self.closed && self.first_decoded && state.visible && state.focused && state.view_fresh
+        !self.closed
+            && self.recovery.is_none()
+            && self.first_decoded
+            && state.visible
+            && state.focused
+            && state.view_fresh
     }
     pub(super) fn tick_cursor(&mut self, core: &mut BrowserSessionCore, now: u64) {
         let eligible = self.cursor_eligible(core);
@@ -159,13 +164,18 @@ impl DesktopSession {
         bytes: &[u8],
         now: u64,
     ) -> Result<(), Error> {
-        if !self.selected.as_ref().is_some_and(wire::selected) || !self.first_decoded {
+        if !self.selected.as_ref().is_some_and(wire::selected)
+            || (!self.first_decoded && self.recovery.is_none())
+        {
             return Err(Error::UnsupportedControl);
         }
         let parent = self.parent()?;
         let view = self.media_binding()?;
         let limits = self.limits();
-        let display = self.display_choice.selected().ok_or(Error::InvalidDisplay)?;
+        let display = self
+            .display_choice
+            .selected()
+            .ok_or(Error::InvalidDisplay)?;
         if !self.display_choice.accepts(view) {
             return Err(Error::InvalidDisplay);
         }
@@ -187,14 +197,38 @@ impl DesktopSession {
                 cursor.revision = cursor.revision.checked_add(1).ok_or(Error::InvalidMedia)?;
             }
             Kind::CursorPosition => {
-                let value = wire::decode_position(bytes, parent, view, &limits)?;
+                // Control and video are separate ordered sockets. An authentic
+                // old cursor flight may arrive after the video recovery barrier.
+                // Consume its original ACK without drawing or renewing its age.
+                let (value, acknowledged_view, eligible) =
+                    match wire::decode_position(bytes, parent, view, &limits) {
+                        Ok(value) => (value, view, eligible),
+                        Err(error) => {
+                            let (value, old) = self
+                                .retired_cursor_views
+                                .iter()
+                                .rev()
+                                .find_map(|old| {
+                                    wire::decode_position(bytes, parent, *old, &limits)
+                                        .ok()
+                                        .map(|value| (value, *old))
+                                })
+                                .ok_or(error)?;
+                            (value, old, false)
+                        }
+                    };
                 cursor.observe(value, clock, eligible, now)?;
                 if self.cursor_ack.is_some() {
                     return Err(Error::QueueFull);
                 }
                 let mut ack = [0; wire::ACK_BYTES];
-                let length =
-                    wire::encode_ack(value.position.sequence, parent, view, &limits, &mut ack)?;
+                let length = wire::encode_ack(
+                    value.position.sequence,
+                    parent,
+                    acknowledged_view,
+                    &limits,
+                    &mut ack,
+                )?;
                 // A separate one-record slot leaves the authority FIFO intact.
                 // Even a stale, structurally valid sample is consumed and ACKed.
                 self.cursor_ack = Some(ack[..length].to_vec());

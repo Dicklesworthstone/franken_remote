@@ -6,7 +6,7 @@ This is the explicitly degraded WSS profile. Session control and video use separ
 
 ## Build and start
 
-Build the browser package with the repository's pinned nightly (`nightly-2026-08-31`) and the matching `wasm-bindgen` generator (`0.2.128`). The existing `scripts/build-web.cjs` recipe generates the self-hosted bundle. Its `fr_web.js` and `fr_web_bg.wasm` must come from the same build. The connection ABI is **3**; the local media-probe ABI remains **1**.
+Build the browser package with the repository's pinned nightly (`nightly-2026-08-31`) and the matching `wasm-bindgen` generator (`0.2.128`). The existing `scripts/build-web.cjs` recipe generates the self-hosted bundle. Its `fr_web.js` and `fr_web_bg.wasm` must come from the same build. The connection ABI is **5**; the local media-probe ABI remains **1**.
 
 Use a new output directory; the build recipe preserves existing bundles. It builds the actual WASM module and runs the generated-WASM integration suites:
 
@@ -15,7 +15,7 @@ node scripts/build-web.cjs /absolute/new/browser-bundle
 FR_WEB_ASSET_DIR=/absolute/new/browser-bundle cargo build --locked -p frd
 ```
 
-The second command embeds the generated pair. A build without the pair refuses `--browser-port` before listening or capturing. Older connection-ABI-1 or ABI-2 packages are refused by the browser loader before bootstrap; build a matching ABI-3 pair for this shell.
+The second command embeds the generated pair. A build without the pair refuses `--browser-port` before listening or capturing. Older connection-ABI-1 through ABI-4 packages are refused by the browser loader before bootstrap; build a matching ABI-5 pair for this shell.
 
 Install the existing capture worker, logind monitor and observation indicator beside `frd`, or name their absolute paths. The Linux native build needs the existing `linux-displays`, `linux-session-monitor` and `linux-input` platform features. The installed Tailscale daemon must have HTTPS certificate issuance available, and the TCP port must be permitted by the configured ingress helper or protected directly with the required host capability.
 
@@ -100,6 +100,47 @@ The negotiated `browser-video-wss` version 1 capability defines this layout. The
 
 The Rust receiver uses the existing shared `ReceivePipeline` and the same `BrowserSessionCore` HEVC pipeline. It retains each picture's full reservation while reassembly, queued data, decoder callbacks or native frames still own resources. Cumulative credit returns follow actual resource release. Socket writability and a low outbound `bufferedAmount` do not grant the host receive credit.
 
+## Recovering an established video stream
+
+When both peers select `browser-recovery-wss` v1, an established viewing
+session can recover from an expired reference, bounded reference-capacity
+failure, or a reclaimed/failed browser decoder. The original observation,
+chosen display, capture worker, control and video sockets, media binding ID,
+and cumulative credit epoch remain in place. Only the recovery generation
+advances, by exactly one. Recovery does not reconnect, obtain new consent,
+change the selected display, or grant remote control.
+
+The browser immediately fences the failed decoder and marks the view
+unverified. The host finishes its original whole-picture writes and sends the
+unchanged decoder configuration under the exact successor generation on the
+same ordered video connection. Before constructing a replacement decoder,
+the browser must positively close the original native decoder and every
+retained output frame. A failed native close keeps the original resource
+charges and blocks replacement; requesting cleanup is not sufficient.
+
+The host waits for both the successor configuration acknowledgment and the
+release of every old byte/frame reservation. Its original source then supplies
+a verified IDR through the existing bounded recovery coalescer. Ordinary
+publication resumes only after the exact successor picture decodes. Decoding
+alone does not make the displayed view current; the normal presentation and
+source-freshness checks still apply. Cursor output pauses during recovery;
+an authentic delayed cursor update is acknowledged under its original binding
+without being displayed.
+
+Each recovery has a six-second budget, including disposal, configuration and
+first decode. The browser starts its budget at the first local failure; the
+host starts its independent budget when it receives the first request.
+Duplicate callbacks, requests and progress cannot extend either deadline.
+The browser permits at most three recovery attempts during one Observe
+session. An expired recovery or repeated decoder failure closes that session
+with a typed refusal; a new explicit connection is required afterward.
+
+Recovery is optional. Peers that did not select it retain the existing terminal
+failure behavior. Malformed records, changed codec/geometry, expired authority,
+failed initial startup, and the original host capture/write deadlines remain
+terminal. In particular, this extension does not promise to repair a TCP
+head-of-line stall or a capture that has already exceeded its original bound.
+
 ## Current scope and evidence
 
 The implemented profile is **one active, view-only Linux-hosted desktop**, with
@@ -109,15 +150,17 @@ hosting, and HTTP/3 WebTransport are not provided by this profile. Requested
 incompatible host flags receive explicit refusals before startup. Other host
 operating systems are refused by the browser entry point.
 
-The exact pinned release WASM package and matching generated glue pass all 140
-package tests, including desktop handshake, real HEVC admission, delayed
-decode/presentation, original resource credit and ten consent adapter/transport
-cases. Display coverage includes a nondefault choice through matching video and
-resource disposal, sole/empty/legacy catalogs, exact selections and media
-dimensions, original deadlines and obsolete picker callbacks. Portable
-JavaScript tests pass 55 cases and focused native wire tests pass 21 cases.
-Strict WASM Clippy passes for the library and Rust browser/approval integration
-test targets. Native WebCodecs handles and browser I/O in those tests are
+The exact pinned release WASM package and matching generated glue pass all
+**166 package tests**, including desktop handshake, real HEVC admission,
+delayed decode/presentation, original resource credit, local approval,
+display selection, confirmed cursors and 13 recovery regressions. Recovery
+coverage includes positive original disposal, late callbacks, deadline expiry,
+unchanged cumulative credit, three lifetime attempts, legacy peers, delayed
+cursor acknowledgments and a synchronous native decode exception through the
+production WSS client. All 621 build/test inputs remained unchanged during the
+final package run. Strict WASM-library Clippy passes with warnings denied.
+The wire suite passes 375 tests, and strict all-target wire and media Clippy
+also pass. Native WebCodecs handles and browser I/O in the package tests are
 explicitly simulated; these results do not establish real browser/OS/GPU,
 physical consent UI or live tailnet qualification.
 
