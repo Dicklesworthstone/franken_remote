@@ -1750,6 +1750,14 @@ fn service(
                 .as_ref()
                 .is_some_and(|input| !input.stopped() && !input.paused),
         );
+        // Publish a read-only guard BEFORE native callbacks. An open chooser
+        // keeps the guard captured by its original click, never this successor.
+        if let Some(ingress) = files.borrow().file_drop_ingress() {
+            let context = input.borrow().as_ref()
+                .filter(|input| !input.stopped() && !input.paused)
+                .and_then(|input| input.source.input_guard().ok().flatten());
+            ingress.choice_context(context);
+        }
         if !shortcuts_updated {
             Some(LocalStop::SystemShortcutsStopped)
         } else if !text_updated
@@ -1844,6 +1852,62 @@ fn service(
     // Minimizing, hiding, an unavailable session and closing stay terminal
     // (`terminal_event`), as does a pending explicit close.
     let away = matches!(reason, Some(LocalStop::FocusLost | LocalStop::WindowHidden));
+    let choice_ingress = files.borrow().file_drop_ingress();
+    if (reason.is_none() || away)
+        && !reopen_intent.borrow().pending()
+        && matches!(reopen_action, Ok(None))
+        && let Some(ingress) = choice_ingress
+        && ingress.choice_step() != crate::macos_file_drop::ChoiceStep::None
+    {
+        // The click only reserved the original slot. Positively pause this
+        // original Input before any native dialog can open; all events in this
+        // turn are discarded, including those queued before the local click.
+        ingress.set_ready(false);
+        intent.suspend();
+        if automation.is_some()
+            || !input.as_mut().is_some_and(|granted| {
+                !granted.stopped() && granted.pause(&mut report).is_ok()
+            })
+        {
+            halt(LocalStop::NativeFailure, &mut input, &mut report);
+            return;
+        }
+        // No input queue lock or source method borrow crosses AppKit. Its
+        // callbacks touch only the original independent selection ingress.
+        let returned = window.borrow().as_ref()
+            .ok_or(NativeError::Unavailable)
+            .and_then(|opened| opened.file_choice_turn(&ingress));
+        match returned {
+            Ok(Some(id)) => {
+                let resumed = input.as_mut().is_some_and(|granted| {
+                    if granted.stopped() { return false; }
+                    granted.resume();
+                    true
+                });
+                if !resumed {
+                    halt(LocalStop::NativeFailure, &mut input, &mut report);
+                    return;
+                }
+                ingress.set_ready(true);
+                if !ingress.choice_returned(id) {
+                    halt(LocalStop::NativeFailure, &mut input, &mut report);
+                    return;
+                }
+            }
+            Ok(None) => {}
+            Err(_) => {
+                halt(LocalStop::NativeFailure, &mut input, &mut report);
+                return;
+            }
+        }
+        clipboard.borrow_mut().turn(window.borrow().as_ref());
+        let sharing_ok = window.borrow().as_ref()
+            .is_some_and(|opened| sharing.turn(opened, &mut files.borrow_mut()).is_ok());
+        if !sharing_ok {
+            halt(LocalStop::NativeFailure, &mut input, &mut report);
+        }
+        return;
+    }
     let focus = match input.as_ref() {
         Some(granted) if (reason.is_none() || away) && !reopen_intent.borrow().pending() => {
             focus_step(
@@ -2925,6 +2989,12 @@ impl Application for Session {
         if self.observer.is_some() {
             self.files.borrow_mut().cancel();
         }
+        // Original owners are fenced before closing AppKit. Unconfirmed chooser
+        // destruction retains this window and blocks any replacement attempt.
+        let file_ingress = self.files.borrow().file_drop_ingress();
+        let file_choice_closed = self.window.borrow().as_ref().is_none_or(|window| {
+            window.file_choice_retire(file_ingress.as_ref()).is_ok()
+        });
         self.cleanup_confirmed = false;
         // The picker belongs to this original startup, including when the
         // renderer never began. Closing it is actual main-thread cleanup,
@@ -2986,6 +3056,7 @@ impl Application for Session {
                 || !text_retired
                 || !shortcuts_retired
                 || !picker_closed
+                || !file_choice_closed
                 || !commands
                 || !clipboard
                 || !audio

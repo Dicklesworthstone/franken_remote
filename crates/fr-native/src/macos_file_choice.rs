@@ -1,6 +1,8 @@
-//! One bounded local selection before any remote session or control request.
+//! Bounded local selection before or during one original native connection.
 //! Native cleanup and the original choice deadline precede descriptor opening.
 #![forbid(unsafe_code)]
+
+pub(crate) mod connected;
 
 use crate::file_drop::{MAX_AGE, paths};
 use std::{

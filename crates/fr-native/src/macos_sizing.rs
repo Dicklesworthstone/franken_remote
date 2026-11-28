@@ -159,7 +159,7 @@ pub(crate) fn sharing_points_with_text(
     Ok((width.max(480), height))
 }
 
-/// The explicit file-selection button has its own 144-point slot beside the
+/// The explicit file-selection button has its own 288-point slot beside the
 /// existing direction/progress controls. Keep both rows inside the same fit
 /// ceiling; never enlarge a controlled picture when selection is requested.
 pub(crate) fn sharing_points_with_selections(
@@ -174,7 +174,7 @@ pub(crate) fn sharing_points_with_selections(
     if directions > 2 || (selections && directions == 0) {
         return Err(());
     }
-    let minimum = 152 + 230 * directions + u32::from(clipboard) * 184 + u32::from(selections) * 144;
+    let minimum = 152 + 230 * directions + u32::from(clipboard) * 184 + u32::from(selections) * 288;
     if fit.is_some_and(|(width, _)| width < minimum) {
         return Err(());
     }
@@ -204,7 +204,7 @@ pub(crate) fn sharing_points_with_audio(
     let minimum = 152
         + 230 * directions
         + u32::from(clipboard) * 184
-        + u32::from(selections) * 144
+        + u32::from(selections) * 288
         + u32::from(stop_control) * 136;
     if fit.is_some_and(|(width, _)| width < minimum) {
         return Err(());
@@ -287,7 +287,7 @@ mod tests {
                             + 230 * directions
                             + 136
                             + u32::from(clipboard) * 184
-                            + u32::from(selections) * 144)
+                            + u32::from(selections) * 288)
                             .max(480);
                         let reserved = 44 + 76 + 44 + u32::from(audio) * 44;
                         let fit = |size| {
@@ -325,7 +325,7 @@ mod tests {
                         let width = (152
                             + directions * 230
                             + u32::from(clipboard) * 184
-                            + u32::from(selections) * 144)
+                            + u32::from(selections) * 288)
                             .max(if text { 480 } else { 320 });
                         let reserved = 88 + u32::from(text) * 76;
                         let height = reserved + 64;
@@ -426,7 +426,7 @@ mod tests {
                             let width = (288
                                 + directions * 230
                                 + u32::from(clipboard) * 184
-                                + u32::from(selections) * 144)
+                                + u32::from(selections) * 288)
                                 .max(if text {
                                     480
                                 } else if audio {
@@ -523,7 +523,7 @@ mod tests {
     fn native_selection_button_and_both_cancel_controls_fit_inside_the_same_ceiling() {
         for directions in [1, 2] {
             for clipboard in [false, true] {
-                let width = 152 + 230 * directions + u32::from(clipboard) * 184 + 144;
+                let width = 152 + 230 * directions + u32::from(clipboard) * 184 + 288;
                 for pixels in [(64, 64), (1920, 1080), (1080, 1920)] {
                     let fitted = sharing_points_with_selections(
                         pixels,

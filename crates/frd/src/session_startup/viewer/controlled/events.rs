@@ -90,6 +90,38 @@ impl TextContext {
 #[derive(Clone, PartialEq, Eq)]
 pub struct InputContext(TextContext);
 
+/// Read-only eligibility for one original source and uninterrupted view. This
+/// cannot capture input, renew authority or attach to a replacement source.
+/// The weak queue never keeps a closed viewer or its payloads alive.
+#[derive(Clone)]
+pub struct InputGuard {
+    context: InputContext,
+    control: ViewerControl,
+}
+impl InputGuard {
+    /// A temporary compositor gap or busy queue returns `Ok(false)`. An actual
+    /// suspension, view replacement or original stop permanently invalidates
+    /// this context, even if the same generations subsequently resume.
+    /// Never wait for the input queue while a local selection holds its intake.
+    pub fn ready(&self) -> Result<bool, Error> {
+        if self.control.is_stopped() || self.control.input_fenced() {
+            return Err(Error::Closed);
+        }
+        now(&self.control.cx).map_err(|_| Error::Clock)?;
+        let shared = self.context.0.queue.upgrade().ok_or(Error::Closed)?;
+        let ready = match shared.try_lock() {
+            Ok(queue) => queue.context_ready(self.context.0.state),
+            Err(TryLockError::WouldBlock) => Ok(false),
+            Err(TryLockError::Poisoned(_)) => Err(Error::Unavailable),
+        }
+        .map_err(input_context_error)?;
+        if self.control.is_stopped() || self.control.input_fenced() {
+            return Err(Error::Closed);
+        }
+        Ok(ready)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct TextState {
     view: InputView,
@@ -313,6 +345,16 @@ impl Source {
     pub fn input_context(&self) -> Result<Option<InputContext>, Error> {
         self.capture_context()
             .map(|context| context.map(InputContext))
+    }
+    /// Freeze a read-only check before an owned local dialog or filesystem
+    /// operation. A later callback cannot replace this original context.
+    pub fn input_guard(&self) -> Result<Option<InputGuard>, Error> {
+        self.input_context().map(|context| {
+            context.map(|context| InputGuard {
+                context,
+                control: self.control.clone(),
+            })
+        })
     }
     fn capture_context(&self) -> Result<Option<TextContext>, Error> {
         self.clock()?;

@@ -35,6 +35,11 @@ const MAX_BATCHES: usize = 8;
 pub(crate) trait Surface: Send + 'static {
     fn live(&self) -> bool;
     fn ready(&self) -> bool;
+    /// Optional original native context retained by this exact selection.
+    /// This check precedes descriptor preparation as well as final admission.
+    fn selection_ready(&self, _captured: Instant) -> bool {
+        self.ready()
+    }
     #[cfg(all(target_os = "linux", feature = "linux-desktop"))]
     fn pause_choice(&self) -> Result<(u32, crate::viewer_input::file_choice::Pause), ()> {
         Err(())
@@ -340,7 +345,10 @@ impl Worker {
     }
     fn select(&self, dropped: &Dropped, index: usize, fresh: impl Fn() -> bool) -> Outcome {
         let (sizes, request) = prepare_selection(dropped, || {
-            fresh() && self.live() && self.intake.ready() && self.surface.ready()
+            fresh()
+                && self.live()
+                && self.intake.ready()
+                && self.surface.selection_ready(dropped.captured)
         });
         self.shared.batches()[index].sizes = sizes;
         let request = match request {

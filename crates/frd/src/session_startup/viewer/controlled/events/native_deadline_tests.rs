@@ -374,3 +374,59 @@ fn newer_input_cannot_be_overtaken_by_a_still_fresh_delayed_callback() {
     assert_eq!(queue.events.len(), before, "no old-key prefix admitted");
     assert_eq!(queue.last_sample, ClientInstant(9));
 }
+
+#[test]
+fn read_only_input_guard_keeps_original_context_without_holding_its_queue() {
+    let clock = Arc::new(VirtualClock::new());
+    clock.advance_to(Time::from_nanos(10_000));
+    let runtime = RuntimeBuilder::current_thread()
+        .with_timer_driver(TimerDriverHandle::with_virtual_clock(clock))
+        .build()
+        .unwrap();
+    let mut receiver = receiver();
+    let source = source(&receiver, runtime.request_cx_with_budget(Budget::INFINITE));
+    let original = source.input_guard().unwrap().unwrap();
+    assert_eq!(original.ready(), Ok(true));
+    assert_eq!(Arc::strong_count(&receiver.queue), 1);
+    {
+        let _busy = receiver.queue.lock().unwrap();
+        assert_eq!(original.ready(), Ok(false), "intake checks never block on input");
+    }
+    receiver.publish_context(view(), 0, false, false).unwrap();
+    assert_eq!(original.ready(), Ok(false));
+    receiver.publish_context(view(), 0, false, true).unwrap();
+    assert_eq!(original.ready(), Ok(true));
+    receiver.publish_context(view(), 1, true, false).unwrap();
+    receiver.publish_context(view(), 1, false, true).unwrap();
+    assert_eq!(original.ready(), Err(Error::StaleInputContext));
+    let replacement = source.input_guard().unwrap().unwrap();
+    assert_eq!(replacement.ready(), Ok(true));
+    assert_eq!(original.ready(), Err(Error::StaleInputContext));
+    drop(receiver);
+    assert_eq!(original.ready(), Err(Error::Closed));
+    assert_eq!(replacement.ready(), Err(Error::Closed));
+}
+
+#[test]
+fn read_only_input_guard_cannot_survive_original_close_or_source_drop() {
+    for fence in [false, true] {
+        let clock = Arc::new(VirtualClock::new());
+        clock.advance_to(Time::from_nanos(10_000));
+        let runtime = RuntimeBuilder::current_thread()
+            .with_timer_driver(TimerDriverHandle::with_virtual_clock(clock))
+            .build()
+            .unwrap();
+        let receiver = receiver();
+        let source = source(&receiver, runtime.request_cx_with_budget(Budget::INFINITE));
+        let original = source.input_guard().unwrap().unwrap();
+        let clone = original.clone();
+        if fence {
+            source.fence_for_close();
+        } else {
+            drop(source);
+        }
+        assert_eq!(original.ready(), Err(Error::Closed));
+        assert_eq!(clone.ready(), Err(Error::Closed));
+        assert_eq!(Arc::strong_count(&receiver.queue), 1);
+    }
+}

@@ -55,7 +55,12 @@ fn consent_helpers_require_the_exact_profile_role_version_and_valid_capabilities
     invalid.role = Role::RequestControl;
     assert!(!browser::local_approval_selected(&invalid));
     invalid = selected.clone();
-    invalid.capabilities[0].version += 1;
+    invalid
+        .capabilities
+        .iter_mut()
+        .find(|capability| capability.name == browser::APPROVAL_CAPABILITY)
+        .unwrap()
+        .version += 1;
     assert!(!browser::local_approval_selected(&invalid));
     invalid = selected;
     invalid.capabilities.insert(

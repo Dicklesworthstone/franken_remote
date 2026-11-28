@@ -1154,18 +1154,34 @@ independently selected `--receive` directory. `--send` alone does not enable
 native selection. The host still needs control approval and `--files DIR`.
 
 ```sh
-# First copy the desired files or directories in Finder.
+# Choose files after connecting, or copy them in Finder for Send copied files.
 fr connect NODE_ID --control --file-drop --experimental-native --display only
 ```
 
 After the original control grant and file attachment are ready, click
-**Send copied files** in the viewer's toolbar. That fresh local click reads
-the currently copied file URLs and reserves one selection. Copy the files
-before connecting or before requesting control: activating Finder during
-control triggers the existing focus-loss stop. The button does not switch
-applications or open a chooser. It never polls for copied files or sends them
-automatically. `--no-clipboard` disables text synchronization independently;
-the explicit native file-selection gesture remains available.
+**Choose files…** in the viewer's toolbar to select up to eight local files or
+folders. One native dialog is parented to this exact viewer. Its original input
+source pauses before it opens; the connection and picture continue to be serviced.
+The dialog must positively close and the original viewer must regain focus with
+no held input before that same source resumes and the selection worker runs.
+Cancel sends no file. **Choice cancelled** or **Selection refused** remains on
+the button until another explicit choice begins. A standing folder-upload job
+does not offer these ordinary selection controls.
+
+The opening click must reach the native dialog within two seconds. The dialog
+keeps one original two-minute budget, and an accepted result has two seconds
+covering close, focus return, descriptor preparation and final admission. Native
+time includes sleep. Return to the viewer is separately bounded to five seconds;
+unconfirmed native cleanup or failed return stops this attempt and prevents
+replacement around that original owner. Release held keys and buttons and finish
+local text composition before opening the chooser.
+
+**Send copied files** remains available for files copied in Finder. That fresh
+click reads the current file URLs and reserves the same single selection slot.
+It never polls for copied files or sends them automatically. `--no-clipboard`
+disables text synchronization independently; explicit file selection remains
+available. Switching applications pauses the original input source, and new
+native file admission requires the focused, visible, current viewer.
 
 The picture also accepts copy-only file-URL drops while the original window
 remains focused, visible, current and authorized. A drag that changes focus
@@ -1193,8 +1209,9 @@ The native progress strip follows the current batch. **Pause / Resume** affects
 only its displayed original owner and does not permit another selection while
 that owner is paused. Its **Cancel** retires
 upload selection consent and cancels admitted uploads; it leaves the separate
-receive direction intact. Closing, Escape, focus loss, display change and
-connection cleanup also fence native selection. A later viewing reconnect or
+receive direction intact. Closing, Escape, display change and connection cleanup
+fence native selection. Ordinary focus loss refuses pending drops; an owned
+chooser retains its original reservation while input is paused. A later viewing reconnect or
 new F8 request cannot replay it. Cleanup must confirm the original selection
 worker has exited before another attempt can begin.
 
@@ -1209,6 +1226,10 @@ checks, bounded native ingress, one-use consent, cancellation and fitted chrome.
 These do not qualify AppKit pasteboard delivery, Finder interaction, Apple SDK
 compilation, or a real upload/cancel/reconnect session. Those native checks are
 still required for this extension; earlier Mac viewer evidence does not cover it.
+The connected chooser additionally has regression sources for its original input
+guard, shared slot, delayed callbacks and positive close/return ordering. These
+new tests and the Apple SDK build have not run in the unavailable build
+environment; no live chooser-to-ATP qualification is claimed.
 
 ### Later macOS file selections using local commands
 

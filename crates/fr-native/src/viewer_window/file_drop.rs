@@ -109,12 +109,20 @@ pub(crate) struct Retired {
 enum Slot {
     Pending(Dropped),
     Retired(Retired),
-    #[cfg(all(target_os = "linux", feature = "linux-desktop"))]
+    #[cfg(any(test, all(target_os = "linux", feature = "linux-desktop")))]
     Choose(Instant),
-    #[cfg(all(target_os = "linux", feature = "linux-desktop"))]
+    #[cfg(any(
+    test,
+    all(target_os = "linux", feature = "linux-desktop"),
+    all(target_os = "macos", feature = "macos-desktop")
+))]
     Choosing,
 }
-#[cfg(all(target_os = "linux", feature = "linux-desktop"))]
+#[cfg(any(
+    test,
+    all(target_os = "linux", feature = "linux-desktop"),
+    all(target_os = "macos", feature = "macos-desktop")
+))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ChoiceStatus {
     Idle,
@@ -124,7 +132,11 @@ pub(crate) enum ChoiceStatus {
     Unavailable,
     CleanupIncomplete,
 }
-#[cfg(all(target_os = "linux", feature = "linux-desktop"))]
+#[cfg(any(
+    test,
+    all(target_os = "linux", feature = "linux-desktop"),
+    all(target_os = "macos", feature = "macos-desktop")
+))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ChoiceSnapshot {
     pub(crate) ready: bool,
@@ -135,7 +147,11 @@ struct State {
     ready: bool,
     closed: bool,
     slot: Option<Slot>,
-    #[cfg(all(target_os = "linux", feature = "linux-desktop"))]
+    #[cfg(any(
+    test,
+    all(target_os = "linux", feature = "linux-desktop"),
+    all(target_os = "macos", feature = "macos-desktop")
+))]
     choice: Option<ChoiceStatus>,
 }
 impl State {
@@ -146,7 +162,7 @@ impl State {
             // must preserve the first recorded retirement reason.
             self.slot = Some(Slot::Retired(Retired { count, reason }));
         }
-        #[cfg(all(target_os = "linux", feature = "linux-desktop"))]
+        #[cfg(any(test, all(target_os = "linux", feature = "linux-desktop")))]
         if matches!(self.slot, Some(Slot::Choose(_))) {
             // A request to open a chooser has no selected objects to retire.
             self.slot = None;
@@ -250,7 +266,11 @@ impl Inbox {
     }
 }
 
-#[cfg(all(target_os = "linux", feature = "linux-desktop"))]
+#[cfg(any(
+    test,
+    all(target_os = "linux", feature = "linux-desktop"),
+    all(target_os = "macos", feature = "macos-desktop")
+))]
 impl Inbox {
     /// Install only on the original ordinary upload owner. A standing folder
     /// job has no such intake and never enables this action.
@@ -277,6 +297,7 @@ impl Inbox {
     }
     /// Reserve the same one slot as Xdnd, before any native dialog opens. A
     /// second click or drop cannot replace this original local interaction.
+    #[cfg(any(test, all(target_os = "linux", feature = "linux-desktop")))]
     pub(crate) fn request_choice(&self) -> bool {
         let mut state = self
             .0
@@ -289,6 +310,48 @@ impl Inbox {
         state.choice = Some(ChoiceStatus::Choosing);
         true
     }
+    /// A main-thread native chooser reserves directly; the disk worker must
+    /// never try to open that platform's UI. Its slot survives focus suspension
+    /// until the same native owner has closed and returned to its original view.
+    #[cfg(any(test, all(target_os = "macos", feature = "macos-desktop")))]
+    pub(crate) fn reserve_choice(&self) -> bool {
+        let mut state = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !state.ready || state.closed || state.slot.is_some() || state.choice.is_none() {
+            return false;
+        }
+        state.ready = false;
+        state.slot = Some(Slot::Choosing);
+        state.choice = Some(ChoiceStatus::Choosing);
+        true
+    }
+    /// Export only after positive native close AND original-view return. The
+    /// accepted gesture's age is unchanged; ordinary drop admission never owns
+    /// this reserved slot. The worker still checks its original intake before
+    /// opening any descriptor or publishing the selected request.
+    #[cfg(any(test, all(target_os = "macos", feature = "macos-desktop")))]
+    pub(crate) fn publish_choice(&self, paths: Vec<PathBuf>, captured: Instant) -> bool {
+        let mut state = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.closed
+            || !matches!(state.slot, Some(Slot::Choosing))
+            || paths.is_empty()
+            || paths.len() > MAX_PATHS
+            || captured > Instant::now()
+            || captured.elapsed() >= MAX_AGE
+        {
+            return false;
+        }
+        state.slot = Some(Slot::Pending(Dropped { paths, captured }));
+        state.choice = Some(ChoiceStatus::Idle);
+        state.ready = true;
+        true
+    }
+    #[cfg(any(test, all(target_os = "linux", feature = "linux-desktop")))]
     pub(crate) fn take_choice(&self) -> bool {
         let mut state = self
             .0
@@ -337,7 +400,52 @@ impl Inbox {
 mod tests {
     use super::*;
 
-    #[cfg(all(target_os = "linux", feature = "linux-desktop"))]
+    #[test]
+    fn main_thread_choice_cannot_be_claimed_by_worker_or_overwritten_by_drop() {
+        let inbox = Inbox::default();
+        assert!(inbox.enable_choice());
+        inbox.set_ready(true);
+        assert!(inbox.reserve_choice());
+        assert!(!inbox.take_choice(), "only the original native main thread owns this UI");
+        assert!(!inbox.publish(vec![PathBuf::from("/tmp/other")], Instant::now()));
+        inbox.set_ready(false);
+        assert!(inbox.take_retired().is_none(), "focus suspension keeps the native reservation");
+        inbox.set_ready(true);
+        assert!(!inbox.reserve_choice());
+        inbox.returning_choice();
+        assert!(inbox.take().is_none());
+        let captured = Instant::now();
+        assert!(inbox.publish_choice(vec![PathBuf::from("/tmp/chosen")], captured));
+        assert!(!inbox.publish_choice(vec![PathBuf::from("/tmp/replayed")], captured));
+        let chosen = inbox.take().unwrap();
+        assert_eq!(chosen.paths, [PathBuf::from("/tmp/chosen")]);
+        assert_eq!(chosen.captured, captured);
+    }
+
+    #[test]
+    fn delayed_main_thread_return_and_terminal_close_cannot_export_paths() {
+        let inbox = Inbox::default();
+        assert!(inbox.enable_choice());
+        inbox.set_ready(true);
+        assert!(inbox.reserve_choice());
+        inbox.returning_choice();
+        let stale = Instant::now().checked_sub(MAX_AGE).unwrap();
+        assert!(!inbox.publish_choice(vec![PathBuf::from("/tmp/stale")], stale));
+        inbox.close();
+        inbox.set_ready(true);
+        assert!(!inbox.publish_choice(vec![PathBuf::from("/tmp/replacement")], Instant::now()));
+        assert!(inbox.take().is_none());
+        assert!(inbox.take_retired().is_none());
+        inbox.finish_choice(ChoiceStatus::Cancelled);
+        assert!(inbox.is_closed());
+    }
+
+
+    #[cfg(any(
+    test,
+    all(target_os = "linux", feature = "linux-desktop"),
+    all(target_os = "macos", feature = "macos-desktop")
+))]
     #[test]
     fn chooser_and_drop_share_one_original_admission_slot() {
         let inbox = Inbox::default();
@@ -375,7 +483,11 @@ mod tests {
         assert_eq!(inbox.take().unwrap().paths, files());
     }
 
-    #[cfg(all(target_os = "linux", feature = "linux-desktop"))]
+    #[cfg(any(
+    test,
+    all(target_os = "linux", feature = "linux-desktop"),
+    all(target_os = "macos", feature = "macos-desktop")
+))]
     #[test]
     fn chooser_cleanup_failure_cannot_be_rearmed_or_invent_a_batch() {
         let inbox = Inbox::default();
@@ -398,7 +510,11 @@ mod tests {
         assert!(inbox.take_retired().is_none());
     }
 
-    #[cfg(all(target_os = "linux", feature = "linux-desktop"))]
+    #[cfg(any(
+    test,
+    all(target_os = "linux", feature = "linux-desktop"),
+    all(target_os = "macos", feature = "macos-desktop")
+))]
     #[test]
     fn stale_or_closed_chooser_click_does_not_open_or_select_anything() {
         for close in [false, true] {

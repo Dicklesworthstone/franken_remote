@@ -101,6 +101,7 @@ unsafe extern "C" {
         scale: *mut u32,
     ) -> c_int;
     fn fr_mac_event_time() -> f64;
+    fn fr_mac_file_choice_time() -> u64;
     #[allow(clippy::too_many_arguments)]
     fn fr_mac_window_new(
         width: u32,
@@ -187,10 +188,23 @@ unsafe extern "C" {
         context: *mut c_void,
         ready: unsafe extern "C" fn(*mut c_void) -> c_int,
         submit: unsafe extern "C" fn(*mut c_void, *const u8, usize, f64) -> c_int,
+        choose: unsafe extern "C" fn(*mut c_void, u64) -> u64,
+        choice_status: unsafe extern "C" fn(*mut c_void) -> u32,
         stop: unsafe extern "C" fn(*mut c_void),
         release: unsafe extern "C" fn(*mut c_void),
     ) -> c_int;
     fn fr_mac_window_file_selection_update(window: *mut c_void) -> c_int;
+    fn fr_mac_window_file_choice_open(window: *mut c_void, serial: u64) -> c_int;
+    fn fr_mac_window_file_choice_poll(
+        window: *mut c_void,
+        serial: u64,
+        bytes: *mut u8,
+        capacity: usize,
+        length: *mut usize,
+        completed: *mut u64,
+    ) -> c_int;
+    fn fr_mac_window_file_choice_close(window: *mut c_void, serial: u64) -> c_int;
+    fn fr_mac_window_file_choice_return(window: *mut c_void, serial: u64) -> c_int;
     fn fr_mac_window_state(
         window: *mut c_void,
         width: *mut u32,
@@ -312,6 +326,14 @@ pub fn window_box(reserved: u32) -> Option<WindowBox> {
 pub(crate) fn event_time() -> Option<Duration> {
     // SAFETY: no arguments, no retained data or thread-affine state.
     Duration::try_from_secs_f64(unsafe { fr_mac_event_time() }).ok()
+}
+
+/// Continuous native nanoseconds, including sleep, for the original chooser
+/// and its accepted selection. This has no AppKit/main-thread dependency.
+fn file_choice_time() -> Option<u64> {
+    // SAFETY: a scalar OS clock query with no pointers or retained state.
+    let now = unsafe { fr_mac_file_choice_time() };
+    (now != 0).then_some(now)
 }
 
 /// Check existing Accessibility authorization for a modifying event tap. This
@@ -831,6 +853,9 @@ impl Window {
         &self,
         ingress: crate::macos_file_drop::Ingress,
     ) -> Result<(), NativeError> {
+        if !ingress.enable_choice(file_choice_time) {
+            return Err(NativeError::Unavailable);
+        }
         let context = Box::into_raw(Box::new(FileSelectionBridge(ingress)));
         // SAFETY: the native main-thread window adopts the unique Box only on
         // success, clearing every callback before its sole release callback.
@@ -840,6 +865,8 @@ impl Window {
                 context.cast(),
                 file_selection_ready,
                 file_selection_submit,
+                file_choice_request,
+                file_choice_status,
                 file_selection_stop,
                 file_selection_release,
             )
@@ -853,6 +880,87 @@ impl Window {
     pub(crate) fn file_selection_update(&self) -> Result<(), NativeError> {
         // SAFETY: a live window on the same owning main thread, no out pointers.
         status(unsafe { fr_mac_window_file_selection_update(self.raw.as_ptr()) })
+    }
+
+    /// One bounded native turn after the original Rust Input is paused. The
+    /// regular viewer poll is the only AppKit event pump, including this sheet.
+    pub(crate) fn file_choice_turn(
+        &self,
+        ingress: &crate::macos_file_drop::Ingress,
+    ) -> Result<Option<u64>, NativeError> {
+        use crate::macos_file_drop::ChoiceStep;
+        match ingress.choice_step() {
+            ChoiceStep::None => {}
+            ChoiceStep::Failed => return Err(NativeError::Unavailable),
+            ChoiceStep::Open(id) => {
+                if !ingress.choice_opened(id) {
+                    ingress.choice_refuse(id);
+                    return Ok(None);
+                }
+                // SAFETY: original live main-thread window and chooser serial;
+                // Rust has paused the sole original native input source first.
+                if unsafe { fr_mac_window_file_choice_open(self.raw.as_ptr(), id) } != 0 {
+                    ingress.choice_refuse(id);
+                }
+            }
+            ChoiceStep::Poll(id) => {
+                let mut bytes = [0_u8; crate::file_drop::MAX_BYTES];
+                let (mut length, mut completed) = (0, 0);
+                // SAFETY: exclusive fixed buffer/scalars; native copies bounded
+                // metadata and retains none of these addresses. No event pump.
+                let result = unsafe {
+                    fr_mac_window_file_choice_poll(
+                        self.raw.as_ptr(),
+                        id,
+                        bytes.as_mut_ptr(),
+                        bytes.len(),
+                        &raw mut length,
+                        &raw mut completed,
+                    )
+                };
+                match result {
+                    0 => {}
+                    1 if length <= bytes.len() => {
+                        ingress.choice_result(id, Some(&bytes[..length]), completed);
+                    }
+                    2 => ingress.choice_result(id, None, 0),
+                    _ => ingress.choice_refuse(id),
+                }
+            }
+            ChoiceStep::Close(id) => {
+                // SAFETY: exact original native owner; its close invalidates
+                // callbacks and reports positive native destruction separately.
+                let clean = unsafe { fr_mac_window_file_choice_close(self.raw.as_ptr(), id) } == 0;
+                if !ingress.choice_closed(id, clean) {
+                    return Err(NativeError::Unavailable);
+                }
+            }
+            ChoiceStep::Return(id) => {
+                // SAFETY: scalar query/return on the original main-thread
+                // window after its exact panel was positively closed.
+                match unsafe { fr_mac_window_file_choice_return(self.raw.as_ptr(), id) } {
+                    0 => {}
+                    1 => return Ok(Some(id)),
+                    _ => return Err(NativeError::Unavailable),
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Cleanup is positively checked before the original window may disappear
+    /// or a later connection may open. A prior failure remains a failure.
+    pub(crate) fn file_choice_retire(
+        &self,
+        ingress: Option<&crate::macos_file_drop::Ingress>,
+    ) -> Result<(), NativeError> {
+        // SAFETY: original live main-thread window. Zero names terminal cleanup
+        // of that window, never a lookup or a replacement chooser.
+        let clean = unsafe { fr_mac_window_file_choice_close(self.raw.as_ptr(), 0) } == 0;
+        if ingress.is_some_and(|ingress| !ingress.choice_retired(clean)) || !clean {
+            return Err(NativeError::Unavailable);
+        }
+        Ok(())
     }
 
     /// Bind the original local Off owner before any clipboard setup can run.
@@ -1133,6 +1241,22 @@ unsafe extern "C" fn file_selection_ready(context: *mut c_void) -> c_int {
     // all callback slots before release. No session or AppKit reentry occurs.
     let bridge = unsafe { &*context.cast::<FileSelectionBridge>() };
     c_int::from(bridge.0.ready())
+}
+unsafe extern "C" fn file_choice_status(context: *mut c_void) -> u32 {
+    if context.is_null() {
+        return 4;
+    }
+    // SAFETY: same original borrowed main-thread callback owner; the scalar
+    // status samples no path, file data, authority or native toolkit.
+    unsafe { &*context.cast::<FileSelectionBridge>() }.0.choice_status()
+}
+unsafe extern "C" fn file_choice_request(context: *mut c_void, captured: u64) -> u64 {
+    if context.is_null() {
+        return 0;
+    }
+    // SAFETY: same-thread borrowed callback owner, retained until native clears
+    // every slot. Reservation performs no AppKit, filesystem or session call.
+    unsafe { &*context.cast::<FileSelectionBridge>() }.0.request_choice(captured)
 }
 unsafe extern "C" fn file_selection_submit(
     context: *mut c_void,

@@ -19,6 +19,7 @@
 #import <QuartzCore/CAMetalLayer.h>
 #import <VideoToolbox/VideoToolbox.h>
 #include <os/lock.h>
+#include <mach/mach_time.h>
 #include <stdint.h>
 #include <string.h>
 #include <math.h>
@@ -503,7 +504,7 @@ enum {
 #define FR_MAC_CHANGE_WIDTH 136.0
 #define FR_MAC_STOP_CONTROL_WIDTH 136.0
 #define FR_MAC_CLIPBOARD_WIDTH 184.0
-#define FR_MAC_FILE_SELECTION_WIDTH 144.0
+#define FR_MAC_FILE_SELECTION_WIDTH 288.0
 #define FR_MAC_FILE_SELECTION_BYTES (32 * 1024)
 #define FR_MAC_FILE_SELECTION_PATHS 8
 #define FR_MAC_FILE_SELECTION_AGE 2.0
@@ -522,6 +523,8 @@ typedef void (*FrClipboardStop)(void *, int);
 typedef void (*FrClipboardRelease)(void *);
 typedef int (*FrFileSelectionReady)(void *);
 typedef int (*FrFileSelectionSubmit)(void *, const uint8_t *, size_t, double);
+typedef uint64_t (*FrFileChoiceRequest)(void *, uint64_t);
+typedef uint32_t (*FrFileChoiceStatus)(void *);
 typedef void (*FrFileSelectionStop)(void *);
 typedef void (*FrFileSelectionRelease)(void *);
 typedef int (*FrShortcutsStopped)(void *);
@@ -651,6 +654,7 @@ static BOOL fr_any_key(const BOOL *keys) {
 @property(nonatomic, weak) FrWindowOwner *owner;
 @end
 
+@class FrConnectedFileChoice;
 @interface FrWindowOwner : NSObject <NSWindowDelegate> {
   @public
     NSWindow *window;
@@ -685,15 +689,21 @@ static BOOL fr_any_key(const BOOL *keys) {
     BOOL shortcutsLocalKeys[256];
     CGEventFlags shortcutsLocalModifiers;
     size_t shortcutsEvents;
-    FrSharingButton *sendCopiedFiles;
+    FrSharingButton *sendCopiedFiles, *chooseFiles;
     void *fileSelectionContext;
     FrFileSelectionReady fileSelectionReady;
     FrFileSelectionSubmit fileSelectionSubmit;
+    FrFileChoiceRequest fileChoiceRequest;
+    FrFileChoiceStatus fileChoiceStatus;
     FrFileSelectionStop fileSelectionStop;
     FrFileSelectionRelease fileSelectionRelease;
     BOOL fileSelectionStopped;
     NSInteger fileDragSequence;
     double fileDragCaptured;
+    uint64_t fileChoiceSerial, fileChoiceRequestedAt;
+    double fileChoiceResumedAt;
+    FrConnectedFileChoice *fileChoice;
+    BOOL fileChoiceCleanupFailed;
     void *clipboardContext;
     FrClipboardStop clipboardStop;
     FrClipboardRelease clipboardRelease;
@@ -774,6 +784,7 @@ static BOOL fr_any_key(const BOOL *keys) {
 - (void)stopFileSelections;
 - (void)updateFileSelections;
 - (void)sendCopiedFiles:(id)sender;
+- (void)chooseFiles:(id)sender;
 - (BOOL)submitFilePasteboard:(NSPasteboard *)pasteboard captured:(double)captured;
 - (BOOL)textWindowReady;
 - (BOOL)textPhysicalClear;
@@ -792,6 +803,8 @@ static BOOL fr_any_key(const BOOL *keys) {
 - (void)cancelText:(id)sender;
 - (BOOL)allowsTextReplacement:(NSRange)range string:(id)string;
 @end
+
+#include "macos_viewer_choice.m"
 
 // One independent privacy surface per native viewer process. Retain its exact
 // owner until AppKit confirms close, even if final window cleanup encounters
@@ -1185,7 +1198,7 @@ static BOOL fr_shortcuts_focused(FrWindowOwner *owner) {
         !window.isMiniaturized && window.isOnActiveSpace &&
         (window.occlusionState & NSWindowOcclusionStateVisible) &&
         !owner->nativeStopPending && !owner->fullScreenMoving &&
-        !owner->reopenAt && !owner->overflow &&
+        !owner->reopenAt && !owner->overflow && !owner->fileChoiceSerial &&
         !atomic_load_explicit(&owner->lifetime->unavailable, memory_order_acquire);
 }
 
@@ -1465,6 +1478,11 @@ static CGEventRef fr_shortcuts_event(CGEventTapProxy proxy, CGEventType type,
         clipboardOff.accessibilityLabel = @"Turn off shared text clipboard";
     }
     if (sharingFlags & FR_MAC_FILE_SELECTION) {
+        chooseFiles = fr_sharing_button(sharing, @"Choose files…", self,
+                                       @selector(chooseFiles:));
+        chooseFiles.accessibilityLabel = @"Choose local files or folders to send";
+        chooseFiles.toolTip = @"Choose up to 8 local files or folders on this connection. Release held keys and finish local text first.";
+        chooseFiles.enabled = NO;
         sendCopiedFiles = fr_sharing_button(sharing, @"Send copied files", self,
                                            @selector(sendCopiedFiles:));
         sendCopiedFiles.accessibilityLabel = @"Send the local files explicitly copied in Finder";
@@ -1550,7 +1568,8 @@ static CGEventRef fr_shortcuts_event(CGEventTapProxy proxy, CGEventType type,
         offset += FR_MAC_CLIPBOARD_WIDTH;
     }
     if (sendCopiedFiles) {
-        sendCopiedFiles.frame = NSMakeRect(8 + offset, 8, FR_MAC_FILE_SELECTION_WIDTH - 8, 28);
+        chooseFiles.frame = NSMakeRect(8 + offset, 8, 136, 28);
+        sendCopiedFiles.frame = NSMakeRect(152 + offset, 8, 136, 28);
         offset += FR_MAC_FILE_SELECTION_WIDTH;
     }
     double cell = cells ? (NSWidth(sharing.bounds) - 16 - offset) / cells : 0;
@@ -2078,6 +2097,13 @@ static CGEventRef fr_shortcuts_event(CGEventTapProxy proxy, CGEventType type,
     [self chooseReopen:FR_MAC_REOPEN_VIEWING];
 }
 - (void)chooseReopen:(uint32_t)action {
+    // A chooser owns the paused local interval. Stop remains an immediate
+    // negative action; a display handoff cannot retarget its completion.
+    if (fileChoiceSerial) {
+        if (action == FR_MAC_REOPEN_VIEWING)
+            [self stopNativeInput:@"Remote control is stopping."];
+        return;
+    }
     FrSharingButton *button = action == FR_MAC_REOPEN_DISPLAY ? changeDisplay :
         action == FR_MAC_REOPEN_VIEWING ? stopControl : nil;
     // A repeated click cannot replace the already captured release gesture.
@@ -2149,6 +2175,7 @@ static CGEventRef fr_shortcuts_event(CGEventTapProxy proxy, CGEventType type,
 
 - (BOOL)fileSelectionAvailable {
     if (!(sharingFlags & FR_MAC_FILE_SELECTION) || fileSelectionStopped ||
+        fileChoiceSerial || fileChoiceCleanupFailed ||
         uploadCancelled || !fileSelectionContext || !fileSelectionReady ||
         !fileSelectionSubmit || ![self textWindowReady] || !sharing || sharing.isHidden)
         return NO;
@@ -2164,9 +2191,37 @@ static CGEventRef fr_shortcuts_event(CGEventTapProxy proxy, CGEventType type,
 - (void)updateFileSelections {
     if (!sendCopiedFiles || nativeStopPending) return;
     sendCopiedFiles.enabled = [self fileSelectionAvailable];
+    chooseFiles.enabled = sendCopiedFiles.enabled && fileChoiceRequest &&
+                          !textActive && !textPending && !textQuarantine;
+    if (fileSelectionContext && fileChoiceStatus) {
+        static NSString *const labels[] = {@"Choose files…", @"Choosing…", @"Return to viewer",
+            @"Choice cancelled", @"Selection refused", @"Cleanup failed"};
+        uint32_t state = fileChoiceStatus(fileSelectionContext);
+        chooseFiles.title = labels[state < 6 ? state : 4];
+    }
     // Cancelling remains available while an explicit selector is alive, even
     // after a completed/refused batch, and during local descriptor preparation.
     if (!uploadCancelled && !fileSelectionStopped) uploadCancel.enabled = YES;
+}
+- (void)chooseFiles:(id)sender {
+    NSEvent *event = NSApp.currentEvent;
+    if (sender != chooseFiles || !chooseFiles.enabled || !fileChoiceRequest ||
+        ![self fileSelectionAvailable] || textActive || textPending || textQuarantine ||
+        ![self textPhysicalClear] || ![self textGesture:event]) return;
+    double age = NSProcessInfo.processInfo.systemUptime - event.timestamp;
+    uint64_t now = fr_mac_file_choice_time();
+    if (!now || !isfinite(age) || age < 0 || age >= FR_MAC_FILE_SELECTION_AGE) return;
+    uint64_t spent = (uint64_t)ceil(age * 1e9);
+    if (spent >= now) return;
+    // Reserve only; Rust must positively pause its original Input before the
+    // next main-thread turn can create the native panel. No nested event pump.
+    fileChoiceSerial = fileChoiceRequest(fileSelectionContext, now - spent);
+    if (fileChoiceSerial) {
+        fileChoiceRequestedAt = now - spent;
+        [self pauseShortcuts];
+        chooseFiles.title = @"Choosing…";
+        [self updateFileSelections];
+    }
 }
 - (void)sendCopiedFiles:(id)sender {
     NSEvent *event = NSApp.currentEvent;
@@ -2425,6 +2480,8 @@ static CGEventRef fr_shortcuts_event(CGEventTapProxy proxy, CGEventType type,
             [self push:e];
             return NO;
         }
+        if (fileChoiceSerial) return YES; // original owned local chooser interval
+        if (fileChoiceResumedAt && event.timestamp <= fileChoiceResumedAt) return NO;
         if (event.keyCode >= 256) {
             overflow = YES;
             [self stopNativeInput:@"Text cancelled: invalid native key."];
@@ -2466,6 +2523,8 @@ static CGEventRef fr_shortcuts_event(CGEventTapProxy proxy, CGEventType type,
         [self updateTextControls];
         return NO;
     }
+    if (fileChoiceSerial) return YES; // no remote pointer/button/scroll capture
+    if (fileChoiceResumedAt && event.timestamp <= fileChoiceResumedAt) return NO;
     NSPoint p = [view convertPoint:event.locationInWindow fromView:nil];
     BOOL inside = NO;
     BOOL inView = NSPointInRect(p, view.bounds);
@@ -2705,6 +2764,7 @@ int fr_mac_window_new(uint32_t width, uint32_t height, uint32_t point_width,
         return FR_MAC_INVALID;
     *out = NULL;
     if (![NSThread isMainThread]) return FR_MAC_THREAD;
+    if (fr_file_choice_owner) return FR_MAC_UNAVAILABLE;
     @autoreleasepool {
         NSRect visible = NSScreen.mainScreen ? NSScreen.mainScreen.visibleFrame
                                              : NSMakeRect(0, 0, 1280, 800);
@@ -3168,14 +3228,17 @@ int fr_mac_window_clipboard_bind(void *handle, void *context, FrClipboardStop st
 // main-thread only; a failed bind retains no pointer.
 int fr_mac_window_file_selection_bind(void *handle, void *context,
         FrFileSelectionReady ready, FrFileSelectionSubmit submit,
+        FrFileChoiceRequest choose, FrFileChoiceStatus choiceStatus,
         FrFileSelectionStop stop, FrFileSelectionRelease release) {
-    if (!handle || !context || !ready || !submit || !stop || !release) return FR_MAC_INVALID;
+    if (!handle || !context || !ready || !submit || !choose || !choiceStatus || !stop || !release) return FR_MAC_INVALID;
     if (![NSThread isMainThread]) return FR_MAC_THREAD;
     FrWindowOwner *owner = (__bridge FrWindowOwner *)handle;
     if (!owner->sendCopiedFiles || owner->fileSelectionContext) return FR_MAC_INVALID;
     owner->fileSelectionContext = context;
     owner->fileSelectionReady = ready;
     owner->fileSelectionSubmit = submit;
+    owner->fileChoiceRequest = choose;
+    owner->fileChoiceStatus = choiceStatus;
     owner->fileSelectionStop = stop;
     owner->fileSelectionRelease = release;
     if (owner->fileSelectionStopped || owner->nativeStopPending) stop(context);
@@ -3693,11 +3756,14 @@ void fr_mac_window_free(void *handle) {
         owner->resizeRelease = NULL;
         if (resizeContext && resizeRelease) resizeRelease(resizeContext);
         [owner stopFileSelections];
+        (void)fr_mac_window_file_choice_close((__bridge void *)owner, 0);
         void *fileContext = owner->fileSelectionContext;
         FrFileSelectionRelease fileRelease = owner->fileSelectionRelease;
         owner->fileSelectionContext = NULL;
         owner->fileSelectionReady = NULL;
         owner->fileSelectionSubmit = NULL;
+        owner->fileChoiceRequest = NULL;
+        owner->fileChoiceStatus = NULL;
         owner->fileSelectionStop = NULL;
         owner->fileSelectionRelease = NULL;
         [owner->view unregisterDraggedTypes];
@@ -3757,6 +3823,7 @@ void fr_mac_window_free(void *handle) {
         owner->shortcutsLabel = nil;
         owner->shortcutsOff = nil;
         owner->sendCopiedFiles = nil;
+        owner->chooseFiles = nil;
         // A failed independent panel close retains only its original privacy
         // custody. Do not retain decoded screen pixels on that account.
         owner->renderer = nil;

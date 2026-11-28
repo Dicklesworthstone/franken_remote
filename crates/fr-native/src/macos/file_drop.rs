@@ -19,12 +19,18 @@ use std::{
     time::Instant,
 };
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod choice;
+#[cfg(target_os = "macos")]
+pub(crate) use choice::Step as ChoiceStep;
+
 #[derive(Default)]
 struct State {
     inbox: Inbox,
     stopped: AtomicBool,
     eligible: AtomicBool,
     latest: Mutex<Option<SendControl>>,
+    choices: Mutex<choice::Choices>,
 }
 
 /// Native callbacks borrow this original owner without reentering the session
@@ -33,7 +39,12 @@ struct State {
 pub(crate) struct Ingress(Arc<State>);
 impl Ingress {
     pub(crate) fn ready(&self) -> bool {
-        self.live() && self.0.eligible.load(Ordering::Acquire) && self.0.inbox.ready()
+        self.live()
+            && self.0.eligible.load(Ordering::Acquire)
+            && self.0.inbox.choice().map_or_else(
+                || self.0.inbox.ready(),
+                |choice| choice.ready,
+            )
     }
 
     pub(crate) fn submit(&self, bytes: &[u8], captured: Instant) -> bool {
@@ -78,6 +89,9 @@ impl Surface for Ingress {
     fn ready(&self) -> bool {
         self.live() && self.0.eligible.load(Ordering::Acquire)
     }
+    fn selection_ready(&self, captured: Instant) -> bool {
+        Surface::ready(self) && self.choice_selection_fresh(captured)
+    }
     fn submit(
         &self,
         intake: &SendIntake,
@@ -90,7 +104,11 @@ impl Surface for Ingress {
             .latest
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let current = || captured.elapsed() < file_drop::MAX_AGE && Surface::ready(self) && fresh();
+        let current = || {
+            captured.elapsed() < file_drop::MAX_AGE
+                && self.selection_ready(captured)
+                && fresh()
+        };
         if !current() {
             return Err("file_selection_expired");
         }

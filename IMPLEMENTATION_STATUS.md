@@ -1,5 +1,41 @@
 # Implementation status
 
+## Connected macOS file and folder chooser (2026-11-28)
+
+The running macOS controller now offers **Choose files…** beside **Send copied
+files** when the invocation explicitly enables `--control --file-drop`.
+The picker accepts up to eight local files or folders and uses the same single
+selection slot, off-thread descriptor preparation, original SendIntake, batch
+limits and transfer receipts as existing native selections. It can accompany
+an initial `--send`, independent receiving and file commands. `--send` alone
+does not opt into later chooser selections; standing folder-upload jobs keep
+their exclusive source.
+
+A click reserves the original inbox and a read-only guard for the original
+input source. Rust pauses that input source before a modeless NSOpenPanel is
+attached to its exact native viewer. The existing viewer remains the sole
+event pump. Accepted URLs reach the preparation worker only after positive
+closure of that exact panel, return to the original focused/current/physically
+clear viewer, and resume of the same Input. The native return timestamp rejects
+physical events queued before that return. No source, grant, attachment or
+transfer batch is created by opening or cancelling a picker.
+
+The opening click retains its two-second age through queued work and native
+setup, with a final check immediately before showing the sheet. Dialog life is
+bounded at two minutes; the accepted selection keeps its original two-second
+continuous-clock limit through close, return, source preparation and the final
+intake lock. Return has its own five-second bound. Unconfirmed native cleanup
+retains one exact native owner even through final Window destruction, clears
+its Rust callbacks and renderer, and blocks successor adoption.
+
+Validation: six production chooser-lifecycle regression cases, two shared-slot
+cases and two original Source/InputGuard cases were added, along with toolbar
+sizing expectations. Independent source review corrected delayed opening and
+final-drop cleanup custody. The executor was unavailable before this slice
+could be compiled or run: current Rust tests, exact rustfmt/Clippy, Apple SDK
+compilation and a live chooser-to-ATP transfer remain unexecuted. The existing
+Linux chooser continues to use its original worker path and reservation API.
+
 ## Browser confirmed remote cursor (2026-11-28)
 
 The approved browser Observe path now carries the host's confirmed remote

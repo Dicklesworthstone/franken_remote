@@ -476,44 +476,75 @@ the parser and C checks do not qualify the complete desktop workflow.
 
 ## macOS native selections on the original client upload
 
-The Mac desktop opts in with `--control --file-drop`. Its **Send copied files**
-button and picture drop target share the same bounded URI parser, selection
-worker and original `NativeObserver` upload intake described above. Unlike the
-Linux `--send` convenience behavior, Mac native selection always requires the
-explicit `--file-drop` flag. It combines with initial `--send`, independent
-`--receive`, and `--file-commands` without negotiating a second file lane.
+The Mac desktop opts in with `--control --file-drop`. Its **Choose files…** and
+**Send copied files** buttons and picture drop target share the same bounded
+selection worker and original `NativeObserver` upload intake described above.
+Mac native selection requires explicit `--file-drop` consent; it combines with
+initial `--send`, independent `--receive` and `--file-commands` without negotiating
+another file lane. A standing folder-upload job owns its existing source and
+does not offer these ordinary selection controls.
 
-For a same-window workflow, copy local files in Finder before connecting or
-requesting control, then click **Send copied files** once the upload is ready.
-Reading file-URL metadata happens only on that fresh local click or the actual
-drop. Turning off text clipboard synchronization does not disable this separately
-requested local file-selection gesture. The callback does not open, resolve or
-read a source, and it never creates or fulfills a file promise. AppKit registers
-only `NSPasteboardTypeFileURL`; promise types and nonlocal URLs are refused.
-The original click/release age includes native pasteboard work, then the shared
-worker's descriptor selection. Neither phase refreshes the two-second budget.
+After control and the upload attachment are ready, click **Choose files…** to
+select up to eight local files or folders from the native dialog. The dialog is
+parented to this exact viewer. The desktop keeps presenting and servicing its
+connection while local physical input stays with the dialog. Release held keys
+and buttons and finish or cancel local text composition before opening it.
+The click reserves the same slot as a drop; a second gesture cannot replace an
+open chooser or its selected result.
+
+The existing original input source pauses before AppKit opens the dialog.
+Native completion belongs to that specific panel, window, source and
+uninterrupted view. Completion exports bounded local URL metadata; the callback
+opens no selected transfer source. The panel must positively close, then the original viewer must regain focus with
+current geometry and no held input, before that same source resumes and the
+existing worker may prepare the selection. Events captured before this return
+remain local. A late callback cannot acquire a new view, grant or connection.
+
+The opening click has two seconds to reach native dialog creation. The dialog
+keeps one original two-minute budget. An accepted selection then has two seconds
+covering native closure, focus return, descriptor preparation and final intake
+admission. These bounds use a native clock that includes sleep; neither lock
+waits nor polling grant a fresh lifetime. Return to the original viewer is
+separately bounded to five seconds. A cancelled dialog selects no file and
+leaves otherwise live control and receiving intact. **Choice cancelled** or
+**Selection refused** appears on the selection button; another explicit click
+may start a fresh choice after cleanup. An unconfirmed native close or failed
+return stops the original attempt and blocks a replacement around that owner.
+
+For copied files, copy local files in Finder and click **Send copied files** once
+the upload is ready. Reading file-URL metadata happens only on that fresh local
+click or the actual drop. Turning off text clipboard synchronization does not
+disable separately requested file-selection gestures. The callback does not
+open or resolve a source and never creates or fulfills a file promise. AppKit
+registers only `NSPasteboardTypeFileURL`; promise types and nonlocal URLs are
+refused. The original click/release age includes native pasteboard work and the
+worker's descriptor preparation.
 
 At most eight paths and 32 KiB of URL metadata enter one pending slot; at most
-eight native selection results survive for completion. Each result retains the
-actual sender control and receipt. The toolbar shows content-free preparation,
-progress or refusal, and Cancel retires native/command upload intake and cancels
-admitted uploads without changing the download destination. Original source,
-native selections and commands keep their independent outcomes in completion.
-Window close, focus loss, hiding, display change and session shutdown fence the
-native inbox. An accepted intent cannot reappear on reconnect, and the original
-worker must actually exit before another attempt may begin.
+eight native selection results survive for completion. Each admitted result
+retains its actual sender control and receipts. The toolbar shows preparation,
+progress or refusal without paths or contents. Its upload **Cancel** action
+retires native/command upload intake and cancels admitted uploads without
+changing the independent download destination. This differs from cancelling
+only the open file dialog. Initial sources, native selections and commands keep
+their independent outcomes in completion.
 
-The existing focus-loss stop is preserved. Finder dragging may focus Finder
-and invalidate a controlling session before release; native drops are accepted
-only while the original focused, visible and current picture remains eligible.
-The copied-file button avoids switching applications during control. Physical
-Finder/AppKit behavior, the Apple SDK build and actual transfer/cancel/reconnect
-qualification remain outstanding. Portable regression targets cover the real
-descriptor-selection boundary, bounded native ingress, original consent and
-toolbar sizing; they do not establish a native session result.
+An ordinary focus change pauses input and makes new file admission unavailable.
+A pending drop cannot wait through that loss for another eligible moment.
+The owned chooser keeps its reservation while input is paused; hiding, display
+replacement, original source loss and session shutdown invalidate it. Selection
+is never replayed on reconnect, and the original preparation worker must exit
+before another attempt may begin.
+
+Regression sources cover the real shared admission slot, immutable input-context
+guard, dialog/click/accepted-result deadlines, positive cleanup/return ordering,
+late callbacks and toolbar sizing. The new tests and Apple SDK build have not
+run in the unavailable build environment. Native AppKit behavior and an actual
+chooser-to-ATP transfer, cancellation and reconnect remain unqualified; these
+source changes do not establish a native session result.
 
 See [the Mac client workflow](docs/native-client-cli.md#native-macos-file-selections)
-for commands, focus behavior, and the 144-point toolbar reservation.
+for the existing connection and receiving commands.
 
 ## Local commands on the original client upload
 
