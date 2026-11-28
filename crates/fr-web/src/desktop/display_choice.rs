@@ -36,6 +36,9 @@ pub(super) struct DisplayChoice {
     queued: bool,
 }
 impl DisplayChoice {
+    pub(super) fn selected(&self) -> Option<Display> {
+        self.selected.filter(|_| self.queued)
+    }
     pub(super) fn pending(&self) -> bool {
         self.catalog.is_some() && self.selected.is_none()
     }

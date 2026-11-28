@@ -127,6 +127,11 @@ impl BrowserAssets {
                 "application/javascript; charset=utf-8",
                 WSS_CLIENT_JS.as_bytes(),
             ),
+            "/cursor.js" => (
+                200,
+                "application/javascript; charset=utf-8",
+                CURSOR_JS.as_bytes(),
+            ),
             "/pkg/fr_web.js" | "/pkg/fr_web_bg.wasm" => match BROWSER_WASM_BUNDLE {
                 Some((javascript, wasm)) => {
                     if clean_path == "/pkg/fr_web.js" {
@@ -166,6 +171,7 @@ const HEVC_PROBE_SAMPLE_JS: &str = include_str!("../../../../web/hevc_probe_samp
 const HEVC_QUALIFICATION_JS: &str = include_str!("../../../../web/hevc_qualification.js");
 const WASM_CLIENT_JS: &str = include_str!("../../../../web/wasm_client.js");
 const WSS_CLIENT_JS: &str = include_str!("../../../../web/wss_client.js");
+const CURSOR_JS: &str = include_str!("../../../../web/cursor.js");
 const APP_JS: &str = include_str!("../../../../web/app.js");
 
 // Both bytestrings are selected by one build flag after the complete generated
@@ -213,6 +219,7 @@ mod tests {
                 "application/javascript; charset=utf-8",
             ),
             ("/wss_client.js", "application/javascript; charset=utf-8"),
+            ("/cursor.js", "application/javascript; charset=utf-8"),
             ("/wasm_client.js", "application/javascript; charset=utf-8"),
             ("/style.css", "text/css; charset=utf-8"),
             ("/styles.css", "text/css; charset=utf-8"),
@@ -238,6 +245,7 @@ mod tests {
         assert!(html.contains("/hevc_probe_sample.js"));
         assert!(html.contains("/hevc_qualification.js"));
         assert!(html.contains("/wss_client.js"));
+        assert!(html.contains("/cursor.js"));
         assert!(html.contains("/wasm_client.js"));
         assert!(html.contains("/app.js"));
     }

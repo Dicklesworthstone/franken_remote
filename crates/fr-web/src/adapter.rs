@@ -19,9 +19,12 @@ use fr_wire::{
 };
 use serde::{Deserialize, Serialize};
 
-pub const BROWSER_ABI_VERSION: u32 = 3;
+pub const BROWSER_ABI_VERSION: u32 = 4;
 pub const MAX_BOOTSTRAP_BYTES: usize = 4096;
-pub const MAX_CONTROL_RECORD_BYTES: usize = browser::MAX_RECORD;
+/// Incoming cursor shapes share the bounded control WSS under their own
+/// selected capability. Handshake and outgoing authority records stay small.
+pub const MAX_CONTROL_RECORD_BYTES: usize = browser::cursor::MAX_RECORD_BYTES;
+pub const MAX_OUTGOING_CONTROL_RECORD_BYTES: usize = browser::MAX_RECORD;
 const MAX_BOOTSTRAP_LIFETIME_MS: u32 = 15_000;
 const TRANSPORT: BrowserTransportProfile = BrowserTransportProfile::WssDegraded {
     multiplexed: false,
@@ -343,8 +346,8 @@ impl BrowserConnectionAdapter {
         let Ok(hello) = browser::Hello::new(offer, nonce) else {
             return self.fail(BrowserAdapterError::Encoding);
         };
-        let mut out = [0; MAX_CONTROL_RECORD_BYTES];
-        let Ok(length) = browser::encode_hello(&hello, MAX_CONTROL_RECORD_BYTES, &mut out) else {
+        let mut out = [0; MAX_OUTGOING_CONTROL_RECORD_BYTES];
+        let Ok(length) = browser::encode_hello(&hello, MAX_OUTGOING_CONTROL_RECORD_BYTES, &mut out) else {
             return self.fail(BrowserAdapterError::Encoding);
         };
         // The one-use nonce has been consumed by this hello. The host still
@@ -499,6 +502,31 @@ impl BrowserConnectionAdapter {
         self.desktop
             .as_ref()
             .is_some_and(crate::desktop::DesktopSession::needs_video)
+    }
+    /// Metadata and pixels belong to the original attempt and confirmed sample.
+    /// Neither accessor is a media presentation or input-readiness callback.
+    pub fn cursor_snapshot(
+        &mut self,
+        attempt: BrowserAttempt,
+        now_us: u64,
+    ) -> Result<Option<crate::desktop::CursorSnapshot>, BrowserAdapterError> {
+        self.check_current(attempt, now_us)?;
+        Ok(self
+            .desktop
+            .as_ref()
+            .and_then(crate::desktop::DesktopSession::cursor_snapshot))
+    }
+    pub fn cursor_pixels(
+        &mut self,
+        attempt: BrowserAttempt,
+        revision: u32,
+        now_us: u64,
+    ) -> Result<Vec<u8>, BrowserAdapterError> {
+        self.check_current(attempt, now_us)?;
+        Ok(self
+            .desktop
+            .as_ref()
+            .map_or_else(Vec::new, |desktop| desktop.cursor_pixels(revision)))
     }
     pub fn video_attach(
         &mut self,

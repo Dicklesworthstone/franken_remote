@@ -1,5 +1,41 @@
 # Implementation status
 
+## Browser confirmed remote cursor (2026-11-28)
+
+The approved browser Observe path now carries the host's confirmed remote
+cursor, including shape changes, hotspot positioning, a bounded fallback,
+and hide/host-composited/locked states. Optional `browser-cursor-wss` v1 is
+selected alongside the original full-display catalog. The existing capture
+worker supplies capture-relative coordinates and the timestamp taken before
+its cursor query; cursor traffic creates no video-source or input evidence.
+
+The host keeps one cursor update awaiting exact-view consumption acknowledgment,
+coalesces later motion, prioritizes its existing authority/clock queue, and
+keeps each write under the original sample-plus-250ms deadline. Unanswered
+updates stop this optional lane. The Rust browser client validates the complete
+media binding and sequence, reuses its bounded cursor cache, and permanently
+discards a sample on conservative age expiry, stale view or focus/visibility
+loss. A later sequence or clock reply cannot revive that same host sample.
+Its acknowledgment is independent of frame disposal, presentation and control.
+
+The production page paints a separate small RGBA cursor canvas clipped to the
+actual video rectangle. Browser zoom/fit, native hotspot, original display
+pixels and resize share that rectangle. Original-attempt callbacks retire the
+overlay on disconnect; no VideoFrame enters this renderer. Browser connection
+ABI 4 permits bounded 64 KiB incoming shapes while bootstrap and outgoing
+control records remain capped at 4 KiB. Legacy peers can omit the capability.
+
+Validation is limited and explicit. The unchanged dae8626 baseline passed all
+140 tests in the pinned compiler's actual WASM/Node build before the executor
+became unavailable during unchanged Asupersync compilation. New production
+cursor JavaScript passed eight direct V8/DOM checks, and all four committed
+cursor DOM/transport tests passed in V8 with explicit Node/DOM/ASCII/abort
+fixtures. Four wire, six host and seven actual-WASM cursor regression tests
+were added; their normal Rust/Node/WASM runs, exact formatting and native/live
+browser qualification remain unexecuted after the outage. The new tests cover
+binding/schema fencing, one-flight custody, fallback/visibility, original age,
+same-sample non-revival, callback replacement and independent media credit.
+
 ## Connected Linux file chooser (2026-11-27)
 
 The running X11 controller now offers **Choose files...** in the original upload

@@ -309,6 +309,8 @@ async fn publish<W: AsyncWrite + Unpin>(
         .checked_add(1_000_000)
         .ok_or_else(expired)?;
     loop {
+        // Cursor-only motion creates no frame, presentation or source proof.
+        super::cursor::sample(session, source).await?;
         let now = session.check()?;
         sender.tick().map_err(|_| failed())?;
         // Retain source allocation credit until its exact output moves into the

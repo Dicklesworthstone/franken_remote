@@ -202,6 +202,7 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
         return Err(expired());
     }
     let display = display::Choice::new(browser::display_selection_selected(&selection));
+    let cursor = cursor::Lane::new(browser::cursor::selected(&selection));
     let session = Arc::new(Session {
         binding,
         selection,
@@ -224,6 +225,7 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
             credit: ReceiverCreditWindow::new(1, byte_allowance, u64::from(picture_allowance))
                 .map_err(|_| failed())?,
             outgoing: VecDeque::new(),
+            cursor,
         }),
         prepared: Mutex::new(None),
         retirement: Mutex::new(Some(retirement)),
@@ -561,6 +563,25 @@ async fn read_control<R: AsyncRead + Unpin>(
                         .map_err(|_| failed())?
                         .pending_challenge = false;
                 }
+                Kind::CursorAcknowledged => {
+                    if !browser::cursor::selected(&session.selection) {
+                        return Err(failed());
+                    }
+                    let now = session.check()?;
+                    let mut state = session.state.lock().map_err(|_| failed())?;
+                    if !state.running {
+                        return Err(failed());
+                    }
+                    let view = state.descriptor.ok_or_else(failed)?.binding;
+                    let sequence = browser::cursor::decode_ack(
+                        &bytes,
+                        session.binding,
+                        view,
+                        &session.selection.limits,
+                    )
+                    .map_err(|_| failed())?;
+                    state.cursor.acknowledge(sequence, now)?;
+                }
                 Kind::ClockProbe => {
                     let clock::Message::Probe { sequence } = clock::decode(
                         &bytes,
@@ -737,6 +758,47 @@ async fn write_control<W: AsyncWrite + Unpin>(
             let custody = session.begin_write(0)?;
             websocket::write_ws_frame(&mut write, opcode, &bytes, None).await?;
             custody.flushed();
+        } else {
+            // Cursor state is a separate, replaceable slot. Authority and clock
+            // traffic keep their ordinary FIFO priority and byte/count bounds.
+            let update = {
+                let mut state = session.state.lock().map_err(|_| failed())?;
+                if state.running {
+                    let view = state.descriptor.ok_or_else(failed)?.binding;
+                    state.cursor.take(now, session.binding, view, &session.selection.limits)?
+                } else {
+                    None
+                }
+            };
+            if let Some(update) = update {
+                if session.check()? >= update.until_us {
+                    session
+                        .state
+                        .lock()
+                        .map_err(|_| failed())?
+                        .cursor
+                        .discard_unwritten(&update)?;
+                } else {
+                    // Shape and position share the ORIGINAL sample deadline.
+                    // Once either WSS record starts, retain original custody
+                    // through completion or terminal transport cleanup.
+                    write.until_us = Some(update.until_us);
+                    if let Some(shape) = update.shape.as_ref() {
+                        let custody = session.begin_write(0)?;
+                        websocket::write_server_binary(&mut write, shape).await?;
+                        custody.flushed();
+                    }
+                    let custody = session.begin_write(0)?;
+                    websocket::write_server_binary(&mut write, &update.bytes).await?;
+                    custody.flushed();
+                    session
+                        .state
+                        .lock()
+                        .map_err(|_| failed())?
+                        .cursor
+                        .written(&update)?;
+                }
+            }
         }
         session.pause(5_000).await?;
     }

@@ -56,6 +56,9 @@
             this.videoSocket = null;
             this.retiredAttempt = null;
             this.canvas = config.canvas || null;
+            this.cursorAvailable = typeof config.createCursor === "function" || Boolean(global.FrankenCursor);
+            this.createCursor = config.createCursor || ((canvas, changed) =>
+                global.FrankenCursor ? new global.FrankenCursor.ConfirmedCursor(canvas, changed) : null);
             this.createPlayer = config.createPlayer || ((canvas, callbacks, media) =>
                 new global.FrankenHevc.WebCodecsHevcPlayer(canvas, callbacks, media, { nowMs: this.nowMs }));
             this.closed = true;
@@ -100,6 +103,36 @@
                 this.callbacks.onState(snapshot, {
                     selectDisplay: (index) => this._selectDisplay(attempt, index),
                 });
+            }
+            this._paintCursor(attempt);
+        }
+
+        _paintCursor(attempt) {
+            if (!this._owns(attempt) || !attempt.binding || !this.canvas || attempt.cursorUnavailable || !this.cursorAvailable) return;
+            const core = attempt.binding.core;
+            let value, pixels = null;
+            try {
+                value = JSON.parse(core.cursorSnapshot(attempt.token, this.nowMs()));
+                if (!attempt.cursor && !value) return;
+                if (value && (!attempt.cursor || attempt.cursor.needsPixels(value))) {
+                    pixels = core.cursorPixels(attempt.token, value.revision, this.nowMs());
+                }
+            } catch (error) {
+                // ResizeObserver is also an entry point. A retired/expired
+                // Rust owner must close its transport and original overlay.
+                this._end(attempt, failure(error, "browser_media_record_invalid"), true);
+                return;
+            }
+            try {
+                if (!attempt.cursor) attempt.cursor = this.createCursor(this.canvas, () => this._paintCursor(attempt));
+                if (!attempt.cursor) return;
+                attempt.cursor.render(value, pixels);
+            } catch (_) {
+                // A local overlay failure cannot grant authority or interrupt
+                // observation. Its original DOM owner is retired immediately.
+                if (attempt.cursor) attempt.cursor.close();
+                attempt.cursor = null;
+                attempt.cursorUnavailable = true;
             }
         }
 
@@ -163,6 +196,7 @@
                 failure: null,
                 startedMs: this.nowMs(),
                 player: null, configuring: false, pumping: false, cleaning: false, videoStarted: false,
+                cursor: null, cursorUnavailable: false,
             };
             this.connectionAttempt = attempt;
             this.closed = false;
@@ -477,6 +511,10 @@
             this.videoSocket = null;
             this.closed = true;
             if (attempt) {
+                if (attempt.cursor) {
+                    attempt.cursor.close();
+                    attempt.cursor = null;
+                }
                 attempt.abort.abort();
                 if (attempt.timer !== null) global.clearInterval(attempt.timer);
                 if (attempt.loadingTimer !== null) global.clearTimeout(attempt.loadingTimer);

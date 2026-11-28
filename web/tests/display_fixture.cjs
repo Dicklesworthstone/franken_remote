@@ -36,19 +36,26 @@ function selection(display = FIRST, revision = 31) {
         scalar(display.geometry, 8), ...[0, 0, display.width, display.height].map((value) => scalar(value, 4)),
     ]));
 }
-function capabilities(hello, { legacy = false, approval = false } = {}) {
+function capabilities(hello, { legacy = false, approval = false, cursor = true } = {}) {
     let payload = Buffer.concat([hello.subarray(24, -33), Buffer.from([0])]);
-    assert.equal(payload.readUInt32BE(43), 5);
+    assert.equal(payload.readUInt32BE(43), 6);
     const approvalName = Buffer.from("browser-local-approval");
     const approvalOffset = payload.indexOf(approvalName);
-    assert.equal(approvalOffset, 51);
+    assert.equal(approvalOffset, 76);
     payload[approvalOffset + approvalName.length + 2] = approval ? 1 : 0;
     if (legacy) {
         const name = Buffer.from("display-selection");
         const offset = payload.indexOf(name) - 4;
         assert.equal(payload.readUInt32BE(offset), name.length);
         payload = Buffer.concat([payload.subarray(0, offset), payload.subarray(offset + 4 + name.length + 3)]);
-        payload.writeUInt32BE(4, 43);
+        payload.writeUInt32BE(5, 43);
+    }
+    if (!cursor) {
+        const name = Buffer.from("browser-cursor-wss");
+        const offset = payload.indexOf(name) - 4;
+        assert.equal(payload.readUInt32BE(offset), name.length);
+        payload = Buffer.concat([payload.subarray(0, offset), payload.subarray(offset + 4 + name.length + 3)]);
+        payload.writeUInt32BE(legacy ? 4 : 5, 43);
     }
     return record(2, 0, payload);
 }

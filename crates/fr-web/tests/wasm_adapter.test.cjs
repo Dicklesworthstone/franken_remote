@@ -69,10 +69,11 @@ function noAuthority(adapter) {
 // the fixed offer-role field at offset 33. These are test fixtures, not JS wire
 // implementation for the application.
 const OBSERVER_HELLO = Buffer.from((`
-    46524430 0000 0001 00000000 000000d0 00000000 00000000
+    46524430 0000 0001 00000000 000000e9 00000000 00000000
     00000001 0000 03 0000 00
     00010000 00100000 000aa555 00002000 0000000001000000
-    04 0000000000200000 00000005
+    04 0000000000200000 00000006
+    00000012 62726f777365722d637572736f722d777373 0001 00
     00000016 62726f777365722d6c6f63616c2d617070726f76616c 0001 00
     00000011 62726f777365722d766964656f2d777373 0001 01
     00000011 636c6f636b2d636f7272656c6174696f6e 0001 01
@@ -90,6 +91,7 @@ const REQUIRED_CAPABILITY = Buffer.from(
 // below simulate native decoder/compositor completion, not browser support.
 const { HVCC, PICTURE } = require("../../../web/tests/media_fixture.cjs");
 const displayFixture = require("../../../web/tests/display_fixture.cjs");
+const cursorFixture = require("../../../web/tests/cursor_fixture.cjs");
 const scalar = (value, size) => {
     const bytes = Buffer.alloc(size);
     if (size === 16) bytes.writeBigUInt64BE(BigInt(value), 8);
@@ -118,7 +120,7 @@ function approvalCapabilities(required = true) {
     const payload = Buffer.concat([OBSERVER_HELLO.subarray(24, -33), Buffer.from([0])]);
     const name = Buffer.from("browser-local-approval");
     const offset = payload.indexOf(name);
-    assert.equal(offset, 51, "the independent offer golden names the first capability");
+    assert.equal(offset, 76, "the independent offer golden names the approval capability");
     payload[offset + name.length + 2] = required ? 1 : 0;
     return record(2, 0, payload);
 }
@@ -140,11 +142,11 @@ function approvalOpened(selected, request = 13) {
     ]));
 }
 function openedDesktop(adapter, synchronize = true, displayOptions = {}) {
-    const { legacy = false, displays = [displayFixture.FIRST], index = 0 } = displayOptions;
+    const { legacy = false, cursor = true, displays = [displayFixture.FIRST], index = 0 } = displayOptions;
     const attempt = adapter.begin("observer", 1);
     adapter.acceptBootstrap(attempt, bootstrap(), 2);
     adapter.clientHello(attempt, 3);
-    adapter.receiveControl(attempt, displayFixture.capabilities(OBSERVER_HELLO, { legacy }), 4);
+    adapter.receiveControl(attempt, displayFixture.capabilities(OBSERVER_HELLO, { legacy, cursor }), 4);
     const selected = adapter.takeControl(attempt, 4.1);
     assert.equal(kind(selected), 3);
     adapter.controlQueued(attempt, 4.2);
@@ -232,6 +234,176 @@ function pressure(adapter, attempt, now) {
     };
 }
 const FRAME_CHARGE = BigInt(3 * PICTURE.length + 4096);
+
+
+function withViewingCursor(run, options) {
+    return withAdapter((adapter) => {
+        const { attempt, decoder } = configuredDesktop(adapter, options);
+        receivePicture(adapter, attempt);
+        const callback = takePicture(adapter, attempt, 20.2);
+        adapter.desktopOutput(decoder, callback, 21);
+        adapter.desktopPresented(decoder, callback, 22, true);
+        try { return run(adapter, attempt, decoder); }
+        finally {
+            if (JSON.parse(adapter.snapshot()).attempt === attempt) adapter.disconnect(attempt);
+            adapter.desktopFrameClosed(decoder, callback, 10001);
+            adapter.desktopDecoderClosed(decoder);
+        }
+    });
+}
+function cursorAck(adapter, attempt, sequence, now) {
+    const bytes = adapter.takeControl(attempt, now);
+    assert.deepEqual(Buffer.from(bytes), cursorFixture.ack(sequence));
+    adapter.controlQueued(attempt, now);
+}
+
+test("actual WASM accepts bounded cursor shapes above 4KiB, uses capture-relative pixels and only returns consumption ACKs", () => withViewingCursor((adapter, attempt) => {
+    const before = JSON.parse(adapter.desktopSnapshot());
+    const shape = cursorFixture.shape();
+    assert.ok(shape.length > 4096 && shape.length < 65536);
+    adapter.receiveControl(attempt, shape, 23);
+    assert.equal(adapter.cursorSnapshot(attempt, 23), "null", "a shape alone is not a position");
+    adapter.receiveControl(attempt, cursorFixture.position(), 24);
+    const cursor = JSON.parse(adapter.cursorSnapshot(attempt, 24));
+    assert.deepEqual(cursor, {
+        revision: 2, shapeId: 1, width: 32, height: 32, hotspotX: 2, hotspotY: 3, scale1000: 1000,
+        x: 10, y: 20, displayWidth: 320, displayHeight: 240, fallback: false,
+    });
+    assert.deepEqual(Buffer.from(adapter.cursorPixels(attempt, cursor.revision, 24)), Buffer.alloc(4096, 128));
+    assert.equal(adapter.cursorPixels(attempt, cursor.revision + 1, 24).length, 0);
+    cursorAck(adapter, attempt, 1, 24);
+    assert.equal(adapter.takeControl(attempt, 24), undefined, "no media pressure or presentation receipt was manufactured");
+    assert.deepEqual(JSON.parse(adapter.desktopSnapshot()), before, "cursor custody never releases a VideoFrame reservation");
+    assert.equal(JSON.parse(adapter.snapshot()).can_request_control, false);
+    assert.equal(JSON.parse(adapter.snapshot()).is_controlling, false);
+}, { displays: [{ ...displayFixture.FIRST, x: -320, y: 120 }] }));
+
+test("actual WASM resolves missing shapes to a bounded fallback and suppresses host-composited, hidden, locked and outside cursors", () => withViewingCursor((adapter, attempt) => {
+    adapter.receiveControl(attempt, cursorFixture.position({ shapeId: 5 }), 23);
+    let snapshot = JSON.parse(adapter.cursorSnapshot(attempt, 23));
+    assert.equal(snapshot.fallback, true);
+    assert.equal(snapshot.shapeId, 0);
+    assert.equal(adapter.cursorPixels(attempt, snapshot.revision, 23).length, 7 * 7 * 4);
+    cursorAck(adapter, attempt, 1, 23);
+    adapter.receiveControl(attempt, cursorFixture.shape({ shapeId: 5 }), 24);
+    snapshot = JSON.parse(adapter.cursorSnapshot(attempt, 24));
+    assert.equal(snapshot.fallback, false, "late reliable shape resolves the original live position");
+    assert.equal(snapshot.shapeId, 5);
+    adapter.receiveControl(attempt, cursorFixture.shape({ shapeId: 5, flags: 3 }), 25);
+    assert.equal(adapter.cursorSnapshot(attempt, 25), "null", "host-composited pixels have one rendering owner");
+    adapter.receiveControl(attempt, cursorFixture.shape({ shapeId: 5 }), 26);
+    for (const [index, change] of [{ flags: 0 }, { flags: 3 }, { x: -1 }, { y: 240 }].entries()) {
+        const sequence = index + 2, now = 27 + index;
+        adapter.receiveControl(attempt, cursorFixture.position({ shapeId: 5, sequence, ...change }), now);
+        assert.equal(adapter.cursorSnapshot(attempt, now), "null");
+        cursorAck(adapter, attempt, sequence, now);
+    }
+}));
+
+test("actual WASM discards cursor observations on focus loss and returning focus or newer video cannot revive the same sample", () => withViewingCursor((adapter, attempt, decoder) => {
+    adapter.receiveControl(attempt, cursorFixture.position(), 23);
+    cursorAck(adapter, attempt, 1, 23);
+    assert.notEqual(adapter.cursorSnapshot(attempt, 23), "null");
+    adapter.lifecycle(attempt, "focus_lost", 24);
+    assert.equal(adapter.cursorSnapshot(attempt, 24), "null");
+    adapter.lifecycle(attempt, "focus_gained", 25);
+    assert.equal(adapter.cursorSnapshot(attempt, 25), "null");
+    receivePicture(adapter, attempt, 2, 30, false);
+    const callback = takePicture(adapter, attempt, 30.2);
+    adapter.desktopOutput(decoder, callback, 31);
+    adapter.desktopPresented(decoder, callback, 32, true);
+    try {
+        assert.equal(JSON.parse(adapter.snapshot()).view_fresh, true);
+        adapter.receiveControl(attempt, cursorFixture.position({ sequence: 2 }), 33);
+        cursorAck(adapter, attempt, 2, 33);
+        assert.equal(adapter.cursorSnapshot(attempt, 33), "null", "a greater sequence cannot revive the retired host sample");
+        assert.equal(adapter.cursorPixels(attempt, 1, 33).length, 0);
+        adapter.receiveControl(attempt, cursorFixture.position({ sequence: 3, sampled: 33000 }), 34);
+        cursorAck(adapter, attempt, 3, 34);
+        assert.notEqual(adapter.cursorSnapshot(attempt, 34), "null", "a new observation on a fresh original view is eligible");
+        assert.equal(JSON.parse(adapter.snapshot()).is_controlling, false);
+    } finally {
+        adapter.desktopFrameClosed(decoder, callback, 35);
+    }
+}));
+
+test("actual WASM never refreshes cursor age from receipt, repeated motion, or clock updates", () => withViewingCursor((adapter, attempt) => {
+    adapter.receiveControl(attempt, cursorFixture.position(), 23);
+    cursorAck(adapter, attempt, 1, 23);
+    // Keep the original displayed source freshly observed without new pixels.
+    for (let now = 200; now <= 1000; now += 200) {
+        adapter.receiveVideo(attempt, progress(1, 20000, now * 1000, 2), now);
+        assert.notEqual(adapter.cursorSnapshot(attempt, now), "null");
+    }
+    // The same original host sample with a higher sequence has no new age.
+    adapter.receiveVideo(attempt, progress(1, 20000, 1200000, 2), 1200);
+    adapter.receiveControl(attempt, cursorFixture.position({ sequence: 2 }), 1200.1);
+    // Clock probes keep priority ahead of the single separate cursor ACK.
+    const probe = Buffer.from(adapter.takeControl(attempt, 1200.1));
+    assert.equal(kind(probe), 0x84);
+    adapter.controlQueued(attempt, 1200.1);
+    adapter.receiveControl(attempt, displayFixture.clockReply(probe, 1200100), 1200.2);
+    cursorAck(adapter, attempt, 2, 1200.2);
+    adapter.receiveVideo(attempt, progress(1, 20000, 1400000, 2), 1400);
+    adapter.receiveVideo(attempt, progress(1, 20000, 1525000, 2), 1525);
+    assert.equal(JSON.parse(adapter.snapshot()).view_fresh, true);
+    assert.equal(adapter.cursorSnapshot(attempt, 1525), "null", "original sample+1.5s has expired despite fresh video and clock");
+    adapter.receiveControl(attempt, cursorFixture.position({ sequence: 3 }), 1526);
+    cursorAck(adapter, attempt, 3, 1526);
+    assert.equal(adapter.cursorSnapshot(attempt, 1526), "null", "even a later sequence cannot make the old sample fresh");
+    adapter.receiveControl(attempt, cursorFixture.position({ sequence: 4, sampled: 1526000 }), 1527);
+    cursorAck(adapter, attempt, 4, 1527);
+    assert.notEqual(adapter.cursorSnapshot(attempt, 1527), "null", "a newly sampled observation may draw on the original fresh view");
+}));
+
+test("actual WASM consumes but never draws future-dated cursor samples", () => withViewingCursor((adapter, attempt) => {
+    adapter.receiveControl(attempt, cursorFixture.position({ sampled: 2000000 }), 23);
+    cursorAck(adapter, attempt, 1, 23);
+    assert.equal(adapter.cursorSnapshot(attempt, 23), "null");
+    adapter.receiveVideo(attempt, progress(1, 20000, 2100000, 2), 2100);
+    assert.equal(adapter.cursorSnapshot(attempt, 2100), "null", "a discarded future sample cannot become visible later");
+}));
+
+test("actual WASM refuses foreign media views, replayed sequences, malformed positions and unselected cursor capability", () => {
+    const bad = [
+        cursorFixture.position({ binding: { media: 20 } }),
+        cursorFixture.position({ binding: { boot: 90 } }),
+        cursorFixture.position({ binding: { display: 22 } }),
+        cursorFixture.position({ binding: { viewport: 1 } }),
+        cursorFixture.position({ geometry: 1 }),
+    ];
+    for (const bytes of bad) withViewingCursor((adapter, attempt) => {
+        fails("browser_media_record_invalid", () => adapter.receiveControl(attempt, bytes, 23));
+        noAuthority(adapter);
+    });
+    withViewingCursor((adapter, attempt) => {
+        const trailing = Buffer.concat([cursorFixture.position(), Buffer.from([0])]);
+        fails("browser_control_record_invalid", () => adapter.receiveControl(attempt, trailing, 23));
+        noAuthority(adapter);
+    });
+    withViewingCursor((adapter, attempt) => {
+        adapter.receiveControl(attempt, cursorFixture.position(), 23);
+        cursorAck(adapter, attempt, 1, 23);
+        fails("browser_media_record_invalid", () => adapter.receiveControl(attempt, cursorFixture.position(), 24));
+        noAuthority(adapter);
+    });
+    for (const options of [{ cursor: false }, { legacy: true }]) withViewingCursor((adapter, attempt) => {
+        fails("browser_control_record_unsupported", () => adapter.receiveControl(attempt, cursorFixture.position(), 23));
+        noAuthority(adapter);
+    }, options);
+});
+
+test("late cursor callbacks cannot advance time or touch a replacement Rust attempt", () => withAdapter((adapter) => {
+    const old = awaitingHost(adapter);
+    adapter.disconnect(old);
+    const active = adapter.begin("observer", 100);
+    fails("browser_connection_cancelled", () => adapter.cursorSnapshot(old, Number.NaN));
+    fails("browser_connection_cancelled", () => adapter.cursorPixels(old, 1, Number.MAX_SAFE_INTEGER));
+    adapter.acceptBootstrap(active, bootstrap(), 101);
+    assert.deepEqual(Buffer.from(adapter.clientHello(active, 102)), OBSERVER_HELLO);
+    assert.equal(JSON.parse(adapter.snapshot()).attempt, active);
+    adapter.disconnect(active);
+}));
 
 function openedForSelection(adapter, { start = 100, approval = false, legacy = false, queued = true } = {}) {
     const attempt = awaitingHost(adapter, start);
@@ -494,9 +666,9 @@ test("superseded receive allocations release full credit without a decoder callb
 test("the actual module exposes versioned Rust bindings and linear memory", () => {
     assert.ok(rawExports.memory instanceof WebAssembly.Memory);
     assert.equal(typeof rawExports.browseradapter_new, "function");
-    assert.equal(bindings.browserAbiVersion(), 3);
+    assert.equal(bindings.browserAbiVersion(), 4);
     assert.equal(bindings.maxBootstrapBytes(), 4096);
-    assert.equal(bindings.maxControlRecordBytes(), 4096);
+    assert.equal(bindings.maxControlRecordBytes(), 65536);
     withAdapter((adapter) => {
         assert.equal(JSON.parse(adapter.snapshot()).state_label, "disconnected");
         noAuthority(adapter);
@@ -515,7 +687,7 @@ test("real WASM emits exact canonical hello bytes for both requested roles", () 
             assert.ok(hello instanceof Uint8Array);
             const expected = Buffer.from(OBSERVER_HELLO);
             if (role === "controller") expected[33] = 1;
-            assert.equal(expected.length, 232);
+            assert.equal(expected.length, 257);
             assert.deepEqual(Buffer.from(hello), expected);
             assert.equal(noAuthority(adapter).state_label, "awaiting_host");
             fails("browser_connection_state_invalid", () => adapter.clientHello(attempt, 13));
@@ -743,7 +915,7 @@ test("bounded control input refuses wrong bindings, truncation, trailing data an
     }
     withAdapter((adapter) => {
         const attempt = awaitingHost(adapter);
-        fails("browser_message_too_large", () => adapter.receiveControl(attempt, new Uint8Array(4097), 13));
+        fails("browser_message_too_large", () => adapter.receiveControl(attempt, new Uint8Array(65537), 13));
         noAuthority(adapter);
     });
 });

@@ -26,9 +26,9 @@ before(async () => {
     const exports = await bindings.default({ module_or_path: bytes });
     assert.ok(exports.memory instanceof WebAssembly.Memory);
     assert.equal(typeof exports.browseradapter_new, "function");
-    assert.equal(bindings.browserAbiVersion(), 3);
+    assert.equal(bindings.browserAbiVersion(), 4);
     assert.equal(bindings.maxBootstrapBytes(), 4096);
-    assert.equal(bindings.maxControlRecordBytes(), 4096);
+    assert.equal(bindings.maxControlRecordBytes(), 65536);
 });
 
 afterEach(() => {
@@ -39,10 +39,11 @@ afterEach(() => {
 // byte at offset 33 is the only change for a controller request. No production
 // encoder or simulated protocol implementation constructs these expectations.
 const OBSERVER_HELLO = Buffer.from((`
-    46524430 0000 0001 00000000 000000d0 00000000 00000000
+    46524430 0000 0001 00000000 000000e9 00000000 00000000
     00000001 0000 03 0000 00
     00010000 00100000 000aa555 00002000 0000000001000000
-    04 0000000000200000 00000005
+    04 0000000000200000 00000006
+    00000012 62726f777365722d637572736f722d777373 0001 00
     00000016 62726f777365722d6c6f63616c2d617070726f76616c 0001 00
     00000011 62726f777365722d766964656f2d777373 0001 01
     00000011 636c6f636b2d636f7272656c6174696f6e 0001 01
@@ -72,7 +73,7 @@ function approvalCapabilities() {
     const payload = Buffer.concat([OBSERVER_HELLO.subarray(24, -33), Buffer.from([0])]);
     const name = Buffer.from("browser-local-approval");
     const offset = payload.indexOf(name);
-    assert.equal(offset, 51);
+    assert.equal(offset, 76);
     payload[offset + name.length + 2] = 1;
     return record(2, payload);
 }
@@ -303,7 +304,7 @@ test("oversized body and control input are rejected before copying into actual W
     const refusals = [];
     const client = f.makeClient({ onRefused: (error) => refusals.push(error.code) });
     const socket = await open(client, f);
-    socket.message(new ArrayBuffer(4097));
+    socket.message(new ArrayBuffer(65537));
     assert.deepEqual(refusals, ["browser_control_too_large"]);
     assert.equal(callCount(f.owners[0], "receiveControl"), 0);
     assert.equal(socket.closeCalls.length, 1);

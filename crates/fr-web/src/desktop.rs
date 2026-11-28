@@ -30,6 +30,8 @@ use fr_wire::{
 use serde::Serialize;
 use std::collections::VecDeque;
 
+mod cursor;
+pub use cursor::CursorSnapshot;
 mod display_choice;
 use display_choice::DisplayChoice;
 pub use display_choice::{DisplayCatalogSnapshot, DisplayOptionSnapshot};
@@ -77,6 +79,7 @@ enum ControlPurpose {
     Selection,
     Admission,
     Display,
+    Cursor,
 }
 struct Reservation {
     descriptor: FrameDescriptor,
@@ -121,6 +124,8 @@ pub(crate) struct DesktopSession {
     binding: Option<ControlBinding>,
     binding_queued: bool,
     display_choice: DisplayChoice,
+    cursor: Option<cursor::Cursor>,
+    cursor_ack: Option<Vec<u8>>,
     descriptor: Option<attachment::Descriptor>,
     grant: Option<attachment::Grant>,
     attached: bool,
@@ -155,6 +160,8 @@ impl DesktopSession {
             binding: None,
             binding_queued: false,
             display_choice: DisplayChoice::default(),
+            cursor: None,
+            cursor_ack: None,
             descriptor: None,
             grant: None,
             attached: false,
@@ -226,7 +233,7 @@ impl DesktopSession {
         purpose: ControlPurpose,
         pressure: bool,
     ) -> Result<(), Error> {
-        if bytes.len() > crate::adapter::MAX_CONTROL_RECORD_BYTES {
+        if bytes.len() > crate::adapter::MAX_OUTGOING_CONTROL_RECORD_BYTES {
             return Err(Error::MessageTooLarge);
         }
         if pressure && let Some(queued) = self.control.iter_mut().find(|queued| queued.pressure) {
@@ -362,6 +369,7 @@ impl DesktopSession {
         let parent = self.parent()?;
         match kind {
             Kind::DisplayCatalog => self.receive_catalog(core, bytes)?,
+            Kind::CursorShape | Kind::CursorPosition => self.receive_cursor(core, kind, bytes, now)?,
             Kind::Challenge => {
                 let binding = authority::Binding {
                     channel: parent.id,
@@ -439,6 +447,7 @@ impl DesktopSession {
         }
         self.discard_queued(core)?;
         self.sync_view(core, now)?;
+        self.tick_cursor(core, now);
         if self.binding.is_some()
             && now >= self.next_clock_us
             && self.control_taken != Some(ControlPurpose::Clock)
@@ -465,10 +474,18 @@ impl DesktopSession {
         if self.control_taken.is_some() {
             return Err(Error::InvalidState);
         }
-        Ok(self.control.pop_front().map(|queued| {
-            self.control_taken = Some(queued.purpose);
-            queued.bytes
-        }))
+        Ok(self
+            .control
+            .pop_front()
+            .map(|queued| {
+                self.control_taken = Some(queued.purpose);
+                queued.bytes
+            })
+            .or_else(|| {
+                self.cursor_ack.take().inspect(|_| {
+                    self.control_taken = Some(ControlPurpose::Cursor);
+                })
+            }))
     }
     pub fn control_queued(&mut self, core: &mut BrowserSessionCore, now: u64) -> Result<(), Error> {
         self.live()?;
@@ -479,7 +496,7 @@ impl DesktopSession {
             ControlPurpose::Selection => self.selected_queued = true,
             ControlPurpose::Admission => self.binding_queued = true,
             ControlPurpose::Display => self.display_choice.queued()?,
-            ControlPurpose::Plain => {}
+            ControlPurpose::Plain | ControlPurpose::Cursor => {}
         }
         Ok(())
     }
@@ -731,6 +748,9 @@ impl DesktopSession {
             && !self.closed
     }
     pub fn hide(&mut self) {
+        if let Some(cursor) = self.cursor.as_mut() {
+            cursor.hide();
+        }
         if let Some(view) = self.view.as_mut() {
             view.hide();
         }
@@ -1085,6 +1105,8 @@ impl DesktopSession {
     pub fn close(&mut self, core: &mut BrowserSessionCore) {
         core.close();
         self.closed = true;
+        self.cursor = None;
+        self.cursor_ack = None;
         if let Some(view) = self.view.as_mut() {
             view.close();
         }

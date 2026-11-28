@@ -2,7 +2,7 @@
 // Load the self-hosted Rust protocol owner. No protocol/session implementation
 // lives here: this boundary only initializes the matching generated WASM pair.
 (function (global) {
-    const ABI_VERSION = 3;
+    const ABI_VERSION = 4;
     const MAX_PENDING_ADAPTERS = 16;
     let readyModule = null;
     let pendingLoad = null;
@@ -35,6 +35,8 @@
             || module.browserAbiVersion() !== ABI_VERSION
             || typeof module.BrowserAdapter !== "function"
             || typeof module.BrowserAdapter.prototype.selectDisplay !== "function"
+            || typeof module.BrowserAdapter.prototype.cursorSnapshot !== "function"
+            || typeof module.BrowserAdapter.prototype.cursorPixels !== "function"
             || typeof module.maxBootstrapBytes !== "function"
             || typeof module.maxControlRecordBytes !== "function"
             || typeof module.maxVideoRecordBytes !== "function") {
@@ -43,7 +45,7 @@
         const maxBootstrapBytes = module.maxBootstrapBytes();
         const maxControlRecordBytes = module.maxControlRecordBytes();
         const maxVideoRecordBytes = module.maxVideoRecordBytes();
-        if (maxBootstrapBytes !== 4096 || maxControlRecordBytes !== 4096 || maxVideoRecordBytes !== 65536) {
+        if (maxBootstrapBytes !== 4096 || maxControlRecordBytes !== 65536 || maxVideoRecordBytes !== 65536) {
             throw unavailable("browser_client_version_mismatch");
         }
         return { module, maxBootstrapBytes, maxControlRecordBytes, maxVideoRecordBytes };

@@ -37,6 +37,8 @@ function fixture(options = {}) {
                     }
                     free() { this.freed += 1; assert.equal(this.freed, 1); }
                     selectDisplay() {}
+                    cursorSnapshot() {}
+                    cursorPixels() {}
                 },
                 BrowserMediaAdapter: class {
                     constructor(frames, bytes) {
@@ -48,12 +50,13 @@ function fixture(options = {}) {
                     free() { this.freed++; assert.equal(this.freed, 1); }
                 },
                 browserMediaAbiVersion: () => options.mediaAbi === undefined ? 1 : options.mediaAbi,
-                browserAbiVersion: () => options.abi === undefined ? 3 : options.abi,
+                browserAbiVersion: () => options.abi === undefined ? 4 : options.abi,
                 maxBootstrapBytes: () => options.bootstrapLimit === undefined ? 4096 : options.bootstrapLimit,
-                maxControlRecordBytes: () => options.controlLimit === undefined ? 4096 : options.controlLimit,
+                maxControlRecordBytes: () => options.controlLimit === undefined ? 65536 : options.controlLimit,
                 maxVideoRecordBytes: () => options.videoLimit === undefined ? 65536 : options.videoLimit,
             };
             if (options.missingDisplaySelection) delete exports.BrowserAdapter.prototype.selectDisplay;
+            if (options.missingCursor) delete exports.BrowserAdapter.prototype.cursorPixels;
             const module = new vm.SyntheticModule(Object.keys(exports), function () {
                 for (const [name, value] of Object.entries(exports)) this.setExport(name, value);
             }, { context });
@@ -100,7 +103,7 @@ test("one package load serves active subscribers while cancellation removes reti
     assert.deepEqual(f.initializations, ["/pkg/fr_web_bg.wasm"]);
     assert.equal(f.adapters.length, 1, "a cancelled subscriber never constructs a Rust owner");
     assert.equal(binding.maxBootstrapBytes, 4096);
-    assert.equal(binding.maxControlRecordBytes, 4096);
+    assert.equal(binding.maxControlRecordBytes, 65536);
     noListener(active);
     binding.core.free();
 });
@@ -204,7 +207,7 @@ test("cached ABI2 packages refuse before constructing a display-selection adapte
     assert.equal(f.imports.length, 1);
 });
 
-test("an ABI3 package missing the required display-selection export refuses before adapter allocation", async () => {
+test("an ABI4 package missing the required display-selection export refuses before adapter allocation", async () => {
     const f = fixture({ missingDisplaySelection: true });
     await assert.rejects(f.api.createAdapter(), { code: "browser_client_version_mismatch" });
     assert.equal(f.adapters.length, 0);
@@ -297,4 +300,12 @@ test("cached media creation checks cancellation before allocation and refuses in
     const wrong = fixture({ mediaAbi: 2 });
     await assert.rejects(wrong.api.createMediaAdapter(), { code: "browser_client_version_mismatch" });
     assert.equal(wrong.media.length, 0);
+});
+
+test("cached ABI3 or incomplete ABI4 cursor packages refuse before adapter allocation", async () => {
+    for (const options of [{ abi: 3 }, { missingCursor: true }, { controlLimit: 4096 }]) {
+        const f = fixture(options);
+        await assert.rejects(f.api.createAdapter(), { code: "browser_client_version_mismatch" });
+        assert.equal(f.adapters.length, 0);
+    }
 });

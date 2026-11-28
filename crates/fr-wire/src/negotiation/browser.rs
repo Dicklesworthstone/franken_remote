@@ -170,6 +170,11 @@ pub fn offer(ceiling: ProtocolLimits) -> Offer {
         limits: limits().negotiated(&ceiling),
         capabilities: vec![
             Capability {
+                name: cursor::CAPABILITY.to_owned(),
+                version: cursor::VERSION,
+                required: false,
+            },
+            Capability {
                 name: APPROVAL_CAPABILITY.to_owned(),
                 version: APPROVAL_VERSION,
                 required: false,

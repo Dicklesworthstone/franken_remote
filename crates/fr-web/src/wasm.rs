@@ -132,6 +132,26 @@ impl BrowserAdapter {
     pub fn needs_video(&self) -> bool {
         self.inner.needs_video()
     }
+    #[wasm_bindgen(js_name = cursorSnapshot)]
+    pub fn cursor_snapshot(&mut self, attempt: u32, now_ms: f64) -> Result<String, JsValue> {
+        let attempt = BrowserAttempt(attempt);
+        let now = self.timestamp(attempt, now_ms)?;
+        let snapshot = self.inner.cursor_snapshot(attempt, now).map_err(js_error)?;
+        serde_json::to_string(&snapshot).map_err(|_| js_error(BrowserAdapterError::InvalidMedia))
+    }
+    #[wasm_bindgen(js_name = cursorPixels)]
+    pub fn cursor_pixels(
+        &mut self,
+        attempt: u32,
+        revision: u32,
+        now_ms: f64,
+    ) -> Result<Vec<u8>, JsValue> {
+        let attempt = BrowserAttempt(attempt);
+        let now = self.timestamp(attempt, now_ms)?;
+        self.inner
+            .cursor_pixels(attempt, revision, now)
+            .map_err(js_error)
+    }
     #[wasm_bindgen(js_name = videoAttach)]
     pub fn video_attach(&mut self, attempt: u32, now_ms: f64) -> Result<Vec<u8>, JsValue> {
         let attempt = BrowserAttempt(attempt);

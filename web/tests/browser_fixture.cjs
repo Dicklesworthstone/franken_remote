@@ -77,6 +77,8 @@ function ioFixture(response = available(), options = {}) {
         controlQueued() {}
         needsVideo() { return false; }
         configurationReady() { return false; }
+        cursorSnapshot() { return "null"; }
+        cursorPixels() { return new Uint8Array(0); }
         desktopSnapshot() {
             return JSON.stringify({ retainedDecoders: 0, inflightFrames: 0, quarantined: false });
         }

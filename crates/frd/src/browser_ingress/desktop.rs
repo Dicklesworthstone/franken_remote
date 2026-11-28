@@ -48,6 +48,7 @@ use std::{
 };
 
 mod control;
+mod cursor;
 mod display;
 mod video;
 
@@ -332,6 +333,7 @@ struct State {
     next_challenge_us: u64,
     credit: ReceiverCreditWindow,
     outgoing: VecDeque<(u8, Vec<u8>)>,
+    cursor: cursor::Lane,
 }
 struct Session {
     binding: ControlBinding,
