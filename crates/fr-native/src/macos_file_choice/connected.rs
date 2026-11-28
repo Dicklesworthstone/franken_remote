@@ -49,18 +49,26 @@ impl Timeline {
             outcome: ChoiceStatus::Idle,
         })
     }
-    pub(crate) const fn id(&self) -> u64 { self.id }
+    pub(crate) const fn id(&self) -> u64 {
+        self.id
+    }
 
     /// Only an actual context failure retires a pending choice. A temporary
     /// compositor gap may disable eligibility without changing its identity.
     pub(crate) fn step(&mut self, now: Option<u64>, current: bool) -> Step {
-        if self.phase == Phase::Consumed { return Step::None; }
-        if self.phase == Phase::Failed { return Step::Failed; }
-        let valid = current && now.is_some_and(|now| age(now, self.began, DIALOG_NS))
+        if self.phase == Phase::Consumed {
+            return Step::None;
+        }
+        if self.phase == Phase::Failed {
+            return Step::Failed;
+        }
+        let valid = current
+            && now.is_some_and(|now| age(now, self.began, DIALOG_NS))
             && (self.phase != Phase::Requested || now.is_some_and(|now| fresh(now, self.began)));
-        let selected_fresh = self.selected.as_ref().is_none_or(|(_, at)| {
-            now.is_some_and(|now| fresh(now, *at))
-        });
+        let selected_fresh = self
+            .selected
+            .as_ref()
+            .is_none_or(|(_, at)| now.is_some_and(|now| fresh(now, *at)));
         if !valid || !selected_fresh {
             self.selected = None;
             self.outcome = ChoiceStatus::Unavailable;
@@ -86,7 +94,9 @@ impl Timeline {
         }
     }
     pub(crate) fn opened(&mut self, now: Option<u64>) -> bool {
-        if self.phase != Phase::Requested { return false; }
+        if self.phase != Phase::Requested {
+            return false;
+        }
         if !now.is_some_and(|now| fresh(now, self.began)) {
             self.refuse();
             return false;
@@ -95,23 +105,34 @@ impl Timeline {
         true
     }
     pub(crate) fn result(&mut self, bytes: Option<&[u8]>, captured: u64, now: Option<u64>) {
-        if self.phase != Phase::Open { return; }
+        if self.phase != Phase::Open {
+            return;
+        }
         self.phase = Phase::Closing;
         self.outcome = ChoiceStatus::Cancelled;
         if let Some(bytes) = bytes {
             self.outcome = ChoiceStatus::Unavailable;
-            if let Some(now) = now.filter(|now| fresh(*now, captured)
-                && age(*now, self.began, DIALOG_NS) && captured >= self.began)
-                && let Ok(paths) = file_drop::paths(bytes)
-                && let Some(instant) = Instant::now().checked_sub(Duration::from_nanos(now - captured))
+            if let Some(now) = now.filter(|now| {
+                fresh(*now, captured) && age(*now, self.began, DIALOG_NS) && captured >= self.began
+            }) && let Ok(paths) = file_drop::paths(bytes)
+                && let Some(instant) =
+                    Instant::now().checked_sub(Duration::from_nanos(now - captured))
             {
-                self.selected = Some((Dropped { paths, captured: instant }, captured));
+                self.selected = Some((
+                    Dropped {
+                        paths,
+                        captured: instant,
+                    },
+                    captured,
+                ));
                 self.outcome = ChoiceStatus::Idle;
             }
         }
     }
     pub(crate) fn refuse(&mut self) {
-        if matches!(self.phase, Phase::Consumed | Phase::Failed) { return; }
+        if matches!(self.phase, Phase::Consumed | Phase::Failed) {
+            return;
+        }
         self.selected = None;
         self.outcome = ChoiceStatus::Unavailable;
         self.phase = Phase::Closing;
@@ -133,17 +154,21 @@ impl Timeline {
         now: Option<u64>,
         ready: bool,
     ) -> Option<(Option<(Dropped, u64)>, ChoiceStatus)> {
-        let Phase::Returning(since) = self.phase else { return None };
+        let Phase::Returning(since) = self.phase else {
+            return None;
+        };
         if now.is_none_or(|now| !age(now, since, RETURN_NS)) {
             self.selected = None;
             self.phase = Phase::Failed;
             self.outcome = ChoiceStatus::CleanupIncomplete;
             return None;
         }
-        if !ready || !now.is_some_and(|now| age(now, self.began, DIALOG_NS))
-            || self.selected.as_ref().is_some_and(|(_, captured)| {
-                !now.is_some_and(|now| fresh(now, *captured))
-            })
+        if !ready
+            || !now.is_some_and(|now| age(now, self.began, DIALOG_NS))
+            || self
+                .selected
+                .as_ref()
+                .is_some_and(|(_, captured)| !now.is_some_and(|now| fresh(now, *captured)))
         {
             self.selected = None;
             self.outcome = ChoiceStatus::Unavailable;
@@ -163,16 +188,28 @@ mod tests {
         let mut choice = Timeline::new(1, START, START).unwrap();
         assert_eq!(choice.step(Some(START + GESTURE_NS), true), Step::Close(1));
         assert!(!choice.opened(Some(START + GESTURE_NS)));
-        choice.result(Some(b"file:///late"), START + GESTURE_NS, Some(START + GESTURE_NS));
+        choice.result(
+            Some(b"file:///late"),
+            START + GESTURE_NS,
+            Some(START + GESTURE_NS),
+        );
         assert!(choice.closed(true, Some(START + GESTURE_NS + 1)));
-        assert!(choice.returned(Some(START + GESTURE_NS + 2), true).unwrap().0.is_none());
+        assert!(
+            choice
+                .returned(Some(START + GESTURE_NS + 2), true)
+                .unwrap()
+                .0
+                .is_none()
+        );
 
         let mut raced = Timeline::new(2, START, START).unwrap();
         assert_eq!(raced.step(Some(START), true), Step::Open(2));
         assert!(!raced.opened(Some(START + GESTURE_NS)));
-        assert_eq!(raced.step(Some(START + GESTURE_NS + 1), true), Step::Close(2));
+        assert_eq!(
+            raced.step(Some(START + GESTURE_NS + 1), true),
+            Step::Close(2)
+        );
     }
-
 
     #[test]
     fn exact_choice_requires_native_close_and_original_return_before_one_export() {
@@ -180,7 +217,11 @@ mod tests {
         assert_eq!(choice.id(), 7);
         assert_eq!(choice.step(Some(START), true), Step::Open(7));
         assert!(choice.opened(Some(START)));
-        choice.result(Some(b"file:///private/first\nfile:///private/folder"), START + 1, Some(START + 2));
+        choice.result(
+            Some(b"file:///private/first\nfile:///private/folder"),
+            START + 1,
+            Some(START + 2),
+        );
         assert!(choice.returned(Some(START + 3), true).is_none());
         assert_eq!(choice.step(Some(START + 3), true), Step::Close(7));
         assert!(choice.closed(true, Some(START + 4)));
@@ -196,7 +237,11 @@ mod tests {
 
     #[test]
     fn cancel_and_malformed_selection_produce_no_files_but_still_require_cleanup() {
-        for bytes in [None, Some(b"file://remote/secret".as_slice()), Some(b"file:///same\nfile:///same".as_slice())] {
+        for bytes in [
+            None,
+            Some(b"file://remote/secret".as_slice()),
+            Some(b"file:///same\nfile:///same".as_slice()),
+        ] {
             let mut choice = Timeline::new(1, START, START).unwrap();
             assert!(choice.opened(Some(START)));
             choice.result(bytes, START + 1, Some(START + 2));
@@ -204,7 +249,14 @@ mod tests {
             assert!(choice.closed(true, Some(START + 4)));
             let (files, result) = choice.returned(Some(START + 5), true).unwrap();
             assert!(files.is_none());
-            assert_eq!(result, if bytes.is_none() { ChoiceStatus::Cancelled } else { ChoiceStatus::Unavailable });
+            assert_eq!(
+                result,
+                if bytes.is_none() {
+                    ChoiceStatus::Cancelled
+                } else {
+                    ChoiceStatus::Unavailable
+                }
+            );
         }
     }
 
@@ -222,9 +274,19 @@ mod tests {
         let mut expired = Timeline::new(2, START, START).unwrap();
         assert!(expired.opened(Some(START)));
         assert_eq!(expired.step(Some(START + DIALOG_NS), true), Step::Close(2));
-        expired.result(Some(b"file:///late"), START + DIALOG_NS, Some(START + DIALOG_NS));
+        expired.result(
+            Some(b"file:///late"),
+            START + DIALOG_NS,
+            Some(START + DIALOG_NS),
+        );
         assert!(expired.closed(true, Some(START + DIALOG_NS + 1)));
-        assert!(expired.returned(Some(START + DIALOG_NS + 2), true).unwrap().0.is_none());
+        assert!(
+            expired
+                .returned(Some(START + DIALOG_NS + 2), true)
+                .unwrap()
+                .0
+                .is_none()
+        );
     }
 
     #[test]
@@ -233,7 +295,10 @@ mod tests {
         assert!(choice.opened(Some(START)));
         choice.result(Some(b"file:///never-opened"), START + 1, Some(START + 2));
         assert!(choice.closed(true, Some(START + GESTURE_NS)));
-        assert_eq!(choice.step(Some(START + GESTURE_NS + 1), true), Step::Return(1));
+        assert_eq!(
+            choice.step(Some(START + GESTURE_NS + 1), true),
+            Step::Return(1)
+        );
         let (files, result) = choice.returned(Some(START + GESTURE_NS + 2), true).unwrap();
         assert!(files.is_none());
         assert_eq!(result, ChoiceStatus::Unavailable);

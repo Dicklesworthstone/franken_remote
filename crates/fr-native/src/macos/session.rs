@@ -1753,7 +1753,9 @@ fn service(
         // Publish a read-only guard BEFORE native callbacks. An open chooser
         // keeps the guard captured by its original click, never this successor.
         if let Some(ingress) = files.borrow().file_drop_ingress() {
-            let context = input.borrow().as_ref()
+            let context = input
+                .borrow()
+                .as_ref()
                 .filter(|input| !input.stopped() && !input.paused)
                 .and_then(|input| input.source.input_guard().ok().flatten());
             ingress.choice_context(context);
@@ -1865,22 +1867,26 @@ fn service(
         ingress.set_ready(false);
         intent.suspend();
         if automation.is_some()
-            || !input.as_mut().is_some_and(|granted| {
-                !granted.stopped() && granted.pause(&mut report).is_ok()
-            })
+            || !input
+                .as_mut()
+                .is_some_and(|granted| !granted.stopped() && granted.pause(&mut report).is_ok())
         {
             halt(LocalStop::NativeFailure, &mut input, &mut report);
             return;
         }
         // No input queue lock or source method borrow crosses AppKit. Its
         // callbacks touch only the original independent selection ingress.
-        let returned = window.borrow().as_ref()
+        let returned = window
+            .borrow()
+            .as_ref()
             .ok_or(NativeError::Unavailable)
             .and_then(|opened| opened.file_choice_turn(&ingress));
         match returned {
             Ok(Some(id)) => {
                 let resumed = input.as_mut().is_some_and(|granted| {
-                    if granted.stopped() { return false; }
+                    if granted.stopped() {
+                        return false;
+                    }
                     granted.resume();
                     true
                 });
@@ -1901,7 +1907,9 @@ fn service(
             }
         }
         clipboard.borrow_mut().turn(window.borrow().as_ref());
-        let sharing_ok = window.borrow().as_ref()
+        let sharing_ok = window
+            .borrow()
+            .as_ref()
             .is_some_and(|opened| sharing.turn(opened, &mut files.borrow_mut()).is_ok());
         if !sharing_ok {
             halt(LocalStop::NativeFailure, &mut input, &mut report);
@@ -2992,9 +3000,11 @@ impl Application for Session {
         // Original owners are fenced before closing AppKit. Unconfirmed chooser
         // destruction retains this window and blocks any replacement attempt.
         let file_ingress = self.files.borrow().file_drop_ingress();
-        let file_choice_closed = self.window.borrow().as_ref().is_none_or(|window| {
-            window.file_choice_retire(file_ingress.as_ref()).is_ok()
-        });
+        let file_choice_closed = self
+            .window
+            .borrow()
+            .as_ref()
+            .is_none_or(|window| window.file_choice_retire(file_ingress.as_ref()).is_ok());
         self.cleanup_confirmed = false;
         // The picker belongs to this original startup, including when the
         // renderer never began. Closing it is actual main-thread cleanup,

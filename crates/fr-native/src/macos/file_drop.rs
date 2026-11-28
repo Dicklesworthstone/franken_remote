@@ -20,6 +20,7 @@ use std::{
 };
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[path = "file_drop/choice.rs"]
 mod choice;
 #[cfg(target_os = "macos")]
 pub(crate) use choice::Step as ChoiceStep;
@@ -41,10 +42,11 @@ impl Ingress {
     pub(crate) fn ready(&self) -> bool {
         self.live()
             && self.0.eligible.load(Ordering::Acquire)
-            && self.0.inbox.choice().map_or_else(
-                || self.0.inbox.ready(),
-                |choice| choice.ready,
-            )
+            && self
+                .0
+                .inbox
+                .choice()
+                .map_or_else(|| self.0.inbox.ready(), |choice| choice.ready)
     }
 
     pub(crate) fn submit(&self, bytes: &[u8], captured: Instant) -> bool {
@@ -104,11 +106,8 @@ impl Surface for Ingress {
             .latest
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let current = || {
-            captured.elapsed() < file_drop::MAX_AGE
-                && self.selection_ready(captured)
-                && fresh()
-        };
+        let current =
+            || captured.elapsed() < file_drop::MAX_AGE && self.selection_ready(captured) && fresh();
         if !current() {
             return Err("file_selection_expired");
         }

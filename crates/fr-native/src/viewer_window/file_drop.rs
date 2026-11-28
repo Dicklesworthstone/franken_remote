@@ -112,10 +112,10 @@ enum Slot {
     #[cfg(any(test, all(target_os = "linux", feature = "linux-desktop")))]
     Choose(Instant),
     #[cfg(any(
-    test,
-    all(target_os = "linux", feature = "linux-desktop"),
-    all(target_os = "macos", feature = "macos-desktop")
-))]
+        test,
+        all(target_os = "linux", feature = "linux-desktop"),
+        all(target_os = "macos", feature = "macos-desktop")
+    ))]
     Choosing,
 }
 #[cfg(any(
@@ -148,10 +148,10 @@ struct State {
     closed: bool,
     slot: Option<Slot>,
     #[cfg(any(
-    test,
-    all(target_os = "linux", feature = "linux-desktop"),
-    all(target_os = "macos", feature = "macos-desktop")
-))]
+        test,
+        all(target_os = "linux", feature = "linux-desktop"),
+        all(target_os = "macos", feature = "macos-desktop")
+    ))]
     choice: Option<ChoiceStatus>,
 }
 impl State {
@@ -406,10 +406,16 @@ mod tests {
         assert!(inbox.enable_choice());
         inbox.set_ready(true);
         assert!(inbox.reserve_choice());
-        assert!(!inbox.take_choice(), "only the original native main thread owns this UI");
+        assert!(
+            !inbox.take_choice(),
+            "only the original native main thread owns this UI"
+        );
         assert!(!inbox.publish(vec![PathBuf::from("/tmp/other")], Instant::now()));
         inbox.set_ready(false);
-        assert!(inbox.take_retired().is_none(), "focus suspension keeps the native reservation");
+        assert!(
+            inbox.take_retired().is_none(),
+            "focus suspension keeps the native reservation"
+        );
         inbox.set_ready(true);
         assert!(!inbox.reserve_choice());
         inbox.returning_choice();
@@ -440,12 +446,11 @@ mod tests {
         assert!(inbox.is_closed());
     }
 
-
     #[cfg(any(
-    test,
-    all(target_os = "linux", feature = "linux-desktop"),
-    all(target_os = "macos", feature = "macos-desktop")
-))]
+        test,
+        all(target_os = "linux", feature = "linux-desktop"),
+        all(target_os = "macos", feature = "macos-desktop")
+    ))]
     #[test]
     fn chooser_and_drop_share_one_original_admission_slot() {
         let inbox = Inbox::default();
@@ -484,10 +489,10 @@ mod tests {
     }
 
     #[cfg(any(
-    test,
-    all(target_os = "linux", feature = "linux-desktop"),
-    all(target_os = "macos", feature = "macos-desktop")
-))]
+        test,
+        all(target_os = "linux", feature = "linux-desktop"),
+        all(target_os = "macos", feature = "macos-desktop")
+    ))]
     #[test]
     fn chooser_cleanup_failure_cannot_be_rearmed_or_invent_a_batch() {
         let inbox = Inbox::default();
@@ -511,10 +516,10 @@ mod tests {
     }
 
     #[cfg(any(
-    test,
-    all(target_os = "linux", feature = "linux-desktop"),
-    all(target_os = "macos", feature = "macos-desktop")
-))]
+        test,
+        all(target_os = "linux", feature = "linux-desktop"),
+        all(target_os = "macos", feature = "macos-desktop")
+    ))]
     #[test]
     fn stale_or_closed_chooser_click_does_not_open_or_select_anything() {
         for close in [false, true] {

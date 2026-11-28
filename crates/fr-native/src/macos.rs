@@ -1248,7 +1248,9 @@ unsafe extern "C" fn file_choice_status(context: *mut c_void) -> u32 {
     }
     // SAFETY: same original borrowed main-thread callback owner; the scalar
     // status samples no path, file data, authority or native toolkit.
-    unsafe { &*context.cast::<FileSelectionBridge>() }.0.choice_status()
+    unsafe { &*context.cast::<FileSelectionBridge>() }
+        .0
+        .choice_status()
 }
 unsafe extern "C" fn file_choice_request(context: *mut c_void, captured: u64) -> u64 {
     if context.is_null() {
@@ -1256,7 +1258,9 @@ unsafe extern "C" fn file_choice_request(context: *mut c_void, captured: u64) ->
     }
     // SAFETY: same-thread borrowed callback owner, retained until native clears
     // every slot. Reservation performs no AppKit, filesystem or session call.
-    unsafe { &*context.cast::<FileSelectionBridge>() }.0.request_choice(captured)
+    unsafe { &*context.cast::<FileSelectionBridge>() }
+        .0
+        .request_choice(captured)
 }
 unsafe extern "C" fn file_selection_submit(
     context: *mut c_void,
