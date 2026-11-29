@@ -227,6 +227,15 @@ impl Controller {
         self.reset_receiver_pressure();
         self.reset_headroom();
     }
+    /// Clear source, local and receiver measurements at a recovery boundary.
+    /// The original cadence, adjustment dwell and conservative idle-wake
+    /// opportunity survive. This changes scheduling evidence only, never source
+    /// ownership, observation authority or a capture's original deadline.
+    pub fn reset_source_evidence(&mut self) {
+        self.reset_evidence();
+        self.source = None;
+        self.mode = Mode::Active;
+    }
     pub fn update(&mut self, sample: Sample) -> Result<Report, Error> {
         self.update_with_receiver(sample, ReceiverEvidence::Unobserved)
     }

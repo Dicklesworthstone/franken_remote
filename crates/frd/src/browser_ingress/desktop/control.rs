@@ -190,6 +190,7 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
         select,
         cleanup,
         supervise,
+        adaptive_capture,
     } = authorized;
     let mut authorization = AuthorizationGuard(Some(control.clone()));
     if control.claim_browser_renewal(id, &peer).is_err() {
@@ -206,6 +207,7 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     let session = Arc::new(Session {
         binding,
         selection,
+        adaptive_capture,
         byte_allowance,
         picture_allowance,
         peer: peer.clone(),

@@ -61,7 +61,9 @@ login's selection or approval never authorizes a new desktop automatically.
 Only the Linux graphical **user** service is enabled for browser hosting.
 System/headless services and other host platforms are refused. The existing
 view-only browser restrictions still apply: unsupported input, audio,
-clipboard, files, directory and adaptive-capture flags fail during validation.
+clipboard, files and directory flags fail during validation.
+The service preserves `--adaptive-capture` and its explicit
+`--quality auto|text|motion` choice for the original browser capture source.
 Local-approval mode can use the browser's explicitly selected indicator image;
 the native QUIC service retains its existing packaged-UI requirements.
 

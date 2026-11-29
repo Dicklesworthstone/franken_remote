@@ -10,6 +10,8 @@ use fr_media::{
 use fr_wire::{MAX_FRAGMENTS, MAX_REPAIR_RANGES, MediaLimits};
 use subtle::ConstantTimeEq;
 
+mod sampling;
+
 fn same_grant(left: browser::attachment::Grant, right: browser::attachment::Grant) -> bool {
     left.descriptor == right.descriptor
         && left.deadline_us == right.deadline_us
@@ -334,6 +336,7 @@ async fn watch_video<R: AsyncRead + Unpin>(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_lines)] // One original source owns cadence, recovery and whole-picture publication.
 async fn publish<W: AsyncWrite + Unpin>(
     session: &Session,
     source: &mut CaptureSource,
@@ -344,7 +347,11 @@ async fn publish<W: AsyncWrite + Unpin>(
     packet: &mut [u8],
 ) -> io::Result<()> {
     let interval = 1_000_000_u64.div_ceil(u64::from(configuration.fps));
-    let mut next = session.check()?.checked_add(interval).ok_or_else(expired)?;
+    let mut pacing = session
+        .adaptive_capture
+        .map(|profile| adaptive::CapturePacing::new(configuration, profile))
+        .transpose()?;
+    let mut last_finished = session.check()?;
     let mut topology_at = session
         .check()?
         .checked_add(1_000_000)
@@ -362,6 +369,9 @@ async fn publish<W: AsyncWrite + Unpin>(
         if let Some(request) = pending {
             // The preceding capture and whole-picture drain completed. No
             // old reservation is hidden behind a discarded partial WS frame.
+            if let Some(pacing) = &mut pacing {
+                pacing.reset_recovery()?;
+            }
             recover(
                 session,
                 source,
@@ -371,35 +381,57 @@ async fn publish<W: AsyncWrite + Unpin>(
                 write,
                 packet,
                 request,
+                &mut pacing,
             )
             .await?;
-            next = session.check()?.checked_add(interval).ok_or_else(expired)?;
+            last_finished = session.check()?;
             continue;
         }
         // Cursor-only motion creates no frame, presentation or source proof.
-        super::cursor::sample(session, source).await?;
+        sampling::run(
+            session,
+            &mut pacing,
+            false,
+            super::cursor::sample(session, source),
+        )
+        .await?;
         let now = session.check()?;
         sender.tick().map_err(|_| failed())?;
+        let source_credit = sender.stream_credit(configuration.max_access_unit_bytes as usize);
+        let receiver_room = sampling::receiver_room(session)?;
+        if let Some(pacing) = &mut pacing {
+            let availability = if source_credit && receiver_room {
+                fr_media::pacing::Availability::Ready
+            } else {
+                fr_media::pacing::Availability::Blocked
+            };
+            pacing.sample(now, availability)?;
+        }
         // Retain source allocation credit until its exact output moves into the
         // sender. No second capture can race this original worker/subscription.
-        if now < next || !sender.stream_credit(configuration.max_access_unit_bytes as usize) {
+        // A pressure decision made while waiting applies to this next capture,
+        // without moving the original previous completion timestamp forward.
+        let next = last_finished
+            .checked_add(sampling::interval(&pacing, interval))
+            .ok_or_else(expired)?;
+        if now < next || !source_credit || (pacing.is_some() && !receiver_room) {
             session.pause(5_000).await?;
             continue;
         }
         if now >= topology_at {
-            source
-                .check_selected_display(&session.control)
-                .await
-                .map_err(|_| failed())?;
+            sampling::run(session, &mut pacing, false, async {
+                source
+                    .check_selected_display(&session.control)
+                    .await
+                    .map_err(|_| failed())
+            })
+            .await?;
             topology_at = session
                 .check()?
                 .checked_add(1_000_000)
                 .ok_or_else(expired)?;
         }
-        let update = source
-            .capture_if_changed(&session.control, false)
-            .await
-            .map_err(|_| failed())?;
+        let update = capture(session, source, &mut pacing).await?;
         if let Some(unit) = update.encoded() {
             if unit.config_generation() != configuration.generation {
                 return Err(failed());
@@ -409,12 +441,18 @@ async fn publish<W: AsyncWrite + Unpin>(
             // The original guard also rejects changed parameter sets and an
             // impossible reference history before the sender accepts this AU.
         }
-        admit_update(session, &update, false).await?;
+        sampling::run(
+            session,
+            &mut pacing,
+            false,
+            admit_update(session, &update, false),
+        )
+        .await?;
         // This preserves unforgeable source identity on unchanged observations
         // and never converts skipped captures into freshness evidence.
         sender.enqueue_capture(update).map_err(|_| failed())?;
-        drain(write, sender, packet).await?;
-        next = session.check()?.checked_add(interval).ok_or_else(expired)?;
+        drain_paced(write, sender, packet, &mut pacing).await?;
+        last_finished = session.check()?;
     }
 }
 
@@ -429,6 +467,7 @@ async fn recover<W: AsyncWrite + Unpin>(
     write: &mut GuardedIo<W>,
     packet: &mut [u8],
     request: recovery::Request,
+    pacing: &mut Option<adaptive::CapturePacing>,
 ) -> io::Result<()> {
     if !sender
         .request_recovery(source, &request.bytes, request.binding)
@@ -498,10 +537,7 @@ async fn recover<W: AsyncWrite + Unpin>(
     // Only the original source's coalescer may request the IDR. An unconditional
     // force would bypass its 500 ms limit across repeated recovery generations.
     let first = loop {
-        let update = source
-            .capture_if_changed(&session.control, false)
-            .await
-            .map_err(|_| failed())?;
+        let update = capture(session, source, pacing).await?;
         session.check()?;
         if update.encoded().is_some_and(|unit| unit.is_idr()) {
             break update;
@@ -524,9 +560,9 @@ async fn recover<W: AsyncWrite + Unpin>(
         .map_err(|_| failed())?
         .recovery
         .expect_frame(frame, now)?;
-    admit_update(session, &first, true).await?;
+    sampling::run(session, pacing, false, admit_update(session, &first, true)).await?;
     sender.enqueue_capture(first).map_err(|_| failed())?;
-    drain(write, sender, packet).await?;
+    drain_paced(write, sender, packet, pacing).await?;
     loop {
         let now = session.check()?;
         if session
@@ -542,6 +578,29 @@ async fn recover<W: AsyncWrite + Unpin>(
     }
     write.until_us = None;
     Ok(())
+}
+
+/// One native request remains alive while the pacing owner samples its work.
+/// Record completion before downstream credit or write waits can expire it.
+async fn capture(
+    session: &Session,
+    source: &mut CaptureSource,
+    pacing: &mut Option<adaptive::CapturePacing>,
+) -> io::Result<CaptureUpdate> {
+    if let Some(pacing) = pacing {
+        pacing.start_capture(session.check()?)?;
+    }
+    let update = sampling::run(session, pacing, false, async {
+        source
+            .capture_if_changed(&session.control, false)
+            .await
+            .map_err(|_| failed())
+    })
+    .await?;
+    if let Some(pacing) = pacing {
+        pacing.complete_capture(session.check()?, &update)?;
+    }
+    Ok(update)
 }
 async fn admit_update(session: &Session, update: &CaptureUpdate, first: bool) -> io::Result<()> {
     let Some(unit) = update.encoded() else {
@@ -579,6 +638,15 @@ async fn drain<W: AsyncWrite + Unpin>(
     sender: &mut Subscription,
     bytes: &mut [u8],
 ) -> io::Result<()> {
+    drain_paced(write, sender, bytes, &mut None).await
+}
+
+async fn drain_paced<W: AsyncWrite + Unpin>(
+    write: &mut GuardedIo<W>,
+    sender: &mut Subscription,
+    bytes: &mut [u8],
+    pacing: &mut Option<adaptive::CapturePacing>,
+) -> io::Result<()> {
     while let Some(offer) = sender.next_packet(bytes).map_err(|_| failed())? {
         // Re-check canonical SendCache ownership/epoch/dependency/absolute age
         // on EVERY resumed TLS write, in addition to both peer/observation gates.
@@ -590,7 +658,13 @@ async fn drain<W: AsyncWrite + Unpin>(
             sender: &mut *sender,
             offer: &offer,
         };
-        websocket::write_server_binary(&mut final_owner, &bytes[..offer.byte_len()]).await?;
+        sampling::run(
+            &session,
+            pacing,
+            true,
+            websocket::write_server_binary(&mut final_owner, &bytes[..offer.byte_len()]),
+        )
+        .await?;
         custody.flushed();
     }
     write.until_us = None;

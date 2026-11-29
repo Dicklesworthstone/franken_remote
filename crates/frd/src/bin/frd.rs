@@ -59,6 +59,8 @@ OPTIONS:
                     and a build containing the Rust/WASM browser bundle. Local
                     approval uses that same installed indicator before capture.
                     Control, audio and files are not enabled in this profile.
+                    --adaptive-capture enables bounded source pacing; --quality
+                    selects the same host-local auto|text|motion preference.
                     Uses separate control/video sockets; video has TCP head-of-line
                     blocking. See docs/browser-desktop.md and docs/browser-service.md
     --socket PATH   Path to tailscaled.sock
@@ -993,7 +995,20 @@ fn execute_run(args: &[String], json: bool) -> ExitCode {
         {
             match observation_indicator.as_deref() {
                 Some(image) => match local_ui.as_ref() {
-                    Some(approval) => frd::host_indicator::run_browser_with_desktop_approval(
+                    Some(approval) => {
+                        frd::host_indicator::run_browser_with_desktop_approval_and_quality(
+                            &run_options,
+                            port,
+                            &report,
+                            &stop,
+                            policy,
+                            image,
+                            encoder,
+                            approval,
+                            quality,
+                        )
+                    }
+                    None => frd::host_indicator::run_browser_with_quality(
                         &run_options,
                         port,
                         &report,
@@ -1001,16 +1016,7 @@ fn execute_run(args: &[String], json: bool) -> ExitCode {
                         policy,
                         image,
                         encoder,
-                        approval,
-                    ),
-                    None => frd::host_indicator::run_browser(
-                        &run_options,
-                        port,
-                        &report,
-                        &stop,
-                        policy,
-                        image,
-                        encoder,
+                        quality,
                     ),
                 }
                 .map_err(|error| (error.code(), error.to_string())),

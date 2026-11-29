@@ -47,6 +47,7 @@ use std::{
     time::Duration,
 };
 
+mod adaptive;
 mod control;
 mod cursor;
 mod display;
@@ -74,6 +75,9 @@ pub struct Authorized {
     pub select: SelectSource,
     pub cleanup: Cx,
     pub supervise: Supervisor,
+    /// Explicit host-local capture policy. This never changes observation or
+    /// grants the browser control over the encoder's configured ceilings.
+    pub adaptive_capture: Option<fr_media::quality::WorkstationProfile>,
 }
 pub type Factory = Arc<
     dyn Fn(Request) -> Pin<Box<dyn Future<Output = Result<Authorized, Reason>> + Send>>
@@ -340,6 +344,7 @@ struct State {
 struct Session {
     binding: ControlBinding,
     selection: Selection,
+    adaptive_capture: Option<fr_media::quality::WorkstationProfile>,
     byte_allowance: u64,
     picture_allowance: u32,
     peer: Lease,

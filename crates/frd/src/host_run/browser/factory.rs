@@ -25,6 +25,7 @@ pub(super) fn make(
     runtime: &RuntimeHandle,
     gate: &Gate,
     consent: approval::Notify,
+    quality: fr_media::quality::WorkstationProfile,
 ) -> Factory {
     let (worker, display, xauthority) = (
         options.worker.clone(),
@@ -32,6 +33,7 @@ pub(super) fn make(
         options.xauthority.clone(),
     );
     let (fps, bitrate, once) = (options.fps, options.bitrate, options.once);
+    let adaptive_capture = options.adaptive_capture.then_some(quality);
     let runtime = runtime.clone();
     let gate = gate.clone();
     Arc::new(move |mut request: Request| {
@@ -64,6 +66,7 @@ pub(super) fn make(
                 control,
                 launch,
                 cleanup,
+                adaptive_capture,
                 select: Box::new(move |catalog, requested| {
                     let (selected, mut codec) =
                         choose_source(catalog, requested, fps, bitrate, encoder)?;

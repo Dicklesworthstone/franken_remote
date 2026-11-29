@@ -54,6 +54,34 @@ fn complete_view_only_profile_preserves_approval_and_requires_a_bundle() {
 }
 
 #[test]
+fn browser_adaptation_preserves_explicit_quality_and_local_approval() {
+    for quality in [
+        WorkstationProfile::Auto,
+        WorkstationProfile::Text,
+        WorkstationProfile::Motion,
+    ] {
+        let mut options = selected();
+        options.adaptive_capture = true;
+        options.quality = Some(quality);
+        assert_eq!(options.quality_profile(), Ok(quality));
+        assert_eq!(code(&options, Approval::None, true), None);
+        assert_eq!(code(&options, Approval::Local, true), None);
+        assert_eq!(
+            code(&options, Approval::Local, false),
+            Some("browser_client_unavailable")
+        );
+        options.control = true;
+        assert_eq!(
+            code(&options, Approval::Local, true),
+            Some("browser_feature_unsupported")
+        );
+    }
+    let mut options = selected();
+    options.quality = Some(WorkstationProfile::Text);
+    assert!(options.quality_profile().is_err());
+}
+
+#[test]
 fn login_and_visible_stop_are_required_independently() {
     let mut options = selected();
     options.logind_session = None;
@@ -71,7 +99,7 @@ fn login_and_visible_stop_are_required_independently() {
 
 #[test]
 fn every_unimplemented_effect_is_refused_instead_of_silently_ignored() {
-    let changes: [fn(&mut RunOptions); 12] = [
+    let changes: [fn(&mut RunOptions); 11] = [
         |o| o.input_agent = Some(PathBuf::from("/usr/libexec/fr-input-agent")),
         |o| o.control = true,
         |o| o.clipboard = true,
@@ -83,7 +111,6 @@ fn every_unimplemented_effect_is_refused_instead_of_silently_ignored() {
         |o| o.sync_source = Some(PathBuf::from("/private/source")),
         |o| o.sync_destination = Some(PathBuf::from("/private/destination")),
         |o| o.directory = true,
-        |o| o.adaptive_capture = true,
     ];
     for change in changes {
         let mut options = selected();

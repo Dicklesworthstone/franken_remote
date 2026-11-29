@@ -150,8 +150,33 @@ pub fn run_browser(
     image: &Path,
     encoder: host_run::EncoderSelection,
 ) -> Result<(), Error> {
+    run_browser_with_quality(
+        options,
+        port,
+        report,
+        stop,
+        policy,
+        image,
+        encoder,
+        WorkstationProfile::Auto,
+    )
+}
+
+/// The original host's local quality preference reaches its browser source.
+#[cfg(all(host_stack, target_os = "linux"))]
+#[allow(clippy::too_many_arguments)]
+pub fn run_browser_with_quality(
+    options: &Options,
+    port: u16,
+    report: &Reporter,
+    stop: &Arc<StopHandle>,
+    policy: policy::Configuration,
+    image: &Path,
+    encoder: host_run::EncoderSelection,
+    quality: WorkstationProfile,
+) -> Result<(), Error> {
     run_with_surface(options, stop, image, || {
-        host_run::browser::run(options, port, report, stop, policy, encoder, None)
+        host_run::browser::run(options, port, report, stop, policy, encoder, None, quality)
     })
 }
 
@@ -169,8 +194,44 @@ pub fn run_browser_with_desktop_approval(
     encoder: host_run::EncoderSelection,
     approval: &host_run::approval::Configuration,
 ) -> Result<(), Error> {
+    run_browser_with_desktop_approval_and_quality(
+        options,
+        port,
+        report,
+        stop,
+        policy,
+        image,
+        encoder,
+        approval,
+        WorkstationProfile::Auto,
+    )
+}
+
+/// Local consent does not replace the configured adaptive source policy.
+#[cfg(all(host_stack, target_os = "linux"))]
+#[allow(clippy::too_many_arguments)]
+pub fn run_browser_with_desktop_approval_and_quality(
+    options: &Options,
+    port: u16,
+    report: &Reporter,
+    stop: &Arc<StopHandle>,
+    policy: policy::Configuration,
+    image: &Path,
+    encoder: host_run::EncoderSelection,
+    approval: &host_run::approval::Configuration,
+    quality: WorkstationProfile,
+) -> Result<(), Error> {
     run_with_surface(options, stop, image, || {
-        host_run::browser::run(options, port, report, stop, policy, encoder, Some(approval))
+        host_run::browser::run(
+            options,
+            port,
+            report,
+            stop,
+            policy,
+            encoder,
+            Some(approval),
+            quality,
+        )
     })
 }
 

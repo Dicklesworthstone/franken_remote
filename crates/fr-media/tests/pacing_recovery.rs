@@ -438,3 +438,41 @@ fn a_pressure_veto_consumes_the_idle_wake_instead_of_retrying_on_a_later_change(
     assert_eq!(probe.reason, Reason::HeadroomProbe);
     assert_eq!(probe.interval_us, 175_000);
 }
+
+#[test]
+fn source_reset_drops_idle_evidence_but_retains_the_conservative_wake() {
+    let mut pacing = controller();
+    make_idle(&mut pacing);
+    pacing.reset_source_evidence();
+    let report = pacing.update(unknown(1_050_000)).unwrap();
+    assert_eq!(report.mode, Mode::Active);
+    assert_eq!(report.interval_us, MAXIMUM_US);
+    assert_eq!(report.headroom_us, 0);
+    let wake = pacing.update(active(1_100_000)).unwrap();
+    assert_eq!(wake.reason, Reason::ChangedAfterIdle);
+    assert_eq!(wake.interval_us, 40_000);
+}
+
+#[test]
+fn source_reset_requires_new_pressure_without_restarting_adjustment_dwell() {
+    let mut pacing = controller();
+    for now in [0, 50_000, 100_000] {
+        let mut sample = active(now);
+        sample.send = Availability::Blocked;
+        pacing.update(sample).unwrap();
+    }
+    assert_eq!(pacing.interval_us(), 80_000);
+    pacing.reset_source_evidence();
+    for now in [150_000, 200_000, 250_000, 300_000] {
+        let mut sample = active(now);
+        sample.send = Availability::Blocked;
+        let report = pacing.update(sample).unwrap();
+        assert_eq!(report.interval_us, 80_000);
+        assert_eq!(report.pressure_us[1], now - 150_000);
+    }
+    let mut sample = active(350_000);
+    sample.send = Availability::Blocked;
+    let report = pacing.update(sample).unwrap();
+    assert_eq!(report.reason, Reason::SendAdmission);
+    assert_eq!(report.interval_us, 160_000);
+}

@@ -1,5 +1,32 @@
 # Implementation status
 
+## Adaptive capture for the original browser desktop (2026-11-28)
+
+The Linux HTTPS/WSS host now accepts `--adaptive-capture` and carries its
+host-local Auto/Text/Motion preference through foreground and installed-service
+startup, including local approval. The established video owner reuses the
+native deterministic pacing controller. Real unchanged captures permit bounded
+idle verification, while source work, pending original writes and receiver
+resource credit remain separate pressure inputs. No network callback supplies
+source freshness.
+
+One timer samples each retained capture/write future without restarting it.
+Whole-picture byte accounting, the four-picture window, source authority and
+capture-anchored deadlines remain unchanged. Recovery keeps the original
+cadence and source, clears obsolete measurements, and continues to use the
+same capture transaction. Default fixed-cadence hosting remains available.
+
+Validation: all 706 portable media tests, 18 input-roundtrip tests and 12
+exact-source browser pacing-owner tests pass with the pinned compiler. The
+latter compiles the
+original capture-result data/accessors and actual controller; it is component
+evidence, not native daemon qualification. Strict all-target media and focused
+input-roundtrip Clippy pass. Authored host integration regressions cover the
+opted-in CLI/service choice and retained-operation sampling. Full native checks
+remain unestablished after Asupersync compiler processes were SIGKILLed by this
+executor. Live browser/GPU and tailnet qualification remains
+open. Tracking: `fr-browser-adaptive-capture-bnkn`.
+
 ## Browser video recovery within the original observation (2026-11-28)
 
 The established browser Observe path now negotiates optional

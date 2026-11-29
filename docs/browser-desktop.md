@@ -82,6 +82,32 @@ To choose another screen after viewing starts, disconnect and reconnect. A host
 without the optional display-selection extension uses its existing default
 display behavior; it does not expose a picker.
 
+## Adaptive capture
+
+Add `--adaptive-capture` to the host command to use the same deterministic
+capture-pacing controller as native viewing. `--quality auto|text|motion`
+selects the host-local preference and requires that explicit opt-in. The
+browser cannot raise the configured frame-rate or bitrate ceiling.
+
+The original source slows its verification captures after repeated real
+unchanged-screen observations, up to a 200 ms interval at normal frame rates.
+A source configured below 5 fps keeps its original slower ceiling. New native
+change evidence wakes capture conservatively. Skipped codec output, socket
+activity and returned receiver credit never count as an unchanged screen.
+
+Actual source work, pending video writes and exhausted receiver resources
+remain separate pacing inputs. The host samples the original operation while
+it waits; it does not restart capture, recreate a partial WebSocket write or
+extend a picture's deadline. A small-picture pipeline can retain its four
+negotiated slots; capture does not wait for a maximum-sized picture's worth of
+credit before every small update. Each actual picture still reserves its full
+byte charge before transmission.
+
+Reference recovery retains this source's cadence and clears old measurements.
+Control/renewal and cursor traffic keep their existing independent ownership.
+The option is experimental; live browser/GPU, idle CPU and constrained-network
+performance qualification remain required.
+
 ## Authority and lifecycle
 
 Every actual TCP socket is checked against installed Tailscale membership using its real local and remote endpoints. It retains its original admission and refreshes before that proof expires. An expired or failed admission is terminal; the server cannot acquire a new proof to rescue the old desktop.

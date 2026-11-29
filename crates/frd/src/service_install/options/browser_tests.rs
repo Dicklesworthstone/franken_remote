@@ -136,6 +136,36 @@ fn browser_service_requires_the_real_builds_embedded_bundle() {
 }
 
 #[test]
+fn browser_service_retains_adaptive_capture_and_original_quality_choice() {
+    use fr_media::quality::WorkstationProfile;
+    for (profile, expected) in [
+        ("auto", WorkstationProfile::Auto),
+        ("text", WorkstationProfile::Text),
+        ("motion", WorkstationProfile::Motion),
+    ] {
+        let mut options = options();
+        options.approval_mode = "local".into();
+        options.run_args.extend([
+            "--adaptive-capture".into(),
+            "--quality".into(),
+            profile.into(),
+        ]);
+        let run = emitted(&options);
+        assert!(run.adaptive_capture);
+        assert_eq!(run.quality_profile().unwrap(), expected);
+        assert_eq!(run.approval, Some(Approval::Local));
+        assert_eq!(options.validate_browser_run(&run, true), Ok(()));
+        assert!(matches!(
+            options.validate_browser_run(&run, false),
+            Err(ServiceError::HostProfileUnavailable {
+                code: "browser_client_unavailable",
+                ..
+            })
+        ));
+    }
+}
+
+#[test]
 fn native_and_browser_port_selections_cannot_compete_or_be_smuggled() {
     for args in [
         vec!["--port", "8443", "--browser-port", "9444"],

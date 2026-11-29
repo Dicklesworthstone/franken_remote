@@ -1,5 +1,5 @@
 //! The actual client encoder, wire codec and host submission owner, with an
-//! explicit recording OS boundary. Native XTest has its own integration test.
+//! explicit recording OS boundary. Native `XTest` has its own integration test.
 use super::*;
 use fr_media::freshness::{ClockCorrelation, ClockPolicy, ClockSample};
 use fr_wire::input_ticket::{self, INPUT_TICKET_BYTES, Ticket};
@@ -80,8 +80,11 @@ fn relative_roundtrip_waits_for_mode_receipt_and_post_mode_ticket_then_restores_
     assert_eq!(entered.outcome, InputOutcome::AppliedLocally);
     assert_eq!(entered.stage, Stage::Admitted);
     assert_eq!(entered.submitted_operations, 0);
-    assert!(sink.operations.is_empty());
-    viewer.result(&result_bytes(entered), local(1)).unwrap();
+    assert_eq!(sink.operations, [] as [Operation; 0]);
+    assert_eq!(
+        viewer.result(&result_bytes(entered), local(1)).unwrap(),
+        ResultEvent::Completed(entered)
+    );
     assert!(viewer.pointer_mode_pending());
     assert_eq!(
         viewer.pointer(DesktopPoint { x: 1, y: 1 }, &mut out, local(1)),
@@ -122,7 +125,10 @@ fn relative_roundtrip_waits_for_mode_receipt_and_post_mode_ticket_then_restores_
     let bytes = pointer(&mut viewer, 12);
     let result = dispatch(&mut host, &mut sink, &bytes, SequenceSpace::Pointer);
     assert_eq!(result.outcome, InputOutcome::SubmittedToOs);
-    viewer.result(&result_bytes(result), local(1)).unwrap();
+    assert_eq!(
+        viewer.result(&result_bytes(result), local(1)).unwrap(),
+        ResultEvent::Pointer(result)
+    );
     assert_eq!(
         sink.operations.last(),
         Some(&Operation::Absolute(DesktopPoint { x: 12, y: 1 }))
@@ -155,7 +161,10 @@ fn mode_requires_wire_tickets_and_a_drained_unheld_input_owner() {
         Err(Error::InvalidTransition)
     );
     let result = dispatch(&mut host, &mut sink, &press, SequenceSpace::Action);
-    viewer.result(&result_bytes(result), local(1)).unwrap();
+    assert_eq!(
+        viewer.result(&result_bytes(result), local(1)).unwrap(),
+        ResultEvent::Completed(result)
+    );
     assert_eq!(viewer.pending_actions(), 0);
     assert_eq!(
         viewer.action(Action::Mode(PointerMode::Relative), &mut out, local(1)),
@@ -242,5 +251,5 @@ fn uncertain_relative_movement_fences_restoration_without_reencoding() {
             Err(Error::Stopped(StopReason::ActionFailed))
         );
     }
-    assert!(sink.operations.is_empty());
+    assert_eq!(sink.operations, [] as [Operation; 0]);
 }

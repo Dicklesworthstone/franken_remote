@@ -46,7 +46,6 @@ fn check_profile(options: &Options, port: u16) -> Result<(), Error> {
         || options.files.is_some()
         || options.file_send.is_some()
         || options.directory
-        || options.adaptive_capture
     {
         return Err(Error::Configuration);
     }
@@ -67,8 +66,10 @@ pub(crate) fn run(
     configuration: policy::Configuration,
     selection: EncoderSelection,
     approval: Option<&approval::Configuration>,
+    quality: fr_media::quality::WorkstationProfile,
 ) -> Result<(), Error> {
     check_profile(options, port)?;
+    super::check_quality(options.adaptive_capture, selection, quality)?;
     if let Some(approval) = approval {
         approval.validate(options)?;
     }
@@ -78,6 +79,7 @@ pub(crate) fn run(
     let Some(encoder) = select_encoder(options, selection, stop)? else {
         return Ok(());
     };
+    super::check_quality(options.adaptive_capture, encoder.into(), quality)?;
     if selection == EncoderSelection::AutomaticHardware {
         report(Event::EncoderSelected { encoder });
     }
@@ -98,6 +100,7 @@ pub(crate) fn run(
         encoder,
         &lifetime,
         approval,
+        quality,
     );
     let ended = session_ended(Some(&lifetime));
     let cleaned = finish_monitor(monitor);
@@ -143,6 +146,7 @@ fn serve(
     encoder: Encoder,
     lifetime: &session_monitor::Control,
     approval: Option<&approval::Configuration>,
+    quality: fr_media::quality::WorkstationProfile,
 ) -> Result<(), Error> {
     let runtime = RuntimeBuilder::new()
         .worker_threads(2)
@@ -226,7 +230,8 @@ fn serve(
                     OsSessionId::from_raw(super::random_nonzero_u128()?),
                     ProtocolLimits::ABSOLUTE,
                 );
-                let factory = factory::make(options, encoder, &handle, &gate, consent.notify());
+                let factory =
+                    factory::make(options, encoder, &handle, &gate, consent.notify(), quality);
                 let ingress = BrowserIngress::new(config);
                 let ingress = Arc::new(if required {
                     ingress.with_desktop_approval(factory)

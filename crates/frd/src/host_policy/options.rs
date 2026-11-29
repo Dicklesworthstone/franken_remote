@@ -436,10 +436,9 @@ impl RunOptions {
                     || self.send_control.is_some()
                     || self.sync_source.is_some()
                     || self.sync_destination.is_some()
-                    || self.directory
-                    || self.adaptive_capture,
+                    || self.directory,
                 "browser_feature_unsupported",
-                "The browser desktop is view-only; control, clipboard, audio, files, directory and adaptive-capture options are unavailable in this profile.",
+                "The browser desktop is view-only; control, clipboard, audio, files and directory options are unavailable in this profile.",
             ),
             (
                 self.headless || self.logind_session.is_none(),

@@ -33,6 +33,7 @@ fn authorized(cx: &Cx) -> Authorized {
         select: Box::new(|_, _| Err(())),
         cleanup: cx.clone(),
         supervise: Box::pin(std::future::pending()),
+        adaptive_capture: None,
     }
 }
 
