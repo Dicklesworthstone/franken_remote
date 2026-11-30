@@ -2507,7 +2507,10 @@ impl Application for Session {
         let approval_observation = observation.clone();
         let native_started = self.native_started.clone();
         let opening = viewer.observe_with_renderer(
-            move |display, _original| async move {
+            move |display, original| async move {
+                if original.is_stopped() {
+                    return Err(());
+                }
                 let native = (display.pixel_width, display.pixel_height);
                 // A scaling host sends the largest picture inside the stated
                 // box; open its window at one point per `scale` pixels so it
@@ -2558,7 +2561,8 @@ impl Application for Session {
                 if let Some(ingress) = file_ui.borrow().file_drop_ingress() {
                     opened.file_selection_bind(ingress).map_err(|_| ())?;
                 }
-                let surface = opened.surface();
+                let mut surface = opened.surface();
+                surface.bind_observation(original).map_err(|_| ())?;
                 *window_slot.borrow_mut() = Some(opened);
                 Launch::in_process(
                     Box::new(Presenter {

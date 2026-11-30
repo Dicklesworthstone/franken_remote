@@ -231,6 +231,12 @@ unsafe extern "C" {
     fn fr_mac_surface_offscreen(width: u32, height: u32, out: *mut *mut c_void) -> c_int;
     fn fr_mac_window_free(window: *mut c_void);
     fn fr_mac_renderer_presented(renderer: *mut c_void) -> u64;
+    fn fr_mac_renderer_bind_observation(
+        renderer: *mut c_void,
+        context: *mut c_void,
+        stopped: unsafe extern "C" fn(*mut c_void) -> c_int,
+        release: unsafe extern "C" fn(*mut c_void),
+    ) -> c_int;
     fn fr_mac_renderer_refresh(renderer: *mut c_void) -> c_int;
     fn fr_mac_renderer_snapshot_geometry(
         renderer: *mut c_void,
@@ -1202,6 +1208,28 @@ unsafe extern "C" fn resize_release(context: *mut c_void) {
     }
 }
 
+unsafe extern "C" fn presentation_stopped(context: *mut c_void) -> c_int {
+    if context.is_null() {
+        return 1;
+    }
+    // SAFETY: the renderer owns this exact Box through every synchronous media
+    // call. It clears all callback slots before releasing it, after its final
+    // native reference retires. This hook uses only the original clock and
+    // cancellation state; no session, native, or presenter lock is acquired.
+    let original = unsafe { &*context.cast::<frd::session_startup::StreamingViewerControl>() };
+    c_int::from(original.is_stopped())
+}
+
+unsafe extern "C" fn presentation_release(context: *mut c_void) {
+    if !context.is_null() {
+        // SAFETY: exactly once from the renderer's final native release, after
+        // clearing every callback slot. No media call can retain this pointer.
+        drop(unsafe {
+            Box::from_raw(context.cast::<frd::session_startup::StreamingViewerControl>())
+        });
+    }
+}
+
 /// The native Off button borrows this exact original privacy owner. It never
 /// calls into the session future or waits for clipboard/native cleanup.
 struct ClipboardSwitch(clipboard::Privacy);
@@ -1365,6 +1393,35 @@ pub struct Surface {
 // holds no thread-affine AppKit state; CAMetalLayer drawables are thread-safe.
 unsafe impl Send for Surface {}
 impl Surface {
+    /// Bind the network renderer to the exact original session, before handing
+    /// it to the media task. Native preparation cannot cache this permission:
+    /// Metal calls back immediately before each command-buffer submission.
+    pub(crate) fn bind_observation(
+        &mut self,
+        original: frd::session_startup::StreamingViewerControl,
+    ) -> Result<(), NativeError> {
+        if original.is_stopped() {
+            return Err(NativeError::Closed);
+        }
+        let context = Box::into_raw(Box::new(original)).cast();
+        // SAFETY: the live renderer accepts this Box once, before playback,
+        // retaining it until its last native reference is released. Failure
+        // leaves context ownership here; native stores no callback on failure.
+        let result = status(unsafe {
+            fr_mac_renderer_bind_observation(
+                self.raw.as_ptr(),
+                context,
+                presentation_stopped,
+                presentation_release,
+            )
+        });
+        if result.is_err() {
+            // SAFETY: unsuccessful native binding never took the Box.
+            unsafe { presentation_release(context) };
+        }
+        result
+    }
+
     /// A presenter with no window, drawing into a detached layer of
     /// `width` x `height` pixels. Any thread: decode tests and benchmarks.
     pub fn offscreen(width: u32, height: u32) -> Result<Self, NativeError> {

@@ -1,5 +1,36 @@
 # Implementation status
 
+## Retain the original macOS observation through final Metal submission (2026-11-30)
+
+The macOS renderer factory now binds its exact `StreamingViewerControl` to the
+native renderer once, before playback. Every normal frame, cursor redraw and
+retained-picture redraw checks that original owner after native preparation and
+immediately before Metal command-buffer commit. A blocked drawable or texture
+operation therefore cannot cache permission to submit after the owner expires.
+Native Close/Hide fences presentation before AppKit cleanup; the renderer also
+retains the original sleep/session-loss signal. It rereads those native signals
+after the Rust clock callback so retirement during that callback is observed.
+Ordinary focus pause and viewport resize/redraw keep their existing behavior.
+
+Refused native submission produces no `Presented` receipt and adds no reconnect
+cause. Callback slots are cleared before their unique context is released, only
+after the renderer's last native reference retires. Uncommitted texture planes
+are released on refusal even when no completion handler will run. A command
+already committed keeps its actual result and GPU resources until completion.
+Screenshot readback uses the same owner before commit, after the GPU wait and
+after copying, alongside its existing original-frame and geometry checks.
+
+Validation: **eight tests of the actual production C helper** pass with strict
+C11 warnings denied, covering one-use binding, delayed refusal, replacement
+isolation, native retirement during the callback and both texture-ownership
+paths. The exact repository Rust test runner passes under the pinned compiler;
+it runs those same eight cases, not eight additional tests. Strict Clippy on
+that runner and pinned formatting/whitespace checks pass. Independent source
+review found no remaining concrete ownership or reconnect regression. These
+are component/source results: Apple SDK/Objective-C compilation, the complete
+native macOS Rust graph and physical Metal/desktop execution remain separate
+pending gates. Tracking: `fr-macos-presentation-owner-r9cw`.
+
 ## Enforce confirmed observation through native session and renderer lifetimes (2026-11-30)
 
 Native viewers now retain the original `SessionOpened` authorization deadline

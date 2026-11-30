@@ -27,6 +27,7 @@
 #include <stdbool.h>
 #include <stdatomic.h>
 #include "apple_decode_output.h"
+#include "macos_presentation.h"
 
 enum {
     FR_MAC_OK = 0,
@@ -160,6 +161,17 @@ static void fr_refit(FrGeometry *g) {
     g->fit = CGRectMake(floor((dw - w) / 2), floor((dh - h) / 2), w, h);
 }
 
+// Notification callbacks and the renderer retain only plain negative flags,
+// never an AppKit owner whose final release could occur off the main thread.
+@interface FrWindowLifetime : NSObject {
+  @public
+    _Atomic(bool) unavailable;
+    _Atomic(bool) presentationStopped;
+}
+@end
+@implementation FrWindowLifetime
+@end
+
 @interface FrRenderer : NSObject {
   @public
     os_unfair_lock lock;          // media/native work only
@@ -181,6 +193,8 @@ static void fr_refit(FrGeometry *g) {
     CVMetalTextureCacheRef cache;
     CVPixelBufferRef last;   // retained: redrawn on resize or expose
     BOOL fullRange;
+    FrWindowLifetime *lifetime;
+    FrMacPresentation observation;
     // The single client-rendered remote cursor: straight-alpha RGBA8 shape,
     // hotspot position in picture pixels. The host capture excludes it.
     id<MTLRenderPipelineState> cursorPipeline;
@@ -195,8 +209,23 @@ static void fr_refit(FrGeometry *g) {
 }
 @end
 
+// Native-free final permission: the window signal is immutable in identity,
+// and Rust samples the exact original protocol deadline. No geometry lock or
+// AppKit owner is borrowed; ordinary viewport redraw policy stays separate.
+static bool fr_renderer_available(void *context) {
+    FrRenderer *renderer = (__bridge FrRenderer *)context;
+    return !renderer->lifetime ||
+        (!atomic_load_explicit(&renderer->lifetime->unavailable, memory_order_acquire) &&
+         !atomic_load_explicit(&renderer->lifetime->presentationStopped, memory_order_acquire));
+}
+static bool fr_renderer_current(FrRenderer *renderer) {
+    return fr_mac_presentation_current(&renderer->observation, (__bridge void *)renderer,
+                                       fr_renderer_available);
+}
+
 @implementation FrRenderer
 - (void)dealloc {
+    fr_mac_presentation_release(&observation);
     if (last) CVPixelBufferRelease(last);
     if (cache) CFRelease(cache);
 }
@@ -298,14 +327,26 @@ static void fr_refit(FrGeometry *g) {
     int encoded = [self encodeLocked:commands target:targetTexture geometry:&g
                               luma:&luma chroma:&chroma];
     if (encoded != FR_MAC_OK) return encoded;
-    // The Metal textures keep the IOSurface alive until the GPU finishes.
-    CVMetalTextureRef keepLuma = luma, keepChroma = chroma;
+    // An uncommitted refusal owns its references; a committed command owns
+    // them until GPU completion. A completion handler alone cannot clean up
+    // a command buffer which never reaches commit.
+    __block FrMacPresentationPlanes planes = {luma, chroma};
+    if (!fr_renderer_current(self)) {
+        fr_mac_presentation_planes_release(&planes, CFRelease);
+        return FR_MAC_SESSION_LOST;
+    }
+    [commands presentDrawable:target];
     [commands addCompletedHandler:^(id<MTLCommandBuffer> done) {
       (void)done;
-      if (keepLuma) CFRelease(keepLuma);
-      if (keepChroma) CFRelease(keepChroma);
+      fr_mac_presentation_planes_release(&planes, CFRelease);
     }];
-    [commands presentDrawable:target];
+    // presentDrawable only registers future presentation. Its native work and
+    // handler registration can spend the remaining lifetime, so commit gets
+    // its own final check. No callback context is released on this refusal.
+    if (!fr_renderer_current(self)) {
+        fr_mac_presentation_planes_release(&planes, CFRelease);
+        return FR_MAC_SESSION_LOST;
+    }
     [commands commit];
     MTLCommandBufferStatus state = commands.status;
     if (state != MTLCommandBufferStatusCommitted && state != MTLCommandBufferStatusScheduled &&
@@ -597,16 +638,6 @@ static BOOL fr_any_key(const BOOL *keys) {
     return NO;
 }
 
-
-// Notification callbacks retain only this plain negative flag. They never
-// retain an AppKit owner whose final release could occur off the main thread.
-@interface FrWindowLifetime : NSObject {
-  @public
-    _Atomic(bool) unavailable;
-}
-@end
-@implementation FrWindowLifetime
-@end
 
 @class FrWindowOwner;
 
@@ -1893,6 +1924,11 @@ static CGEventRef fr_shortcuts_event(CGEventTapProxy proxy, CGEventType type,
     }
 }
 - (void)stopNativeInput:(NSString *)message {
+    // Close/hide/emergency retirement must fence a media task already inside
+    // nextDrawable, before shortcut, IME or clipboard cleanup can stall AppKit.
+    // Keep the input event's existing cause/order; ordinary pauseFocus does
+    // not enter this terminal path.
+    atomic_store_explicit(&lifetime->presentationStopped, true, memory_order_release);
     [self stopShortcuts:0];
     [self retireUploadPacing];
     audioDirty = NO;
@@ -2780,7 +2816,9 @@ int fr_mac_window_new(uint32_t width, uint32_t height, uint32_t point_width,
         FrWindowLifetime *signal = [FrWindowLifetime new];
         if (!signal) return FR_MAC_ALLOCATION;
         atomic_init(&signal->unavailable, false);
+        atomic_init(&signal->presentationStopped, false);
         owner->lifetime = signal;
+        renderer->lifetime = signal;
         owner->lifetimeCenter = NSWorkspace.sharedWorkspace.notificationCenter;
         owner->lifetimeObservers = [NSMutableArray arrayWithCapacity:3];
         if (!owner->lifetimeCenter || !owner->lifetimeObservers) return FR_MAC_ALLOCATION;
@@ -3524,6 +3562,21 @@ void *fr_mac_window_renderer(void *handle) {
     return (__bridge_retained void *)owner->renderer;
 }
 
+// Bind before native playback and transfer the callback box only on success.
+// The renderer, not the Window or a transient Surface wrapper, owns its final
+// release after all decoder/media references have actually retired.
+int fr_mac_renderer_bind_observation(void *handle, void *context,
+                                    FrMacPresentationStopped stopped,
+                                    FrMacPresentationRelease release) {
+    if (!handle) return FR_MAC_INVALID;
+    FrRenderer *renderer = (__bridge FrRenderer *)handle;
+    os_unfair_lock_lock(&renderer->lock);
+    bool bound = !renderer->last &&
+        fr_mac_presentation_bind(&renderer->observation, context, stopped, release);
+    os_unfair_lock_unlock(&renderer->lock);
+    return bound ? FR_MAC_OK : FR_MAC_INVALID;
+}
+
 // The remote cursor: kind 0 hides it (the shape is kept), 1 moves the hotspot
 // of the existing shape, 2 replaces the shape (≤ 256×256 RGBA8, straight
 // alpha) and shows it. Redraws the retained picture with the new cursor when
@@ -3601,6 +3654,7 @@ int fr_mac_renderer_refresh(void *handle) {
 // snapshots and never survives an allocation, Metal call, wait or pixel copy.
 static int snapshot_geometry_locked(FrRenderer *r, uint64_t token,
                                     FrMacSnapshotGeometry *out, FrGeometry *geometry) {
+    if (!fr_renderer_current(r)) return FR_MAC_SNAPSHOT_NOT_CURRENT;
     if (!r->last || r->submittedToken == 0) return FR_MAC_SNAPSHOT_NO_FRAME;
     if (token == 0 || token != r->submittedToken) return FR_MAC_SNAPSHOT_NOT_CURRENT;
     os_unfair_lock_lock(&r->geometryLock);
@@ -3677,6 +3731,11 @@ static int snapshot_copy_locked(FrRenderer *r, uint64_t token, FrMacSnapshotGeom
         destinationOffset:0 destinationBytesPerRow:(NSUInteger)expected.width * 4
         destinationBytesPerImage:0];
     [copy endEncoding];
+    if (!fr_renderer_current(r)) {
+        CFRelease(luma);
+        CFRelease(chroma);
+        return FR_MAC_SNAPSHOT_NOT_CURRENT;
+    }
     [commands commit];
     // Apple's "Reading pixel data from a drawable texture" requires waiting
     // for the render and blit completion before the CPU reads the shared buffer:
@@ -3744,6 +3803,7 @@ void fr_mac_window_free(void *handle) {
     if (!handle) return;
     @autoreleasepool {
         FrWindowOwner *owner = (__bridge_transfer FrWindowOwner *)handle;
+        atomic_store_explicit(&owner->lifetime->presentationStopped, true, memory_order_release);
         // Invalidate the callback before any window/resource owner disappears.
         // This final safety net retains the exact original cleanup witness.
         [owner retireShortcuts];
