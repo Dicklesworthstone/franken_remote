@@ -370,13 +370,29 @@
             this.pendingFrame = null;
             try {
                 if (this.visible && this.ctx && this._owns(owner)) {
-                    this.ctx.drawImage(entry.frame, 0, 0, owner.width, owner.height);
-                    if (this.visible && this._owns(owner)) {
-                        this.media.presented(owner.id, integer(entry.receipt.callback), this.nowMs(), true);
-                        this._notify("onFramePresented", entry.receipt);
+                    // Decoder output admission does not authorize a later RAF.
+                    // The desktop's original Rust owner must recheck its lease,
+                    // callback and recovery generation immediately before draw.
+                    // Local probe owners have no remote observation authority.
+                    const allowed = typeof this.media.canPresent !== "function"
+                        || this.media.canPresent(owner.id, integer(entry.receipt.callback), this.nowMs()) === true;
+                    // A binding callback can synchronously retire this owner.
+                    if (allowed && this.visible && this._owns(owner)) {
+                        this.ctx.drawImage(entry.frame, 0, 0, owner.width, owner.height);
+                        if (this.visible && this._owns(owner)) {
+                            this.media.presented(owner.id, integer(entry.receipt.callback), this.nowMs(), true);
+                            this._notify("onFramePresented", entry.receipt);
+                        }
                     }
                 }
-            } catch (_) { this._error(owner); }
+            } catch (error) {
+                // An expired original observation or recovery is terminal.
+                // Keep platform/binding exception details out of diagnostics.
+                const reason = typeof error === "string" ? error : error?.code;
+                this._error(owner, true,
+                    reason === "browser_observation_expired" || reason === "browser_recovery_expired"
+                        ? reason : "browser_hevc_decoder_failed");
+            }
             finally { this._closeFrame(entry); }
         }
 
@@ -431,7 +447,7 @@
             this._notify("onDecoderReclaimed", "browser_media_cleanup_incomplete");
         }
 
-        _error(owner, closeFrames = true) {
+        _error(owner, closeFrames = true, reason = "browser_hevc_decoder_failed") {
             const current = this._owns(owner);
             if (current) {
                 this.current = null;
@@ -440,7 +456,7 @@
                 try { this.media.reclaim(owner.id); } catch (_) {}
             }
             this._retire(owner, closeFrames);
-            if (current) this._notify("onDecoderReclaimed", "browser_hevc_decoder_failed");
+            if (current) this._notify("onDecoderReclaimed", reason);
         }
 
         _retire(owner, closeFrames = true) {

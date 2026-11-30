@@ -55,7 +55,7 @@ and ingress CSP allow only self-hosted scripts and the narrow
 ## Connection ownership and bounds
 
 Each connection attempt owns one Rust adapter, its fetch reader, timers, and
-control socket. Disconnect, replacement, pagehide, and restoration from the
+control socket. Disconnect, replacement, hiding the page, pagehide, and restoration from the
 back-forward cache retire that owner before cleanup. Late callbacks can only
 refer to their original attempt; a reused Rust-local serial cannot select a
 different adapter. The shared module loader retains at most 16 pending
@@ -68,6 +68,26 @@ start time is still passed to Rust, so loading and network progress cannot
 restart Rust's ten-second negotiation deadline. Bootstrap expiry independently
 bounds the one-use ClientHello; it is never renewed. A silent body or socket
 is retired when its original phase deadline expires.
+
+Connection ABI 6 also checks the original observation immediately before native
+configuration, decoder output and canvas presentation. Rust converts the host's
+confirmed observation deadline through the existing conservative clock
+correlation; unrelated host and browser timestamps are never compared directly.
+The initial grant comes from `SessionOpened`. A challenge is a renewal offer:
+queuing its response does not extend the grant. The host's next challenge proves
+that it consumed that response, so Rust confirms only the preceding offer.
+Clock updates can tighten a confirmed local deadline but cannot move it later.
+No media callback, recovery attempt, or late challenge resurrects expiry.
+
+An expired observation reports `browser_observation_expired` and immediately
+retires the original Rust attempt. Native frames and decoders still retain
+their exact disposal receipts until positive closure. A frame already queued
+for animation must pass `desktopCanPresent` immediately before drawing; the
+earlier output callback cannot authorize a later draw. The newest late frame
+can still be displayed while the original observation remains live, without
+claiming that its source is fresh. The loader refuses older connection bundles
+and bundles missing this check before creating a connection adapter. The local
+media-probe ABI remains 1.
 
 If the selected host requires `browser-local-approval` v1, one canonical notice
 received before negotiation expires selects a thirty-second total startup

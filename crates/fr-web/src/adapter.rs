@@ -19,7 +19,7 @@ use fr_wire::{
 };
 use serde::{Deserialize, Serialize};
 
-pub const BROWSER_ABI_VERSION: u32 = 5;
+pub const BROWSER_ABI_VERSION: u32 = 6;
 pub const MAX_BOOTSTRAP_BYTES: usize = 4096;
 /// Incoming cursor shapes share the bounded control WSS under their own
 /// selected capability. Handshake and outgoing authority records stay small.
@@ -50,6 +50,7 @@ pub enum BrowserAdapterError {
     DesktopUnavailable,
     InvalidState,
     Expired,
+    ObservationExpired,
     ApprovalExpired,
     DisplayExpired,
     InvalidDisplay,
@@ -78,6 +79,7 @@ impl BrowserAdapterError {
             Self::DesktopUnavailable => "browser_session_unavailable",
             Self::InvalidState => "browser_connection_state_invalid",
             Self::Expired => "browser_handshake_expired",
+            Self::ObservationExpired => "browser_observation_expired",
             Self::ApprovalExpired => "browser_approval_expired",
             Self::DisplayExpired => "browser_display_selection_expired",
             Self::InvalidDisplay => "browser_display_selection_invalid",
@@ -601,10 +603,12 @@ impl BrowserConnectionAdapter {
         decoder: u64,
         now_us: u64,
     ) -> Result<(), BrowserAdapterError> {
-        self.desktop
+        let result = self
+            .desktop
             .as_mut()
             .ok_or(BrowserAdapterError::InvalidState)?
-            .configured(&mut self.core, decoder, now_us)
+            .configured(&mut self.core, decoder, now_us);
+        self.complete_desktop_callback(result)
     }
     pub fn take_video_chunk(
         &mut self,
@@ -642,7 +646,20 @@ impl BrowserConnectionAdapter {
         {
             self.phase = Phase::Viewing;
         }
-        Ok(result)
+        self.complete_desktop_callback(Ok(result))
+    }
+    pub fn desktop_can_present(
+        &mut self,
+        decoder: u64,
+        callback: u64,
+        now_us: u64,
+    ) -> Result<bool, BrowserAdapterError> {
+        let result = self
+            .desktop
+            .as_mut()
+            .ok_or(BrowserAdapterError::InvalidState)?
+            .can_present(&mut self.core, decoder, callback, now_us);
+        self.complete_desktop_callback(result)
     }
     pub fn desktop_presented(
         &mut self,
@@ -651,10 +668,12 @@ impl BrowserConnectionAdapter {
         now_us: u64,
         visible: bool,
     ) -> Result<(), BrowserAdapterError> {
-        self.desktop
+        let result = self
+            .desktop
             .as_mut()
             .ok_or(BrowserAdapterError::InvalidState)?
-            .presented(&mut self.core, decoder, callback, now_us, visible)
+            .presented(&mut self.core, decoder, callback, now_us, visible);
+        self.complete_desktop_callback(result)
     }
     pub fn desktop_frame_closed(
         &mut self,
@@ -681,10 +700,12 @@ impl BrowserConnectionAdapter {
         decoder: u64,
         now_us: u64,
     ) -> Result<(), BrowserAdapterError> {
-        self.desktop
+        let result = self
+            .desktop
             .as_mut()
             .ok_or(BrowserAdapterError::InvalidState)?
-            .reclaim(&mut self.core, decoder, now_us)
+            .reclaim(&mut self.core, decoder, now_us);
+        self.complete_desktop_callback(result)
     }
     pub fn desktop_retire(&mut self) {
         if let Some(desktop) = self.desktop.as_mut() {
@@ -736,7 +757,9 @@ impl BrowserConnectionAdapter {
         }
         if matches!(
             event,
-            BrowserLifecycleEvent::PageHide | BrowserLifecycleEvent::BfcacheRestore
+            BrowserLifecycleEvent::TabHidden
+                | BrowserLifecycleEvent::PageHide
+                | BrowserLifecycleEvent::BfcacheRestore
         ) {
             self.retire(Phase::Closed, None);
         }
@@ -866,6 +889,25 @@ impl BrowserConnectionAdapter {
             return self.fail(error);
         }
         Ok(())
+    }
+
+    fn complete_desktop_callback<T>(
+        &mut self,
+        result: Result<T, BrowserAdapterError>,
+    ) -> Result<T, BrowserAdapterError> {
+        // A native callback can discover expiry before the transport timer.
+        // Retire authority immediately, while returning any positive native
+        // disposal receipt unchanged. Invalid foreign callback identities do
+        // not set a terminal owner failure and cannot retire a replacement.
+        if self.attempt.is_some()
+            && let Some(error) = self
+                .desktop
+                .as_ref()
+                .and_then(crate::desktop::DesktopSession::terminal_error)
+        {
+            self.retire(Phase::Refused, Some(error.code()));
+        }
+        result
     }
 
     fn retire(&mut self, phase: Phase, refusal_code: Option<&'static str>) {

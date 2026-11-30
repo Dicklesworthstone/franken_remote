@@ -234,6 +234,17 @@ impl BrowserAdapter {
                 .map_err(js_error)?,
         )
     }
+    #[wasm_bindgen(js_name = desktopCanPresent)]
+    pub fn desktop_can_present(
+        &mut self,
+        decoder: u64,
+        callback: u64,
+        now_ms: f64,
+    ) -> Result<bool, JsValue> {
+        self.inner
+            .desktop_can_present(decoder, callback, microseconds(now_ms).map_err(js_error)?)
+            .map_err(js_error)
+    }
     #[wasm_bindgen(js_name = desktopPresented)]
     pub fn desktop_presented(
         &mut self,

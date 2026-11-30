@@ -1,5 +1,52 @@
 # Implementation status
 
+## Enforce original browser observation and terminal native callbacks (2026-11-30)
+
+The browser now converts the host's confirmed observation deadline through the
+existing conservative clock correlation and checks it at transport ticks,
+native configuration, decoder output and immediately before canvas drawing.
+Queuing a renewal response does not extend authority: the host's next challenge
+confirms only the preceding offer. A better clock sample cannot lengthen the
+same confirmed deadline, and neither recovery nor a late callback revives it.
+
+Owned native callbacks that discover expiry retire the Rust attempt immediately
+with a typed refusal, while returning any exact frame-disposal receipt. The
+original decoder and escaped frames retain their charges until positive close.
+The original recovery deadline and terminal native-reclaim failures use the
+same propagation. Hidden/pagehide/back-forward-cache events end the real WSS
+connection; returning visibility requires a fresh connection after cleanup.
+
+The production player rechecks the original callback and decoder immediately
+before drawing, then reports presentation afterward. The existing newest-frame
+policy is preserved without claiming freshness. Connection ABI 6 requires the
+new desktopCanPresent export; older packages must be rebuilt as a matching pair.
+The local media-probe ABI remains 1. Terminal snapshots no longer trigger cursor
+polls with a retired token, preserving the host's typed consent denial or expiry.
+
+Validation on the final changed sources: the complete actual-WASM package suite
+passes **229 tests**, with zero failures or skips. The separate JavaScript and
+loader suite passes **124 tests** (108 source cases and 16 loader cases). These
+counts overlap. Thirteen new actual-WASM regressions cover the original lease,
+renewal confirmation, callback custody, recovery, hidden lifecycle and the real
+player's no-draw boundary. Seven new renderer cases fail against the prior
+player in six cases, while local-probe compatibility still passes; earlier
+compiled WASM also reproduced the immediate-retirement and equal-deadline bugs.
+The consent DOM regression failed before the terminal cursor-poll repair.
+
+The exact nightly-2026-08-31 compiler and wasm-bindgen 0.2.128 were used. Final
+fr-web WASM compilation reused release dependencies with only that crate's
+codegen overridden to opt-level=0, debuginfo=0 and lto=off after executor failures;
+this is final-source component runtime evidence, not optimized-package or live
+browser/GPU qualification. Full workspace formatting and independent source
+review pass. These component runs preceded integration of the concurrent sender
+bitrate changes; rebuilding that exact integrated tree compiled the changed
+fr-media source, then the unchanged fr-client compiler was killed externally.
+The integrated package has no runtime verdict. Native file-sync attempts in
+both the original and supported slim runtime profiles were also killed in the
+unchanged dependency before project tests ran. Native/full-workspace gates and
+real browser/GPU/network behavior remain unqualified.
+Tracking: `fr-browser-observation-fence-j6qs` (in progress).
+
 ## Retain every committed local folder-sync version (2026-11-30)
 
 The local reconciliation engine now retains a directional publication receipt

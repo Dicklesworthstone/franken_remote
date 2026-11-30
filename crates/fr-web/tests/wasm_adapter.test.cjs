@@ -136,14 +136,15 @@ function selectApproval(adapter, start = 100, required = true) {
     adapter.controlQueued(attempt, start + 5);
     return { attempt, selected };
 }
-function approvalOpened(selected, request = 13) {
+function approvalOpened(selected, request = 13, observationUntil = 3100000) {
     return record(0x11, 0, Buffer.concat([
         scalar(11, 16), scalar(12, 16), scalar(request, 16), u32(7),
-        Buffer.from([0, 0, 0, 0, 0, 0, 1, 0]), selected.subarray(24), u64(1),
+        Buffer.from([0, 0, 0, 0, 0, 0, 1, 0]), selected.subarray(24), u64(observationUntil),
     ]));
 }
 function openedDesktop(adapter, synchronize = true, displayOptions = {}) {
-    const { legacy = false, cursor = true, recovery = true, displays = [displayFixture.FIRST], index = 0 } = displayOptions;
+    const { legacy = false, cursor = true, recovery = true, displays = [displayFixture.FIRST], index = 0,
+        observationUntil = 3005000 } = displayOptions;
     const attempt = adapter.begin("observer", 1);
     adapter.acceptBootstrap(attempt, bootstrap(), 2);
     adapter.clientHello(attempt, 3);
@@ -153,7 +154,7 @@ function openedDesktop(adapter, synchronize = true, displayOptions = {}) {
     adapter.controlQueued(attempt, 4.2);
     adapter.receiveControl(attempt, record(0x11, 0, Buffer.concat([
         identities, u32(7), Buffer.from([0, 0, 0, 0, 0, 0, 1, 0]),
-        Buffer.from(selected).subarray(24), u64(500000),
+        Buffer.from(selected).subarray(24), u64(observationUntil),
     ])), 5);
     assert.equal(kind(adapter.takeControl(attempt, 5.1)), 0x1c);
     adapter.controlQueued(attempt, 5.2);
@@ -235,6 +236,29 @@ function pressure(adapter, attempt, now) {
     };
 }
 const FRAME_CHARGE = BigInt(3 * PICTURE.length + 4096);
+
+function observationChallenge(nonce, until) {
+    return record(0x15, 7, Buffer.concat([scalar(13, 16), Buffer.from([0, 0]), scalar(nonce, 16), u64(until)]));
+}
+
+// The real host issues at most one challenge, consumes its matching response,
+// and only then issues the next. Clock replies and native media are independent
+// facts, so prolonged fixtures must explicitly renew observation as well.
+function renewObservation(adapter, attempt, now, nonce = Math.trunc(now) + 1, until = (now + 3000) * 1000) {
+    adapter.receiveControl(attempt, observationChallenge(nonce, until), now);
+    let response = false;
+    for (let i = 0; i < 8; i++) {
+        const next = adapter.takeControl(attempt, now);
+        if (!next) break;
+        const bytes = Buffer.from(next);
+        adapter.controlQueued(attempt, now);
+        if (kind(bytes) === 0x16) response = true;
+        else if (kind(bytes) === 0x84) {
+            adapter.receiveControl(attempt, displayFixture.clockReply(bytes, now * 1000), now);
+        } else assert.fail("unexpected independent control record in observation fixture");
+    }
+    assert.equal(response, true);
+}
 
 
 function withViewingCursor(run, options) {
@@ -557,6 +581,7 @@ test("actual WASM keeps display choice inside original ordinary and local-consen
         // Selection does not suspend the independent clock-health contract.
         // Drive canonical replies while the user considers this original list.
         for (let now = 212; now < until - 1; now += 1000) {
+            renewObservation(adapter, attempt, now);
             adapter.tick(attempt, now);
             const next = adapter.takeControl(attempt, now);
             if (next) {
@@ -667,7 +692,7 @@ test("superseded receive allocations release full credit without a decoder callb
 test("the actual module exposes versioned Rust bindings and linear memory", () => {
     assert.ok(rawExports.memory instanceof WebAssembly.Memory);
     assert.equal(typeof rawExports.browseradapter_new, "function");
-    assert.equal(bindings.browserAbiVersion(), 5);
+    assert.equal(bindings.browserAbiVersion(), 6);
     assert.equal(bindings.maxBootstrapBytes(), 4096);
     assert.equal(bindings.maxControlRecordBytes(), 65536);
     withAdapter((adapter) => {
@@ -846,13 +871,12 @@ test("stale attempts cannot mutate replacements through bytes, lifecycle or inva
     });
 });
 
-test("lifecycle events reach the Rust core and pagehide or bfcache retires pending work", () => {
-    for (const closeEvent of ["pagehide", "bfcache_restore"]) {
+test("hidden, pagehide and bfcache retire the actual Rust observation while focus events remain separate", () => {
+    for (const closeEvent of ["hidden", "pagehide", "bfcache_restore"]) {
         withAdapter((adapter) => {
             const attempt = awaitingHost(adapter);
-            adapter.lifecycle(attempt, "hidden", 13);
             adapter.lifecycle(attempt, "focus_lost", 14);
-            assert.equal(noAuthority(adapter).visible, false);
+            assert.equal(noAuthority(adapter).visible, true);
             assert.equal(noAuthority(adapter).focused, false);
             adapter.lifecycle(attempt, "visible", 15);
             adapter.lifecycle(attempt, "focus_gained", 16);
@@ -956,5 +980,12 @@ require("./wasm_recovery.cjs")({
     newAdapter: () => new bindings.BrowserAdapter(),
     withAdapter, fails, noAuthority, openedDesktop, configuredDesktop,
     receivePicture, takePicture, pressure, record, kind, progress,
-    scalar, u32, u64, mediaTuple, FRAME_CHARGE, HVCC, PICTURE, cursorFixture,
+    scalar, u32, u64, mediaTuple, FRAME_CHARGE, HVCC, PICTURE, cursorFixture, renewObservation,
+});
+
+require("./wasm_observation.cjs")({
+    newAdapter: () => new bindings.BrowserAdapter(),
+    withAdapter, fails, noAuthority, openedDesktop, configuredDesktop, receivePicture,
+    takePicture, pressure, record, kind, scalar, u64, FRAME_CHARGE, observationChallenge,
+    renewObservation, displayFixture,
 });

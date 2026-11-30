@@ -336,33 +336,34 @@ fn an_unimplemented_record_never_becomes_session_opened() {
 }
 
 #[test]
-fn lifecycle_reaches_shared_core_and_pagehide_cannot_be_revived_by_late_work() {
+fn lifecycle_reaches_shared_core_and_terminal_events_cannot_be_revived_by_late_work() {
     let (mut adapter, attempt) = awaiting_host();
-    adapter.lifecycle(attempt, "hidden", 4000).unwrap();
-    adapter.lifecycle(attempt, "focus_lost", 5000).unwrap();
-    assert!(!adapter.snapshot().visible);
+    adapter.lifecycle(attempt, "focus_lost", 4000).unwrap();
+    assert!(adapter.snapshot().visible);
     assert!(!adapter.snapshot().focused);
-    adapter.lifecycle(attempt, "visible", 6000).unwrap();
-    adapter.lifecycle(attempt, "focus_gained", 7000).unwrap();
+    adapter.lifecycle(attempt, "focus_gained", 5000).unwrap();
     assert!(adapter.snapshot().visible);
     assert!(adapter.snapshot().focused);
     assert_no_authority(&adapter);
-    adapter.lifecycle(attempt, "pagehide", 8000).unwrap();
-    assert_eq!(adapter.snapshot().state_label, "closed");
-    assert_eq!(adapter.snapshot().attempt, None);
-    assert!(!adapter.snapshot().visible);
-    assert_eq!(
-        adapter.lifecycle(attempt, "visible", 9000),
-        Err(Error::Cancelled)
-    );
-    let replacement = adapter.begin("observer", 10_000).unwrap();
-    adapter.lifecycle(replacement, "visible", 11_000).unwrap();
-    assert_eq!(
-        adapter.lifecycle(attempt, "bfcache_restore", 12_000),
-        Err(Error::Cancelled)
-    );
-    assert_eq!(adapter.snapshot().attempt, Some(replacement.get()));
-    assert_no_authority(&adapter);
+    for event in ["hidden", "pagehide", "bfcache_restore"] {
+        let (mut adapter, attempt) = awaiting_host();
+        adapter.lifecycle(attempt, event, 8000).unwrap();
+        assert_eq!(adapter.snapshot().state_label, "closed");
+        assert_eq!(adapter.snapshot().attempt, None);
+        assert!(!adapter.snapshot().visible);
+        assert_eq!(
+            adapter.lifecycle(attempt, "visible", 9000),
+            Err(Error::Cancelled)
+        );
+        let replacement = adapter.begin("observer", 10_000).unwrap();
+        adapter.lifecycle(replacement, "visible", 11_000).unwrap();
+        assert_eq!(
+            adapter.lifecycle(attempt, "bfcache_restore", 12_000),
+            Err(Error::Cancelled)
+        );
+        assert_eq!(adapter.snapshot().attempt, Some(replacement.get()));
+        assert_no_authority(&adapter);
+    }
 }
 
 fn negotiation_record(message: &fr_wire::negotiation::Message) -> Vec<u8> {

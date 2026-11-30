@@ -32,6 +32,7 @@ impl DesktopSession {
         now: u64,
     ) -> Result<(), Error> {
         if self.recovery.as_ref().is_some_and(|r| now >= r.until_us) {
+            self.terminal_error = Some(Error::RecoveryExpired);
             self.close(core);
             return Err(Error::RecoveryExpired);
         }

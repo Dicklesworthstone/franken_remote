@@ -10,7 +10,7 @@ module.exports = function registerRecoveryTests(fixture) {
     const {
         newAdapter, withAdapter, fails, noAuthority, openedDesktop, configuredDesktop,
         receivePicture, takePicture, pressure, record, kind, progress,
-        scalar, u32, u64, mediaTuple, FRAME_CHARGE, HVCC, PICTURE, cursorFixture,
+        scalar, u32, u64, mediaTuple, FRAME_CHARGE, HVCC, PICTURE, cursorFixture, renewObservation,
     } = fixture;
 
     function tuple(generation = 0, changes = {}) {
@@ -152,10 +152,16 @@ module.exports = function registerRecoveryTests(fixture) {
         releaseInitial(adapter, state);
         startRecovery(adapter, state, 30);
         adapter.desktopDecoderClosed(state.decoder);
+        for (const now of [1000, 2000, 3000, 4000, 5000, 6000]) renewObservation(adapter, state.attempt, now);
         adapter.desktopReclaim(state.decoder, 6029);
         assert.equal(adapter.takeVideoFeedback(state.attempt, 6029), undefined,
             "duplicate native reports cannot enqueue another request");
         fails("browser_recovery_expired", () => adapter.desktopReclaim(state.decoder, 6030));
+        const terminal = JSON.parse(adapter.snapshot());
+        assert.equal(terminal.attempt, null);
+        assert.equal(terminal.state_label, "refused");
+        assert.equal(terminal.refusal_code, "browser_recovery_expired");
+        fails("browser_connection_cancelled", () => adapter.tick(state.attempt, 6030.5));
         noAuthority(adapter);
         assert.equal(media(adapter).stage, "closed");
         assert.equal(media(adapter).retainedDecoders, 0);
@@ -184,6 +190,7 @@ module.exports = function registerRecoveryTests(fixture) {
         adapter.desktopDecoderClosed(state.decoder);
         // Native/drain delay consumes the original budget. Keep independent
         // clock evidence current before admitting the late successor config.
+        for (const now of [1000, 2000, 3000, 4000, 5000]) renewObservation(adapter, state.attempt, now);
         const probe = Buffer.from(adapter.takeControl(state.attempt, 6000));
         assert.equal(kind(probe), 0x84);
         adapter.controlQueued(state.attempt, 6000);
@@ -196,6 +203,11 @@ module.exports = function registerRecoveryTests(fixture) {
         const output = JSON.parse(adapter.desktopOutput(state.decoder, callback, 6030));
         assert.equal(output.canPresent, false);
         assert.equal(output.firstDecoded, false);
+        const terminal = JSON.parse(adapter.snapshot());
+        assert.equal(terminal.attempt, null);
+        assert.equal(terminal.state_label, "refused");
+        assert.equal(terminal.refusal_code, "browser_recovery_expired");
+        fails("browser_connection_cancelled", () => adapter.tick(state.attempt, 6030.5));
         assert.equal(media(adapter).stage, "closed");
         assert.equal(media(adapter).inflightFrames, 1,
             "the failed output remains owned until its positive close");
@@ -304,6 +316,11 @@ module.exports = function registerRecoveryTests(fixture) {
             assert.equal(credit.bytes, BigInt(generation + 2) * FRAME_CHARGE);
         }
         fails("browser_recovery_limit", () => adapter.desktopReclaim(state.decoder, 100));
+        const terminal = JSON.parse(adapter.snapshot());
+        assert.equal(terminal.attempt, null);
+        assert.equal(terminal.state_label, "refused");
+        assert.equal(terminal.refusal_code, "browser_recovery_limit");
+        fails("browser_connection_cancelled", () => adapter.tick(state.attempt, 100.5));
         noAuthority(adapter);
         assert.equal(media(adapter).stage, "closed");
         adapter.desktopDecoderClosed(state.decoder);
@@ -314,6 +331,11 @@ module.exports = function registerRecoveryTests(fixture) {
         const state = viewing(adapter, { recovery: false });
         releaseInitial(adapter, state);
         fails("browser_media_record_invalid", () => adapter.desktopReclaim(state.decoder, 30));
+        const terminal = JSON.parse(adapter.snapshot());
+        assert.equal(terminal.attempt, null);
+        assert.equal(terminal.state_label, "refused");
+        assert.equal(terminal.refusal_code, "browser_media_record_invalid");
+        fails("browser_connection_cancelled", () => adapter.tick(state.attempt, 30.5));
         noAuthority(adapter);
         assert.equal(media(adapter).stage, "closed");
         adapter.desktopDecoderClosed(state.decoder);
@@ -478,7 +500,8 @@ module.exports = function registerRecoveryTests(fixture) {
             },
         });
         const client = new f.window.FrankenWss.FrankenWssClient({ onRefused: (error) => refused.push(error) }, {
-            canvas: { getContext: () => ({ drawImage() {} }) }, nowMs: () => now,
+            canvas: { width: 0, height: 0, style: { visibility: "" }, getContext: () => ({ drawImage() {} }) },
+            nowMs: () => now,
         });
         // The independent fixture above already completed the real canonical
         // handshake and attachment. Bind production I/O to that original owner.
@@ -487,11 +510,13 @@ module.exports = function registerRecoveryTests(fixture) {
             token: attempt, reader: null, timer: null, loadingTimer: null, rejectOpen: null,
             failure: null, startedMs: 1, player: null, configuring: false, pumping: false,
             cleaning: false, videoStarted: true, cursor: null, cursorUnavailable: true,
+            sockets: new Set(), canvas: client.canvas, canvasCleared: false, canvasHidden: false,
         };
         client.connectionAttempt = connection;
         client.closed = false;
         client.controlSocket = new f.window.WebSocket("wss://host.fixture.ts.net:8443/ws/control");
         client.videoSocket = new f.window.WebSocket("wss://host.fixture.ts.net:8443/ws/video");
+        connection.sockets.add(client.controlSocket); connection.sockets.add(client.videoSocket);
         client.controlSocket.open(); client.videoSocket.open();
         const video = client.videoSocket;
         try {

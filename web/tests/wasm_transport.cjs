@@ -26,7 +26,7 @@ before(async () => {
     const exports = await bindings.default({ module_or_path: bytes });
     assert.ok(exports.memory instanceof WebAssembly.Memory);
     assert.equal(typeof exports.browseradapter_new, "function");
-    assert.equal(bindings.browserAbiVersion(), 5);
+    assert.equal(bindings.browserAbiVersion(), 6);
     assert.equal(bindings.maxBootstrapBytes(), 4096);
     assert.equal(bindings.maxControlRecordBytes(), 65536);
 });
@@ -90,7 +90,7 @@ function selectApproval(socket) {
 function approvalOpened(selected, request = 13) {
     return record(0x11, Buffer.concat([
         scalar(11, 16), scalar(12, 16), scalar(request, 16), scalar(7, 4),
-        Buffer.from([0, 0, 0, 0, 0, 0, 1, 0]), selected.subarray(24), scalar(1, 8),
+        Buffer.from([0, 0, 0, 0, 0, 0, 1, 0]), selected.subarray(24), scalar(3100000, 8),
     ]));
 }
 
@@ -442,14 +442,13 @@ test("cancelling package loading frees a late actual adapter without beginning a
 });
 
 test("visibility and terminal lifecycle events reach actual Rust and retire transport immediately", async () => {
-    for (const event of ["pagehide", "bfcache_restore"]) {
+    for (const event of ["hidden", "pagehide", "bfcache_restore"]) {
         const f = rustFixture();
         const states = [];
         const client = f.makeClient({ onState: (snapshot) => states.push(noAuthority(snapshot)) });
-        client.lifecycle("hidden");
         client.lifecycle("focus_lost");
         const socket = await open(client, f);
-        assert.equal(states.at(-1).visible, false);
+        assert.equal(states.at(-1).visible, true);
         assert.equal(states.at(-1).focused, false);
         client.lifecycle("visible");
         client.lifecycle("focus_gained");
@@ -597,7 +596,10 @@ test("production DOM shows typed host consent denial and expiry while releasing 
         await pending;
         selectApproval(socket);
         socket.message(wireBuffer(approvalNotice()));
+        const cursorReads = callCount(f.owners[0], "cursorSnapshot");
         socket.message(wireBuffer(record(4, Buffer.concat([scalar(reason, 2), Buffer.from([0, 0])]))));
+        assert.equal(callCount(f.owners[0], "cursorSnapshot"), cursorReads,
+            "a terminal Rust snapshot must not poll the retired cursor owner and replace its refusal");
         assert.equal(f.element("connection-state").textContent, "Refused");
         assert.equal(f.element("refusal-detail").textContent, message);
         assert.equal(f.element("refusal-overlay").classList.contains("hidden"), false);
@@ -724,6 +726,12 @@ test("production picker obeys original normal and consent deadlines and never di
         let answered = 0;
         for (let now = 100; now < until - 1; now += 500) {
             f.tick(now);
+            const challenge = record(0x15, Buffer.concat([
+                scalar(13, 16), Buffer.from([0, 0]), scalar(now + 1, 16), scalar((now + 3000) * 1000, 8),
+            ]));
+            challenge.writeUInt32BE(7, 16);
+            socket.message(wireBuffer(challenge));
+            assert.ok(socket.sent.some((bytes) => Buffer.from(bytes).readUInt16BE(6) === 0x16));
             for (const bytes of socket.sent.slice(answered)) {
                 const probe = Buffer.from(bytes);
                 if (probe.readUInt16BE(6) === 0x84) {

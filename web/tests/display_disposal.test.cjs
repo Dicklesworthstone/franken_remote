@@ -52,6 +52,132 @@ async function start(f) {
     await pending;
 }
 
+// The production renderer's actual output/RAF/cleanup path. Only the native
+// decoder handles and the media admission boundary are simulated here; real
+// Rust authority behavior is exercised separately by the generated-WASM suite.
+function queuedRenderer(options = {}) {
+    const f = fixture();
+    const raf = [], checks = [], presentations = [], releases = [], errors = [];
+    let now = 100;
+    f.window.requestAnimationFrame = (callback) => { raf.push(callback); return raf.length; };
+    f.window.cancelAnimationFrame = () => {};
+    vm.runInNewContext(playerSource, { ...f.context, document: { hidden: false } });
+    const media = {
+        output(_, callback) { return JSON.stringify({ callback: String(callback), canPresent: true }); },
+        canPresent(decoder, callback, at) {
+            checks.push([decoder, callback, at]);
+            return options.canPresent ? options.canPresent(decoder, callback, at) : true;
+        },
+        presented(decoder, callback, at) { presentations.push([decoder, callback, at]); },
+        frameClosed(decoder, callback) { releases.push([decoder, callback]); return "{}"; },
+        decoderClosed() { return "[]"; },
+        retire() {}, reclaim() {},
+    };
+    if (options.localProbe) delete media.canPresent;
+    const player = new f.window.FrankenHevc.WebCodecsHevcPlayer(f.canvas,
+        { onDecoderReclaimed: (reason) => errors.push(reason) }, media, { nowMs: () => now });
+    const owner = {
+        id: 17n, generation: "0", retired: false, nativeClosed: false, reconciled: false,
+        probing: false, closeFailed: false, closing: false, nativeBusy: 0,
+        frames: new Set(), raf: false, rafHandle: null, width: 4, height: 3,
+        decoder: { state: "configured", close() { this.state = "closed"; } },
+    };
+    player.current = owner;
+    player.owners.add(owner);
+    player.configured = true;
+    const frame = { timestamp: 29, value: 197, closed: 0, close() { this.closed++; } };
+    player._output(owner, frame);
+    return { ...f, player, owner, frame, media, raf, checks, presentations, releases, errors,
+        advance(at) { now = at; } };
+}
+
+test("an admitted output whose original authority expires before RAF never paints", () => {
+    const f = queuedRenderer({ canPresent: (_, __, at) => at < 200 });
+    f.canvas.paint(53);
+    f.advance(200);
+    f.raf[0]();
+    assert.deepEqual(f.checks, [[17n, 29n, 200]]);
+    assert.equal(f.canvas.values().every((value) => value === 53), true);
+    assert.equal(f.presentations.length, 0);
+    assert.equal(f.frame.closed, 1);
+    assert.deepEqual(f.releases, [[17n, 29n]]);
+    assert.equal(f.owner.frames.size, 0);
+});
+
+test("a current output checks authority before pixels change and reports presentation afterward", () => {
+    let f;
+    f = queuedRenderer({ canPresent: () => {
+        assert.equal(f.canvas.values().every((value) => value === 61), true);
+        assert.equal(f.presentations.length, 0);
+        f.advance(151);
+        return true;
+    } });
+    f.canvas.paint(61);
+    f.advance(150);
+    f.raf[0]();
+    assert.deepEqual(f.checks, [[17n, 29n, 150]]);
+    assert.equal(f.canvas.values().every((value) => value === 197), true);
+    assert.deepEqual(f.presentations, [[17n, 29n, 151]]);
+    assert.equal(f.frame.closed, 1);
+    assert.equal(f.releases.length, 1);
+});
+
+test("a failed authority check cannot draw or abandon the original native frame", () => {
+    for (const reason of ["browser_observation_expired", "browser_recovery_expired"]) {
+        const f = queuedRenderer({ canPresent: () => { throw reason; } });
+        f.canvas.paint(43);
+        f.raf[0]();
+        assert.equal(f.canvas.values().every((value) => value === 43), true);
+        assert.equal(f.presentations.length, 0);
+        assert.equal(f.frame.closed, 1);
+        assert.equal(f.releases.length, 1);
+        assert.equal(f.owner.retired, true);
+        assert.deepEqual(f.errors, [reason]);
+    }
+});
+
+test("reentrant retirement during a positive admission cannot paint its queued original frame", () => {
+    let f;
+    f = queuedRenderer({ canPresent: () => { f.player.reset(); return true; } });
+    f.canvas.paint(79);
+    f.raf[0]();
+    assert.equal(f.canvas.values().every((value) => value === 79), true);
+    assert.equal(f.presentations.length, 0);
+    assert.equal(f.frame.closed, 1);
+    assert.equal(f.releases.length, 1);
+});
+
+test("visibility lost during a positive admission still suppresses drawing", () => {
+    let f;
+    f = queuedRenderer({ canPresent: () => { f.player.setVisible(false); return true; } });
+    f.canvas.paint(83);
+    f.raf[0]();
+    assert.equal(f.canvas.values().every((value) => value === 83), true);
+    assert.equal(f.presentations.length, 0);
+    assert.equal(f.frame.closed, 1);
+    assert.equal(f.releases.length, 1);
+});
+
+test("only a positive boolean presentation admission permits drawing", () => {
+    for (const value of [undefined, null, 1, "true", {}, Promise.resolve(true)]) {
+        const f = queuedRenderer({ canPresent: () => value });
+        f.raf[0]();
+        assert.equal(f.canvas.blank(), true);
+        assert.equal(f.presentations.length, 0);
+        assert.equal(f.frame.closed, 1);
+        assert.equal(f.releases.length, 1);
+    }
+});
+
+test("the local public-sample probe remains independent of remote observation authority", () => {
+    const f = queuedRenderer({ localProbe: true });
+    f.raf[0]();
+    assert.equal(f.canvas.values().every((value) => value === 197), true);
+    assert.equal(f.checks.length, 0);
+    assert.equal(f.presentations.length, 1);
+    assert.equal(f.frame.closed, 1);
+});
+
 test("terminal authority clears the original bitmap before native disposal while preserving geometry", async () => {
     const f = fixture({ deferSocketClose: true });
     await start(f);
@@ -105,10 +231,6 @@ test("host refusal, socket loss, expiry and terminal lifecycle all dispose the d
             core.tick = () => { throw "browser_observation_expired"; };
             f.tick(301);
         } else {
-            if (reason === "hidden") {
-                // Rust decides whether a lifecycle transition is terminal.
-                core.lifecycle = () => { throw "browser_observation_revoked"; };
-            }
             f.client.lifecycle(reason);
         }
         assert.equal(f.client.closed, true, reason);

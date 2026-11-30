@@ -6,7 +6,7 @@ This is the explicitly degraded WSS profile. Session control and video use separ
 
 ## Build and start
 
-Build the browser package with the repository's pinned nightly (`nightly-2026-08-31`) and the matching `wasm-bindgen` generator (`0.2.128`). The existing `scripts/build-web.cjs` recipe generates the self-hosted bundle. Its `fr_web.js` and `fr_web_bg.wasm` must come from the same build. The connection ABI is **5**; the local media-probe ABI remains **1**.
+Build the browser package with the repository's pinned nightly (`nightly-2026-08-31`) and the matching `wasm-bindgen` generator (`0.2.128`). The existing `scripts/build-web.cjs` recipe generates the self-hosted bundle. Its `fr_web.js` and `fr_web_bg.wasm` must come from the same build. The connection ABI is **6**; the local media-probe ABI remains **1**.
 
 Use a new output directory; the build recipe preserves existing bundles. It builds the actual WASM module and runs the generated-WASM integration suites:
 
@@ -15,7 +15,7 @@ node scripts/build-web.cjs /absolute/new/browser-bundle
 FR_WEB_ASSET_DIR=/absolute/new/browser-bundle cargo build --locked -p frd
 ```
 
-The second command embeds the generated pair. A build without the pair refuses `--browser-port` before listening or capturing. Older connection-ABI-1 through ABI-4 packages are refused by the browser loader before bootstrap; build a matching ABI-5 pair for this shell.
+The second command embeds the generated pair. A build without the pair refuses `--browser-port` before listening or capturing. Older connection-ABI-1 through ABI-5 packages are refused by the browser loader before bootstrap; build a matching ABI-6 pair for this shell.
 
 Install the existing capture worker, logind monitor and observation indicator beside `frd`, or name their absolute paths. The Linux native build needs the existing `linux-displays`, `linux-session-monitor` and `linux-input` platform features. The installed Tailscale daemon must have HTTPS certificate issuance available, and the TCP port must be permitted by the configured ingress helper or protected directly with the required host capability.
 
@@ -169,6 +169,16 @@ HTTPS uses the existing verified, atomically rotated certificate owner, with a s
 The existing exact-Origin, Host/SNI, Fetch Metadata and bounded HTTP/WebSocket checks remain in front of application authentication. A navigation GET serves static content. A verified same-origin POST can issue a one-use bootstrap nonce, and the control socket must consume it in its bounded first application message. The video socket additionally needs its one-use role ticket and a live admission matching the control socket's complete authenticated peer identity. Matching only an IP address or a session label is insufficient.
 
 The active desktop keeps the original observation owner, selected catalog/source, negotiated decoder binding and worker retirement receipt. Browser visibility/lifecycle invalidation closes that session. Locking, leaving or suspending the selected login, losing the observation indicator, a saved-policy revision, credential failure, or local Stop sharing also ends the run/session through the same original authority. A closed original session is not silently reconnected.
+
+The browser independently enforces the confirmed host observation deadline
+through conservative clock correlation. Sending a challenge response is not
+confirmation of renewal: the next host challenge confirms only the preceding
+offer. Clock traffic, recovery and native decoder progress cannot extend that
+confirmed lifetime. Expiry reports `browser_observation_expired`; a hidden page
+also ends its WSS observation and must reconnect explicitly after cleanup.
+Before each canvas draw, the original Rust owner rechecks observation, callback
+identity, recovery and the existing newest-frame presentation policy. A queued
+animation cannot use an earlier output callback's permission after expiry.
 
 Capture cleanup is retained outside both socket futures. Shutdown fences authority and closes the original sockets, then explicitly retires the original worker and removes the protected listener's rules. A failed cleanup remains an error; it is not reported as a successful stop or used to authorize a replacement source.
 

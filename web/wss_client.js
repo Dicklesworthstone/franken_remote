@@ -22,6 +22,7 @@
             browser_transport_closed: "The host closed the browser connection.",
             browser_transport_cleanup_incomplete: "The previous browser connection is still closing. Wait for it to close before connecting again.",
             browser_transport_failed: "The browser transport could not connect.",
+            browser_observation_expired: "The host did not confirm continued viewing before its original deadline. Connect again to request a fresh session.",
             browser_approval_expired: "The host did not approve this connection before its original deadline. Connect again to make a new request.",
             host_local_approval_denied: "The host declined this viewing request.",
             host_approval_expired: "The viewing request expired before local approval completed.",
@@ -108,7 +109,10 @@
                     selectDisplay: (index) => this._selectDisplay(attempt, index),
                 });
             }
-            this._paintCursor(attempt);
+            // A terminal Rust snapshot still belongs in the page, but its
+            // retired token cannot authorize another cursor read. Otherwise
+            // cancellation from that read masks the original host refusal.
+            if (snapshot.attempt === attempt.token) this._paintCursor(attempt);
         }
 
         _paintCursor(attempt) {
@@ -397,6 +401,15 @@
                     }
                 }
             } catch (error) {
+                // An output callback can expire Rust authority before this
+                // pump reads its token. Preserve that original typed refusal;
+                // positive frame/decoder disposal still runs during teardown.
+                if (error === "browser_connection_cancelled") {
+                    try {
+                        const refusal = JSON.parse(attempt.binding.core.snapshot()).refusal_code;
+                        if (typeof refusal === "string") error = refusal;
+                    } catch (_) {}
+                }
                 this._end(attempt, failure(error, "browser_media_record_invalid"), true);
             } finally {
                 attempt.pumping = false;
@@ -449,6 +462,7 @@
                 prepareConfiguration: () => core.prepareDesktopConfiguration(),
                 decoderConfigured: (decoder) => core.desktopConfigured(decoder, this.nowMs()),
                 output: (decoder, callback) => core.desktopOutput(decoder, callback, this.nowMs()),
+                canPresent: (decoder, callback, now) => core.desktopCanPresent(decoder, callback, now),
                 presented: (decoder, callback, now, visible) => core.desktopPresented(decoder, callback, now, visible),
                 frameClosed: (decoder, callback) => core.desktopFrameClosed(decoder, callback, this.nowMs()),
                 decoderClosed: (decoder) => core.desktopDecoderClosed(decoder),
@@ -599,7 +613,7 @@
             if (event === "focus_gained") this.focused = true;
             const attempt = this.connectionAttempt;
             if (attempt && attempt.player) attempt.player.setVisible(this.visible);
-            const terminal = event === "pagehide" || event === "bfcache_restore";
+            const terminal = event === "hidden" || event === "pagehide" || event === "bfcache_restore";
             if (!this._owns(attempt)) return;
             if (!attempt.binding || attempt.token === null) {
                 if (terminal) this._end(attempt, cancelled(), false);

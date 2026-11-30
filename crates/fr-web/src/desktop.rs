@@ -37,6 +37,8 @@ use display_choice::DisplayChoice;
 pub use display_choice::{DisplayCatalogSnapshot, DisplayOptionSnapshot};
 mod recovery;
 use recovery::Recovery;
+mod observation;
+use observation::Observation;
 
 const MAX_CONTROL_QUEUE: usize = 8;
 const MAX_VIDEO_FEEDBACK: usize = 2;
@@ -77,6 +79,7 @@ struct QueuedControl {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ControlPurpose {
     Plain,
+    Observation(u128),
     Clock,
     Selection,
     Admission,
@@ -124,6 +127,7 @@ pub(crate) struct DesktopSession {
     selected_queued: bool,
     approval: Option<ApprovalNotice>,
     binding: Option<ControlBinding>,
+    observation: Option<Observation>,
     binding_queued: bool,
     display_choice: DisplayChoice,
     cursor: Option<cursor::Cursor>,
@@ -153,6 +157,7 @@ pub(crate) struct DesktopSession {
     closed: bool,
     failed: bool,
     quarantined: bool,
+    terminal_error: Option<Error>,
 }
 
 impl DesktopSession {
@@ -164,6 +169,7 @@ impl DesktopSession {
             selected_queued: false,
             approval: None,
             binding: None,
+            observation: None,
             binding_queued: false,
             display_choice: DisplayChoice::default(),
             cursor: None,
@@ -193,6 +199,7 @@ impl DesktopSession {
             closed: false,
             failed: false,
             quarantined: false,
+            terminal_error: None,
         }
     }
     pub fn control_binding(&self) -> u32 {
@@ -204,17 +211,36 @@ impl DesktopSession {
     pub fn opened(&self) -> bool {
         self.binding.is_some() && !self.closed
     }
+    pub fn terminal_error(&self) -> Option<Error> {
+        self.terminal_error
+    }
     pub fn approval(&self) -> Option<ApprovalNotice> {
         self.approval
     }
     fn live(&self) -> Result<(), Error> {
         if self.quarantined {
             Err(Error::MediaCleanup)
+        } else if let Some(error) = self.terminal_error {
+            Err(error)
         } else if self.closed || self.failed {
             Err(Error::InvalidMedia)
         } else {
             Ok(())
         }
+    }
+    fn check_observation(&mut self, core: &mut BrowserSessionCore, now: u64) -> Result<(), Error> {
+        self.live()?;
+        let clock = core.correlation(now);
+        let result = self
+            .observation
+            .as_mut()
+            .ok_or(Error::InvalidState)?
+            .check(clock, now);
+        if let Err(error) = result {
+            self.terminal_error = Some(error);
+            self.close(core);
+        }
+        result
     }
     fn limits(&self) -> ProtocolLimits {
         self.selected
@@ -366,6 +392,7 @@ impl DesktopSession {
                 {
                     core.on_admitted_session(binding, selection.limits, now)
                         .map_err(|_| Error::InvalidControl)?;
+                    self.observation = Some(Observation::new(observation_until_us, now)?);
                     self.binding = Some(binding);
                     self.next_clock_us = now;
                     self.queue_negotiation(&Message::BindingAccepted {
@@ -390,11 +417,15 @@ impl DesktopSession {
                 let authority::Message::Challenge {
                     scope: authority::Scope::Observation,
                     nonce,
-                    ..
+                    deadline_micros,
                 } = authority::decode(bytes, binding, &self.limits(), HostToViewer, Reliable)?
                 else {
                     return Err(Error::UnsupportedControl);
                 };
+                self.observation
+                    .as_mut()
+                    .ok_or(Error::InvalidState)?
+                    .challenge(nonce, deadline_micros, core.correlation(now), now)?;
                 let mut out = [0; authority::OBSERVATION_RESPONSE_BYTES];
                 let n = authority::encode(
                     authority::Message::Response {
@@ -407,10 +438,11 @@ impl DesktopSession {
                     ViewerToHost,
                     Reliable,
                 )?;
-                self.queue_control(out[..n].to_vec(), ControlPurpose::Plain, false)?;
+                self.queue_control(out[..n].to_vec(), ControlPurpose::Observation(nonce), false)?;
             }
             Kind::ClockReply => match core.on_clock_reply(bytes, now) {
                 Ok(()) | Err(fr_client::clock::Error::LateReply) => {
+                    self.check_observation(core, now)?;
                     self.sync_view(core, now)?;
                 }
                 Err(_) => return Err(Error::InvalidClock),
@@ -450,6 +482,7 @@ impl DesktopSession {
 
     pub fn tick(&mut self, core: &mut BrowserSessionCore, now: u64) -> Result<(), Error> {
         self.live()?;
+        self.check_observation(core, now)?;
         self.check_recovery_deadline(core, now)?;
         if self.receiver_decoder.is_some()
             && self
@@ -512,6 +545,11 @@ impl DesktopSession {
             ControlPurpose::Selection => self.selected_queued = true,
             ControlPurpose::Admission => self.binding_queued = true,
             ControlPurpose::Display => self.display_choice.queued()?,
+            ControlPurpose::Observation(nonce) => self
+                .observation
+                .as_mut()
+                .ok_or(Error::InvalidState)?
+                .response_queued(nonce, core.correlation(now), now)?,
             ControlPurpose::Plain | ControlPurpose::Cursor => {}
         }
         Ok(())
@@ -854,9 +892,10 @@ impl DesktopSession {
         serial: u64,
         now: u64,
     ) -> Result<(), Error> {
-        self.live()?;
-        self.check_recovery_deadline(core, now)?;
         let decoder = self.decoder(serial)?;
+        self.live()?;
+        self.check_observation(core, now)?;
+        self.check_recovery_deadline(core, now)?;
         if self.receiver_decoder.is_some() {
             return Err(Error::InvalidState);
         }
@@ -961,6 +1000,7 @@ impl DesktopSession {
         // Once native custody escapes, always return its receipt so JavaScript
         // can report that exact VideoFrame's positive close, even on expiry.
         if !self.closed
+            && self.check_observation(core, now).is_ok()
             && !self.recovery.as_ref().is_some_and(|r| r.decoder == decoder)
             && self.check_recovery_deadline(core, now).is_ok()
         {
@@ -1017,6 +1057,33 @@ impl DesktopSession {
             first_decoded,
         })
     }
+    /// Final pre-draw check for one already escaped native output. The output
+    /// callback's earlier permission is not authority for a later animation
+    /// frame. Unknown/old callback identities are rejected before their clock
+    /// can affect the live owner; actual disposal still uses the original receipt.
+    pub fn can_present(
+        &mut self,
+        core: &mut BrowserSessionCore,
+        serial: u64,
+        callback: u64,
+        now: u64,
+    ) -> Result<bool, Error> {
+        let decoder = self.decoder(serial)?;
+        let index = self
+            .frames
+            .iter()
+            .position(|f| f.decoder == decoder && f.callback == callback && f.escaped)
+            .ok_or(Error::InvalidMedia)?;
+        self.check_observation(core, now)?;
+        self.check_recovery_deadline(core, now)?;
+        let frame = &self.frames[index];
+        Ok(
+            !self.recovery.as_ref().is_some_and(|r| r.decoder == decoder)
+                && frame.decoded.is_some()
+                && frame.picture.is_live()
+                && (now < frame.picture.display_deadline_us() || frame.picture.is_newest()),
+        )
+    }
     pub fn presented(
         &mut self,
         core: &mut BrowserSessionCore,
@@ -1025,9 +1092,10 @@ impl DesktopSession {
         now: u64,
         visible: bool,
     ) -> Result<(), Error> {
-        self.live()?;
-        self.check_recovery_deadline(core, now)?;
         if !visible {
+            return Err(Error::InvalidMedia);
+        }
+        if !self.can_present(core, serial, callback, now)? {
             return Err(Error::InvalidMedia);
         }
         let decoder = self.decoder(serial)?;
@@ -1160,12 +1228,15 @@ impl DesktopSession {
         }) {
             // Native error and close can both report the same original owner.
             // A duplicate cannot buy another recovery or extend its deadline.
+            self.check_observation(core, now)?;
             return self.check_recovery_deadline(core, now);
         }
         let _ = self.decoder(serial)?;
+        self.check_observation(core, now)?;
         match self.begin_recovery(core, fr_wire::recovery_request::Reason::DecodeFailed, now) {
             Ok(()) => Ok(()),
             Err(error) => {
+                self.terminal_error = Some(error);
                 self.close(core);
                 Err(error)
             }
