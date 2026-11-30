@@ -14,6 +14,10 @@
     const btnReqControl = element("btn-request-control");
     const btnRelControl = element("btn-release-control");
     const btnFullscreen = element("btn-fullscreen");
+    const btnFit = element("btn-fit");
+    const btnPixels = element("btn-pixels");
+    const viewNotice = element("view-notice");
+    let viewState = { ready: false, mode: "fit" };
     const btnDisconnect = element("btn-disconnect");
     const elDisplayPicker = element("display-picker");
     const elDisplayOptions = element("display-options");
@@ -21,6 +25,10 @@
     let displayProjection = null;
     let connecting = false;
     let viewing = false;
+    const viewport = new global.FrankenCursor.Viewport(elCanvas, (state) => {
+        viewState = state;
+        viewButtons();
+    }, element("viewport-wrap"));
     const btnProbe = element("btn-probe");
     const btnCancelProbe = element("btn-cancel-probe");
     const probeStatus = element("probe-status");
@@ -119,7 +127,21 @@
         // is never inferred from decoder or transport readiness.
         btnReqControl.disabled = true;
         btnRelControl.disabled = true;
-        btnFullscreen.disabled = !viewing;
+        viewButtons();
+    }
+
+    function viewButtons() {
+        btnFit.disabled = btnPixels.disabled = !viewState.ready;
+        btnFit.setAttribute("aria-pressed", String(viewState.mode === "fit"));
+        btnPixels.setAttribute("aria-pressed", String(viewState.mode === "pixels"));
+        btnFullscreen.disabled = !viewState.ready || !viewState.fullscreenAvailable || viewState.fullscreenPending;
+        btnFullscreen.textContent = viewState.fullscreen ? "Exit fullscreen" : "Fullscreen";
+        viewNotice.textContent = viewState.fullscreenFailed
+            ? "Fullscreen was not accepted. You can continue in this window."
+            : !viewState.ready ? "Connect to view the desktop."
+                : viewState.pannable ? "Drag, scroll, or use arrow keys to pan. Ctrl/Cmd+wheel stays with your browser."
+                    : viewState.mode === "pixels" ? "Native resolution; browser pinch zoom still applies."
+                        : "Fit to window. Choose Actual pixels to inspect small text.";
     }
 
     function clearRefusal() {
@@ -179,6 +201,7 @@
             disconnected: "Disconnected",
         };
         viewing = snapshot.state_label === "viewing";
+        viewport.update(connectionAttempt, viewing);
         badge(elConnection, labels[snapshot.state_label] || "Awaiting session authorization",
             viewing ? "badge-ok" : "badge-neutral");
         badge(elTransport, "Transport: WSS (Degraded)", "badge-warn");
@@ -202,7 +225,9 @@
     }, { canvas: elCanvas });
 
     function closeConnection(reason, label) {
+        const original = connectionAttempt;
         connectionAttempt = null;
+        if (original) viewport.end(original);
         connecting = false;
         viewing = false;
         client.disconnect(reason);
@@ -220,6 +245,7 @@
         audioProbe?.cancel();
         const attempt = {};
         connectionAttempt = attempt;
+        viewport.begin(attempt);
         connecting = true;
         clearRefusal();
         badge(elConnection, "Connecting...", "badge-neutral");
@@ -237,11 +263,9 @@
     });
 
     btnDisconnect.addEventListener("click", () => closeConnection("user_requested"));
-    btnFullscreen.addEventListener("click", () => {
-        if (!btnFullscreen.disabled && typeof elCanvas.requestFullscreen === "function") {
-            elCanvas.requestFullscreen().catch(() => {});
-        }
-    });
+    btnFit.addEventListener("click", () => viewport.setMode("fit"));
+    btnPixels.addEventListener("click", () => viewport.setMode("pixels"));
+    btnFullscreen.addEventListener("click", () => viewport.toggleFullscreen());
 
     client.lifecycle(document.hidden ? "hidden" : "visible");
     if (typeof document.hasFocus === "function") {

@@ -1,5 +1,44 @@
 # Implementation status
 
+## Browser native-pixel viewing and shared fullscreen (2026-11-30)
+
+The installed browser desktop now offers Fit and Actual pixels after the
+original Rust owner enters the viewing state. Fit preserves the complete
+display aspect ratio without upscaling; Actual pixels uses the browser's
+current device pixel ratio and a single CSS scale. Drag, wheel and
+keyboard pan stay within the selected display. Browser zoom and reserved
+shortcuts retain their local behavior.
+
+Window and DPR changes preserve the inspected source center where possible
+and cancel gestures using an obsolete mapping. Display-size changes and new
+connections recenter. The original confirmed-cursor owner re-queries Rust on
+local transforms, so panning cannot revive an expired cursor. Neither scaling
+nor panning touches the decoded backing store, video resource accounting,
+observation grants or host input.
+
+Fullscreen now owns the common video, cursor and view-toolbar subtree.
+A single original native operation survives asynchronous completion; retiring
+or invalidating its request prevents late entry from being adopted by another
+session. Fullscreen denial leaves ordinary windowed viewing available.
+
+Validation: **70/70 affected production-JavaScript cases** pass in an explicitly
+adapted V8 runner, including eighteen new viewport/cursor cases and the existing
+bootstrap, transport, desktop, socket-custody and cursor suites. The runner
+adapts Node test/assert/vm boundaries and simulates DOM geometry and native
+fullscreen; this is not an actual Node or browser run. Independent source
+review found no blocker. Syntax, HTML element references and trailing-whitespace
+checks pass. The real-WASM transport fixture now forwards the existing Rust
+cursor methods when loading the actual DOM owner. The full package recipe
+includes the new suite.
+
+The execution environment became unavailable after the preceding socket
+slice's 71-test Node run. Current native Node, generated-WASM, Rust/Clippy/UBS
+and real Chrome/Safari rendering, fullscreen and DPR qualification remain
+unexecuted. Cursor cleanup now distinguishes callback fencing from completed
+native disposal, retaining bitmap/overlay cleanup failures for exact-resource
+retry.
+Tracking: `fr-browser-native-view-2k7p`.
+
 ## Browser socket disposal remains bounded through reconnects (2026-11-30)
 
 The production WSS client now keeps its original control and video sockets

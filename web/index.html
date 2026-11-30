@@ -23,7 +23,6 @@
                 <button id="btn-audio-probe" type="button">Play test tone</button>
                 <button id="btn-request-control" type="button" disabled>Request Control</button>
                 <button id="btn-release-control" type="button" disabled>Release Control</button>
-                <button id="btn-fullscreen" type="button" disabled>Fullscreen</button>
                 <button id="btn-disconnect" type="button" disabled>Disconnect</button>
             </div>
         </header>
@@ -46,10 +45,18 @@
             <div id="display-options"></div>
         </section>
         <main id="viewport-wrap">
-            <canvas id="viewport" tabindex="0" aria-label="Remote desktop viewport"></canvas>
-            <div id="refusal-overlay" class="overlay hidden" role="alert">
-                <h2 id="refusal-title">Session Refused</h2>
-                <p id="refusal-detail"></p>
+            <div id="viewport-stage">
+                <canvas id="viewport" tabindex="0" aria-label="Remote desktop viewport" aria-describedby="view-notice"></canvas>
+                <div id="refusal-overlay" class="overlay hidden" role="alert">
+                    <h2 id="refusal-title">Session Refused</h2>
+                    <p id="refusal-detail"></p>
+                </div>
+            </div>
+            <div id="view-controls" role="group" aria-label="Desktop view">
+                <button id="btn-fit" type="button" aria-pressed="true" disabled>Fit</button>
+                <button id="btn-pixels" type="button" aria-pressed="false" disabled>Actual pixels</button>
+                <button id="btn-fullscreen" type="button" disabled>Fullscreen</button>
+                <span id="view-notice">Connect to view the desktop.</span>
             </div>
         </main>
     </div>

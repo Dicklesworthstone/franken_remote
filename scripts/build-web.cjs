@@ -59,6 +59,7 @@ function main() {
         "--experimental-vm-modules", "--test", "crates/fr-web/tests/wasm_adapter.test.cjs",
         "web/tests/wasm_transport.cjs", "web/tests/wasm_loader.cjs",
         "web/tests/cursor.test.cjs", "web/tests/socket_custody.test.cjs",
+        "web/tests/viewport.test.cjs",
         "web/tests/hevc_configuration.test.cjs", "web/tests/wasm_media_configuration.cjs",
         "web/tests/opus_probe.test.cjs",
         "web/tests/wasm_media.cjs", "web/tests/wasm_playback_probe.cjs",

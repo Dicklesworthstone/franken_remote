@@ -82,6 +82,36 @@ To choose another screen after viewing starts, disconnect and reconnect. A host
 without the optional display-selection extension uses its existing default
 display behavior; it does not expose a picker.
 
+## Fit, actual pixels and fullscreen
+
+The view toolbar becomes available after the original Rust connection owner
+enters the viewing state. **Fit** shows the whole selected display with its
+aspect ratio preserved and does not enlarge a smaller desktop beyond its
+native browser-device-pixel size. **Actual pixels** maps each decoded desktop
+pixel to one browser device pixel at the current device pixel ratio. Browser
+pinch zoom remains a separate, local browser operation.
+
+When the desktop is larger than the available view, drag the image, scroll, or
+focus the image and use the arrow keys to pan. Shift+scroll pans horizontally;
+Page Up/Down move vertically, and Home/End reach the image bounds. Panning
+stays inside the selected display. Ctrl/Cmd+scroll and browser-reserved
+shortcuts retain their browser behavior. Fit and Actual pixels only change
+the local CSS presentation; they do not resize the decoded bitmap, recapture
+the host, request a different video stream or grant remote input.
+
+Resizing the window or moving it between screens preserves the inspected
+source position where possible and cancels an in-progress drag using the old
+mapping. A new decoded display size or a new connection starts centered.
+The confirmed cursor follows the same fitted or panned video rectangle and
+must still pass the existing Rust freshness checks.
+
+**Fullscreen** expands the common video, confirmed-cursor and view-toolbar
+surface. The toolbar remains available to change scale or exit fullscreen.
+The browser may refuse fullscreen; viewing can continue in the window.
+Disconnecting retires the original fullscreen request, including a request
+that completes late. Repeated clicks cannot accumulate native requests, and
+an old request cannot authorize fullscreen for a replacement connection.
+
 ## Adaptive capture
 
 Add `--adaptive-capture` to the host command to use the same deterministic

@@ -165,42 +165,22 @@ function ioFixture(response = available(), options = {}) {
 
 function uiFixture(response, options = {}) {
     const f = ioFixture(response, options);
-    const elements = new Map(), events = new Map(), documentEvents = new Map();
-    function node() {
-        const classes = new Set();
-        return {
-            disabled: false, textContent: "", className: "", children: [],
-            listeners: new Map(),
-            classList: {
-                add: (name) => classes.add(name),
-                remove: (name) => classes.delete(name),
-                contains: (name) => classes.has(name),
-            },
-            addEventListener(name, callback) { this.listeners.set(name, callback); },
-            replaceChildren(...children) { this.children = children; },
-            append(...children) { this.children.push(...children); },
-        };
-    }
-    const document = {
-        hidden: false,
-        hasFocus: () => true,
-        getElementById(id) {
-            if (!elements.has(id)) {
-                elements.set(id, node());
-            }
-            return elements.get(id);
-        },
-        createElement: () => node(),
-        addEventListener: (name, callback) => documentEvents.set(name, callback),
-    };
-    f.window.addEventListener = (name, callback) => events.set(name, callback);
+    // The actual production Viewport needs real DOM ownership, geometry and
+    // multiple listeners. Reuse the dedicated native-boundary fixture while
+    // keeping the exact I/O window closed over by the transport implementation.
+    const { surfaceFixture } = require("./viewport_fixture.cjs");
+    const surface = surfaceFixture({
+        window: f.window, createViewport: false,
+        sourceWidth: 300, sourceHeight: 150, width: 800, height: 600,
+    });
+    const document = surface.document;
     vm.runInNewContext(appSource, { ...f.context, document });
     return {
-        ...f, document,
+        ...f, document, surface,
         element: (id) => document.getElementById(id),
         click: (id) => document.getElementById(id).listeners.get("click")(),
-        event: (name, data = {}) => events.get(name)(data),
-        documentEvent: (name) => documentEvents.get(name)(),
+        event: (name, data = {}) => surface.event(f.window, name, data),
+        documentEvent: (name) => surface.event(document, name),
     };
 }
 module.exports = { available, deferred, nextTurn, ioFixture, uiFixture };

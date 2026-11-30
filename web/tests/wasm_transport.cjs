@@ -124,6 +124,7 @@ function rustFixture(response = available(), options = {}, fixture = ioFixture) 
             "begin", "bootstrapRequest", "acceptBootstrap", "clientHello",
             "receiveControl", "lifecycle", "tick", "disconnect", "snapshot",
             "takeControl", "controlQueued", "selectDisplay", "needsVideo", "desktopSnapshot", "configurationReady",
+            "cursorSnapshot", "cursorPixels",
         ]) {
             core[name] = (...args) => {
                 owner.calls.push({ name, args });
