@@ -114,14 +114,14 @@ jobs:
       - name: Build the client and helpers
         run: |
           cargo build --release --locked -p fr-native \
-            --features linux-desktop,linux-displays,linux-input-monitors,linux-input-agent,linux-clipboard,linux-audio,linux-session-monitor \
-            --bin fr --bin fr-media-worker --bin fr-input-agent --bin fr-opus-worker --bin fr-session-monitor
+            --features linux-desktop,linux-displays,linux-input-monitors,linux-input-agent,linux-clipboard,linux-audio,linux-microphone,linux-microphone-playout,linux-session-monitor \
+            --bin fr --bin fr-media-worker --bin fr-input-agent --bin fr-opus-worker --bin fr-audio-worker --bin fr-microphone-worker --bin fr-observation-indicator --bin fr-session-monitor
       - name: Package
         run: |
           set -euo pipefail
           name="franken_remote-${RELEASE_TAG}-${{ matrix.target }}-${{ matrix.distro }}"
           mkdir -p "dist/$name/bin"
-          for bin in frd fr fr-media-worker fr-input-agent fr-opus-worker fr-session-monitor; do
+          for bin in frd fr fr-media-worker fr-input-agent fr-opus-worker fr-audio-worker fr-microphone-worker fr-observation-indicator fr-session-monitor; do
             install -m 0755 "target/release/$bin" "dist/$name/bin/$bin"
           done
           git rev-parse HEAD > "dist/$name/COMMIT"

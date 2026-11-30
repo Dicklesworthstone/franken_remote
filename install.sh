@@ -261,6 +261,9 @@ Selection:
                       include client playback and explicit microphone support
                       (needs Homebrew's opus)
 
+  Linux source builds include playback and microphone helpers. Microphone
+  forwarding still needs an explicit source, local Allow/Talk and host enable.
+
 Host setup:
   --host              Register this machine as a host: a per-user LaunchAgent on
                       macOS, a systemd user service on Linux
@@ -951,8 +954,17 @@ unpack_release() {
   if [ "$OS" = "darwin" ] && [ -f "$PAYLOAD_DIR/fr-opus-worker" ]; then
     case " ${BINARIES[*]} " in *" fr-opus-worker "*) ;; *) BINARIES+=(fr-opus-worker) ;; esac
   fi
-  if [ "$OS" = "darwin" ] && [ -f "$PAYLOAD_DIR/fr-audio-worker" ]; then
+  # Adopt helpers carried by newer releases without rejecting older archives.
+  # Installation never selects a recording source or grants microphone consent.
+  if [ -f "$PAYLOAD_DIR/fr-audio-worker" ]; then
     case " ${BINARIES[*]} " in *" fr-audio-worker "*) ;; *) BINARIES+=(fr-audio-worker) ;; esac
+  fi
+  if [ "$OS" = "linux" ] && [ "$CLIENT_ONLY" -eq 0 ]; then
+    for name in fr-microphone-worker fr-observation-indicator; do
+      if [ -f "$PAYLOAD_DIR/$name" ]; then
+        case " ${BINARIES[*]} " in *" $name "*) ;; *) BINARIES+=("$name") ;; esac
+      fi
+    done
   fi
   INSTALLED_SOURCE="release"
   INSTALLED_VERSION="${VERSION:-$(basename "$archive" .tar.gz)}"
@@ -1121,13 +1133,23 @@ build_from_source() {
         --features macos-observation-indicator --bin fr-observation-indicator
     fi
   else
-    local features="linux-desktop,linux-displays,linux-input-monitors,linux-input-agent,linux-clipboard,linux-audio,linux-session-monitor"
-    local bins=(--bin fr --bin fr-media-worker --bin fr-opus-worker)
+    local features="linux-desktop,linux-displays,linux-input-monitors,linux-input-agent,linux-clipboard,linux-audio,linux-microphone,linux-session-monitor"
+    local bins=(--bin fr --bin fr-media-worker --bin fr-opus-worker --bin fr-audio-worker)
     if [ "$CLIENT_ONLY" -eq 0 ]; then
-      bins+=(--bin fr-input-agent --bin fr-session-monitor)
+      features+=",linux-microphone-playout"
+      bins+=(--bin fr-input-agent --bin fr-session-monitor --bin fr-microphone-worker --bin fr-observation-indicator)
       run_cargo build --release --locked -p frd --bin frd
     fi
     run_cargo build --release --locked -p fr-native --features "$features" "${bins[@]}"
+    # Source builds requested these helpers explicitly; require them at install.
+    # A failed release-library check may already have added them to the list.
+    local helpers=(fr-audio-worker) helper
+    if [ "$CLIENT_ONLY" -eq 0 ]; then
+      helpers+=(fr-microphone-worker fr-observation-indicator)
+    fi
+    for helper in "${helpers[@]}"; do
+      case " ${BINARIES[*]} " in *" $helper "*) ;; *) BINARIES+=("$helper") ;; esac
+    done
   fi
   PAYLOAD_DIR="$BUILD_TARGET_DIR/release"
   INSTALLED_SOURCE="source"

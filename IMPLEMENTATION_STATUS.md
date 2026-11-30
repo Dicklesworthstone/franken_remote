@@ -1,5 +1,31 @@
 # Implementation status
 
+## Include both directions of Linux microphone forwarding in installations (2026-11-30)
+
+Linux release builds now enable the existing `linux-microphone` client and
+`linux-microphone-playout` host features and package their original workers.
+The capture worker is installed for both full and client-only installs; a full
+install also carries the host receiver and its local privacy indicator beside
+`frd`. Source builds select and require the same helpers. New release archives
+install their available helpers, while older archives remain installable with
+their original capabilities.
+
+This makes the existing explicit forwarding path available to ordinary
+installations. It does not select a source, start capture, enable the host's
+microphone endpoint or grant consent. The client still requires a named source,
+local Allow microphone and a fresh Talk action. The host's independent enable,
+local stop surface and original controlled-session authority remain required.
+
+Validation: the actual installer unpack/install/manifest functions pass six
+temporary-filesystem scenarios: current and legacy archives in full and
+client-only mode, plus both source-build modes. Source-build compiler calls are
+recorded substitutes, so these establish feature/bin selection and installation,
+not a new native compilation or live audio pass. Release YAML parsing confirms
+the enabled features and all packaged workers agree; Bash syntax and diff checks
+pass. Existing PipeWire, PulseAudio and Opus package requirements already cover
+these helpers. Physical microphone, remote application selection and released
+binary qualification remain open. Tracking: `fr-linux-microphone-delivery-p8tk`.
+
 ## Enforce original browser observation and terminal native callbacks (2026-11-30)
 
 The browser now converts the host's confirmed observation deadline through the

@@ -139,6 +139,15 @@ The parent checks a successful selection-only report, its role and the local
 build before launching the ordinary connector. The selection-only picker never
 prepares a microphone device. See [macOS microphone forwarding](macos-microphone.md).
 
+Linux release builds and `install.sh --from-source` now include
+`linux-microphone` and the matching `fr-audio-worker`, including client-only
+installs. The installer also adopts the worker from newer release archives;
+older archives remain installable with their original capabilities. Installing
+the helper never selects a recording source or starts capture. Full Linux
+installs also carry the host's receiver and privacy helpers; enabling and
+approving the [host microphone endpoint](../NATIVE_MICROPHONE_UPLINK.md#host-command-and-local-stop)
+remains a separate local action.
+
 On Linux, a `linux-desktop,linux-microphone` build exposes the same
 **Show microphone controls** choice when this launch has an explicitly named
 PulseAudio source:

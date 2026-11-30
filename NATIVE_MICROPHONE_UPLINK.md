@@ -26,6 +26,13 @@ explicit virtual-source selection and the underlying native owner.
 
 ## Host command and local stop
 
+The Linux release recipe and full `install.sh --from-source` builds now include
+the receiving, codec and privacy workers below. The installer installs these
+helpers when a release archive carries them; older archives keep their original
+capabilities. Client-only installs include the client capture worker without the
+host receiver or privacy worker. Installing binaries does not enable a host
+microphone endpoint or grant either end permission to record.
+
 Install matching `fr-microphone-worker`, `fr-opus-worker` and
 `fr-observation-indicator` beside `frd`. The native build needs
 `linux-microphone-playout,linux-input`; `frd` itself links neither PipeWire nor
