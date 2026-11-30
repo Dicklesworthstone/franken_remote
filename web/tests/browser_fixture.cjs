@@ -141,7 +141,14 @@ function ioFixture(response = available(), options = {}) {
                 sockets.push(this);
             }
             send(bytes) { assert.equal(this.readyState, 1); this.sent.push(Array.from(bytes)); }
-            close(code, reason) { this.readyState = 2; this.closeCalls.push({ code, reason }); }
+            close(code, reason) {
+                this.closeCalls.push({ code, reason });
+                if (options.socketCloseThrows) throw new Error("private native close failure");
+                this.readyState = 2;
+                // Most tests use an immediately confirmed native close. Tests
+                // of socket custody explicitly retain CLOSING until peerClose.
+                if (!options.deferSocketClose) this.peerClose();
+            }
             open() { this.readyState = 1; if (this.onopen) this.onopen(); }
             peerClose() { this.readyState = 3; if (this.onclose) this.onclose({ reason: "untrusted-peer-text" }); }
             message(data) { if (this.onmessage) this.onmessage({ data }); }

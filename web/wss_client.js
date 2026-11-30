@@ -20,6 +20,7 @@
             browser_client_version_mismatch: "The browser client files do not match. Reload after updating the host.",
             browser_connection_cancelled: "Connection attempt was cancelled.",
             browser_transport_closed: "The host closed the browser connection.",
+            browser_transport_cleanup_incomplete: "The previous browser connection is still closing. Wait for it to close before connecting again.",
             browser_transport_failed: "The browser transport could not connect.",
             browser_approval_expired: "The host did not approve this connection before its original deadline. Connect again to make a new request.",
             host_local_approval_denied: "The host declined this viewing request.",
@@ -185,8 +186,10 @@
 
         async connect(role) {
             this.disconnect();
-            if (this.retiredAttempt) this._cleanupAttempt(this.retiredAttempt);
-            if (this.retiredAttempt) throw failure("browser_media_cleanup_incomplete");
+            if (this.retiredAttempt) {
+                throw failure(this.retiredAttempt.sockets.size
+                    ? "browser_transport_cleanup_incomplete" : "browser_media_cleanup_incomplete");
+            }
             const attempt = {
                 abort: new global.AbortController(),
                 binding: null,
@@ -199,6 +202,7 @@
                 startedMs: this.nowMs(),
                 player: null, configuring: false, pumping: false, cleaning: false, videoStarted: false,
                 cursor: null, cursorUnavailable: false,
+                sockets: new Set(), retiring: false,
             };
             this.connectionAttempt = attempt;
             this.closed = false;
@@ -256,7 +260,8 @@
         _openControl(attempt) {
             if (!this._owns(attempt)) return Promise.reject(cancelled());
             return new Promise((resolve, reject) => {
-                const socket = new global.WebSocket("wss://" + global.location.host + "/ws/control");
+                const socket = this._trackSocket(attempt,
+                    new global.WebSocket("wss://" + global.location.host + "/ws/control"));
                 socket.binaryType = "arraybuffer";
                 this.controlSocket = socket;
                 let settled = false;
@@ -302,10 +307,25 @@
                 socket.onerror = () => {
                     if (ownsSocket()) this._end(attempt, failure("browser_transport_failed"), false);
                 };
-                socket.onclose = () => {
-                    if (ownsSocket()) this._end(attempt, failure("browser_transport_closed"), false);
-                };
             });
+        }
+
+        _trackSocket(attempt, socket) {
+            // Exactly two native handles can belong to an attempt: control
+            // and its one video attachment. Retirement keeps the same custody.
+            attempt.sockets.add(socket);
+            socket.onclose = () => this._socketClosed(attempt, socket);
+            return socket;
+        }
+
+        _socketClosed(attempt, socket) {
+            // Neither onerror, close() returning, nor CLOSING proves disposal.
+            // A duplicate old callback cannot affect a replacement's owner.
+            if (socket.readyState !== 3 || !attempt.sockets.delete(socket)) return;
+            socket.onopen = socket.onmessage = socket.onerror = socket.onclose = null;
+            if (this._owns(attempt)) {
+                this._end(attempt, failure("browser_transport_closed"), false);
+            } else this._cleanupAttempt(attempt);
         }
 
         _send(socket, bytes) {
@@ -381,7 +401,8 @@
         _openVideo(attempt) {
             if (!this._owns(attempt) || attempt.videoStarted) return;
             attempt.videoStarted = true;
-            const socket = new global.WebSocket("wss://" + global.location.host + "/ws/video");
+            const socket = this._trackSocket(attempt,
+                new global.WebSocket("wss://" + global.location.host + "/ws/video"));
             socket.binaryType = "arraybuffer";
             this.videoSocket = socket;
             const owns = () => this._owns(attempt) && this.videoSocket === socket;
@@ -409,7 +430,6 @@
                 } catch (error) { this._end(attempt, failure(error, "browser_media_record_invalid"), true); }
             };
             socket.onerror = () => { if (owns()) this._end(attempt, failure("browser_transport_failed"), false); };
-            socket.onclose = () => { if (owns()) this._end(attempt, failure("browser_transport_closed"), false); };
         }
 
         _configurePlayer(attempt) {
@@ -478,23 +498,49 @@
         }
 
         _cleanupAttempt(attempt) {
-            if (!attempt || !attempt.binding || attempt.cleaning || this._owns(attempt)) return;
+            if (!attempt || attempt.cleaning || attempt.retiring || this._owns(attempt)
+                || this.retiredAttempt !== attempt) return;
             attempt.cleaning = true;
-            let clean = false;
             try {
-                const nativeClosed = !attempt.player || attempt.player.reset();
-                const snapshot = JSON.parse(attempt.binding.core.desktopSnapshot());
-                clean = nativeClosed && !attempt.configuring && !snapshot.quarantined
-                    && snapshot.retainedDecoders === 0 && snapshot.inflightFrames === 0;
-                if (clean) {
-                    attempt.binding.core.free();
-                    attempt.binding = null;
-                    attempt.player = null;
+                for (const socket of attempt.sockets) {
+                    // Retire all data callbacks immediately; the sole remaining
+                    // callback only acknowledges this exact native socket close.
+                    socket.onopen = socket.onmessage = socket.onerror = null;
+                    try {
+                        if (socket.readyState === 0 || socket.readyState === 1) {
+                            socket.close(1000, "connection_retired");
+                        }
+                        this._socketClosed(attempt, socket);
+                    } catch (_) {
+                        // Unknown close outcome retains custody. A subsequent
+                        // explicit attempt may retry; elapsed time never frees it.
+                    }
                 }
-            } catch (_) {}
-            finally { attempt.cleaning = false; }
-            if (clean && this.retiredAttempt === attempt) this.retiredAttempt = null;
-            else if (!clean) this.retiredAttempt = attempt;
+                if (attempt.cursor) {
+                    try {
+                        attempt.cursor.close();
+                        attempt.cursor = null;
+                    } catch (_) {}
+                }
+                if (attempt.binding) {
+                    try {
+                        const nativeClosed = !attempt.player || attempt.player.reset();
+                        const snapshot = JSON.parse(attempt.binding.core.desktopSnapshot());
+                        if (nativeClosed && !attempt.configuring && !snapshot.quarantined
+                            && snapshot.retainedDecoders === 0 && snapshot.inflightFrames === 0) {
+                            attempt.binding.core.free();
+                            attempt.binding = null;
+                            attempt.player = null;
+                        }
+                    } catch (_) {}
+                }
+            } finally { attempt.cleaning = false; }
+            // Native decoder and transport disposal are independent receipts.
+            // Free the WASM owner promptly, but never forget closing sockets.
+            if (!attempt.binding && !attempt.cursor && !attempt.configuring
+                && attempt.sockets.size === 0 && this.retiredAttempt === attempt) {
+                this.retiredAttempt = null;
+            }
         }
 
         _end(attempt, error, refusal) {
@@ -533,36 +579,33 @@
 
         disconnect() {
             const attempt = this.connectionAttempt;
-            const sockets = [this.controlSocket, this.videoSocket];
             this.connectionAttempt = null;
             this.controlSocket = null;
             this.videoSocket = null;
             this.closed = true;
-            if (attempt) {
-                if (attempt.cursor) {
-                    attempt.cursor.close();
-                    attempt.cursor = null;
-                }
-                attempt.abort.abort();
-                if (attempt.timer !== null) global.clearInterval(attempt.timer);
-                if (attempt.loadingTimer !== null) global.clearTimeout(attempt.loadingTimer);
-                if (attempt.rejectOpen) attempt.rejectOpen(cancelled());
-                if (attempt.reader) {
-                    try { Promise.resolve(attempt.reader.cancel()).catch(() => {}); } catch (_) {}
-                }
-                if (attempt.binding) {
-                    try {
-                        if (attempt.token !== null) attempt.binding.core.disconnect(attempt.token);
-                    } catch (_) {}
-                    this.retiredAttempt = attempt;
-                    this._cleanupAttempt(attempt);
-                }
+            if (!attempt) {
+                this._cleanupAttempt(this.retiredAttempt);
+                return;
             }
-            for (const socket of sockets) {
-                if (!socket) continue;
-                socket.onopen = socket.onmessage = socket.onerror = socket.onclose = null;
-                try { socket.close(1000, "connection_retired"); } catch (_) {}
+            // Publish the original cleanup owner before any native or abort
+            // callback can reenter connect(). A fresh owner requires disposal
+            // of this attempt's sockets, cursor and decoder, in any order.
+            this.retiredAttempt = attempt;
+            attempt.retiring = true;
+            if (attempt.binding) {
+                try {
+                    if (attempt.token !== null) attempt.binding.core.disconnect(attempt.token);
+                } catch (_) {}
             }
+            attempt.abort.abort();
+            if (attempt.timer !== null) global.clearInterval(attempt.timer);
+            if (attempt.loadingTimer !== null) global.clearTimeout(attempt.loadingTimer);
+            if (attempt.rejectOpen) attempt.rejectOpen(cancelled());
+            if (attempt.reader) {
+                try { Promise.resolve(attempt.reader.cancel()).catch(() => {}); } catch (_) {}
+            }
+            attempt.retiring = false;
+            this._cleanupAttempt(attempt);
         }
     }
 

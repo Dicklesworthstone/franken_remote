@@ -1,5 +1,31 @@
 # Implementation status
 
+## Browser socket disposal remains bounded through reconnects (2026-11-30)
+
+The production WSS client now keeps its original control and video sockets
+until each reaches native CLOSED state. Errors, close requests and elapsed
+time do not count as disposal. A replacement attempt refuses with
+`browser_transport_cleanup_incomplete` while either original socket remains,
+including an attachment still connecting when stopped. Native decoder and
+cursor cleanup remain independent; the Rust owner can be freed while the
+socket pair is still retained.
+
+Teardown publishes the original cleanup owner before abort or native callbacks
+can reenter. A throwing close or cursor cleanup retains that same owner, and
+late duplicate receipts cannot retire a replacement. The pre-fix reproduction
+accumulated twelve still-closing sockets across twelve reconnects; no original
+socket close handlers remained.
+
+Validation: the standard Node browser suite passes **71/71**, including twelve
+new custody regressions for delayed and failed close, both socket-close orders,
+connecting attachments, peer closure, original decoder disposal and reentrant
+abort/socket/reset callbacks. An independent source review found no blocker.
+Node syntax and diff checks pass. This is production-JavaScript component
+evidence with simulated browser I/O; no real-browser socket timing, live host,
+HEVC or tailnet qualification is claimed. Full Rust/WASM package gates and UBS
+were not run because those tools are unavailable in this executor.
+Tracking: `fr-browser-socket-custody-c6m1`.
+
 ## Adaptive capture for the original browser desktop (2026-11-28)
 
 The Linux HTTPS/WSS host now accepts `--adaptive-capture` and carries its

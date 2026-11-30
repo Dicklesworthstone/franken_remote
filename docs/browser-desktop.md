@@ -120,6 +120,16 @@ The active desktop keeps the original observation owner, selected catalog/source
 
 Capture cleanup is retained outside both socket futures. Shutdown fences authority and closes the original sockets, then explicitly retires the original worker and removes the protected listener's rules. A failed cleanup remains an error; it is not reported as a successful stop or used to authorize a replacement source.
 
+The browser also retains its original control and video WebSockets until each
+reports native `CLOSED` state. Requesting `close()`, an error event, or elapsed
+time does not release that socket's capacity. Reconnecting during this interval
+returns `browser_transport_cleanup_incomplete`; wait for closure before trying
+again. This bounds the page to one original socket pair, including sockets that
+were still connecting when stopped. Decoder and cursor disposal are independent:
+confirmed decoder cleanup can free its Rust owner while transport cleanup is
+pending, and confirmed socket closure cannot bypass outstanding media cleanup.
+Late callbacks acknowledge only their own original resources.
+
 ## Video bounds
 
 The negotiated `browser-video-wss` version 1 capability defines this layout. The video lane admits canonical records no larger than 64 KiB. Its outstanding budget is at most 2 MiB and four pictures. Before the first fragment, the host charges the entire access unit plus the shared bounded bookkeeping reserve; the charge is `3 * encoded_bytes + 4096`, limiting a single encoded access unit to 697,685 bytes. The charge covers the overlapping compressed copies during receive, WASM conversion and WebCodecs submission.
