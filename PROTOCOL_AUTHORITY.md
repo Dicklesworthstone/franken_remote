@@ -51,20 +51,45 @@ callback or network I/O.
 
 The existing core fixes the challenge deadline at issuance. The adapter retains
 one exact challenge through send backpressure, with a separate fixed send bound
-of at most one second, capped by current application/tailnet authority. Repeated
-service cannot replace its nonce or slide either deadline. Transport admission
+capped by the observation deadline selected at issuance and current
+application/tailnet authority. Repeated service cannot replace its nonce or slide
+either deadline. Transport admission
 and native ACKs do not renew application authority. On a matching observation
 response, the canonical core checks that both the old authorization and the
 challenge remain live, consumes the challenge once, and installs its ORIGINAL
 issue-time deadline. It does not start a fresh lifetime at response arrival.
 
-The viewer retains one fixed-size response and a separate one-second local send
-bound. It treats the host deadline as opaque: host and client clock origins need
-not agree. Host-deadline ordering is used only to reject reordered challenges,
-not to compute local authority. `sent` is called only after those exact bytes
-enter transport ownership. Failed sends retain their original deadline; a
-terminal send/lifecycle failure must stop the session rather than retry with a
-new challenge identity. A pending response backpressures its consumer.
+The viewer responder retains one fixed-size response and a separate two-second
+local send bound. This storage bound is independent of host authorization.
+`sent` is called only after those exact bytes enter transport ownership. Failed
+sends retain their original deadline; a terminal send/lifecycle failure must
+stop the session rather than retry with a new challenge identity. A pending
+response backpressures its consumer.
+
+The shared `fr-client::authority::observation::ConfirmedObservation` owner
+separately retains the original `SessionOpened` host deadline for both native
+and browser sessions. Host and client clock origins may differ: the existing
+authenticated clock exchange converts that deadline conservatively, accounting
+for the complete measured uncertainty and drift. Before the first measurement,
+the original startup deadline remains in force and media presentation is not
+admitted. Native observation offers require the existing `clock-correlation`
+capability, including view-only sessions; that exchange never grants input.
+
+Neither receiving a challenge nor queuing its response confirms renewal. The
+host permits only one outstanding challenge, so an authenticated, advancing
+successor proves that it consumed the preceding response. The viewer may then
+confirm only that preceding offer's ORIGINAL deadline. Confirming the same
+host deadline or improving clock correlation cannot lengthen its already
+selected local bound. Expiry is checked before accepting new evidence and is
+terminal; a late successor cannot resurrect the owner. The first failure stays
+latched even if later calls use a better clock or a different timestamp.
+
+Native transport, channel admission and retained renderer/control handles use
+the same published local fence. Their independent silence and response-storage
+bounds can shorten it. A retained native handle samples the original monotonic
+clock itself, so a stalled session loop cannot extend permission. Clock-owner
+handoffs retain read access to the same measured exchange; no new estimator,
+receipt-time lease or authority is created by input promotion.
 
 ## Integration and terminal boundaries
 

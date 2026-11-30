@@ -91,11 +91,12 @@ fn fail_reference(receiver: &mut ReceivePipeline, media: &NegotiatedMedia, c: &C
 #[allow(clippy::too_many_lines)]
 fn peer_retirement_during_controlled_decode_drain_preserves_original_recovery() {
     run(|c, h| async move {
-        let (mut host, viewer, host_media, mut receiver, driver) =
+        let (mut host, mut viewer, host_media, mut receiver, driver) =
             Box::pin(controlled::tests::recovery_fixture(&c, &h)).await;
         let original_grant = viewer.input_result_binding();
         let stop = StreamingViewerControl {
             cx: c.clone(),
+            observation: viewer.session_mut().observation_lifetime.clone(),
             input: Some(viewer.control()),
         };
         let mut peer = Peer::Control(Box::new(viewer));

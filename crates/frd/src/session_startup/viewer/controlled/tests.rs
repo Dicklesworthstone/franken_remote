@@ -1609,7 +1609,7 @@ mod clipboard;
 fn original_context_stop_is_visible_to_the_promoted_input_owner_immediately() {
     run(|c, h| async move {
         let state = Box::pin(fixture(&c, &h)).await;
-        let early = super::super::streaming::StreamingViewerControl::observing(c.clone());
+        let early = state.viewer.session.control();
         let input = state.viewer.control();
         assert!(!input.is_stopped());
         early.stop();

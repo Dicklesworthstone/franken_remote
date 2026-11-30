@@ -4,13 +4,14 @@
 //! invented here. Application dispatch is synchronous and bounded by `QuicRecords`.
 mod closure;
 pub(super) mod controlled;
+mod observation;
 pub(super) mod observer;
 pub(super) mod streaming;
 use super::{Error, now};
-use crate::media::clock::{self, ClockSync};
+use crate::media::clock::{self, ClockRead, ClockSync};
 use asupersync::{cx::Cx, net::quic_native::NativeQuicUdpConnection, types::CancelKind};
 use fr_client::{
-    authority::ObservationResponder,
+    authority::{ObservationResponder, observation::ConfirmedObservation},
     input::ClientInstant,
     startup::{ApprovalNotice, Opened, Startup},
 };
@@ -24,10 +25,11 @@ use fr_wire::{
     input::{InputDelivery, InputDirection},
     negotiation::{self, Offer},
 };
-use std::{cell::Cell, fmt, future::Future, time::Duration};
+use observation::ObservationLifetime;
+use std::{cell::Cell, fmt, future::Future, sync::Arc, time::Duration};
 
-// Local responsiveness bound only. Host deadlines are opaque and are never
-// compared with this clock or translated into new observation/input authority.
+// Local responsiveness bound only; it can narrow, never renew the separately
+// confirmed host observation deadline.
 const SILENCE_US: u64 = 3_000_000;
 
 /// Drives the existing shared Startup over the SAME native control pair. One
@@ -38,6 +40,7 @@ pub struct Viewer {
     startup: Option<Startup>,
     transport: Option<QuicRecords>,
     routes: ControlRoutes,
+    observation_lifetime: Arc<ObservationLifetime>,
     detached: bool,
 }
 impl fmt::Debug for Viewer {
@@ -52,7 +55,10 @@ impl Viewer {
     /// startup. The same context survives observation and input promotion; this
     /// handle cannot acquire authority, replace a grant, or resume a session.
     pub fn control(&self) -> streaming::StreamingViewerControl {
-        streaming::StreamingViewerControl::observing(self.cx.clone())
+        streaming::StreamingViewerControl::observing(
+            self.cx.clone(),
+            self.observation_lifetime.clone(),
+        )
     }
 
     /// Preserve the connector's independent destination lifetime across startup
@@ -101,13 +107,20 @@ impl Viewer {
         }
         let timeout =
             u64::try_from(timeout.as_micros()).map_err(|_| Error::InvalidConfiguration)?;
-        let startup = Startup::new(offer, now(&cx)?, timeout).map_err(Error::ClientStartup)?;
+        let current = now(&cx)?;
+        let startup = Startup::new(offer, current, timeout).map_err(Error::ClientStartup)?;
+        let observation_lifetime = Arc::new(ObservationLifetime::new(
+            cx.clone(),
+            startup.deadline_us(),
+            current,
+        ));
         let (transport, routes) = QuicRecords::bootstrap(native, &cx, policy)?;
         Ok(Self {
             cx,
             startup: Some(startup),
             transport: Some(transport),
             routes,
+            observation_lifetime,
             detached: false,
         })
     }
@@ -373,14 +386,20 @@ impl Viewer {
         if !self.is_complete() {
             return Err(Error::Order);
         }
-        let opened = self
-            .startup
-            .take()
-            .ok_or(Error::Closed)?
+        let startup = self.startup.take().ok_or(Error::Closed)?;
+        let startup_until = startup.deadline_us();
+        let opened = startup
             .finish(now(&self.cx)?)
             .map_err(Error::ClientStartup)?;
         let transport = self.transport.take().ok_or(Error::Closed)?;
-        let session = ViewerSession::new(self.cx.clone(), transport, self.routes, opened)?;
+        let session = ViewerSession::new(
+            self.cx.clone(),
+            transport,
+            self.routes,
+            opened,
+            startup_until,
+            self.observation_lifetime.clone(),
+        )?;
         self.detached = true;
         Ok(session)
     }
@@ -388,6 +407,7 @@ impl Viewer {
         if self.detached {
             return;
         }
+        self.observation_lifetime.stop();
         if let Some(startup) = &mut self.startup {
             startup.close();
         }
@@ -424,18 +444,27 @@ pub struct ViewerSession {
     routes: ControlRoutes,
     opened: Opened,
     responder: ObservationResponder,
+    response_nonce: Option<u128>,
+    observation: ConfirmedObservation,
+    observation_lifetime: Arc<ObservationLifetime>,
+    startup_until: u64,
     clock: Option<ClockSync>,
+    clock_read: Option<ClockRead>,
     last: u64,
     heard_until: u64,
     closed: bool,
     remote_closed: Option<fr_wire::closure::Closed>,
+    failure: Option<Error>,
 }
 impl ViewerSession {
     /// Retain the ORIGINAL session's terminal stop before native window/decoder
     /// startup. The same context survives observation and input promotion; this
     /// handle cannot acquire authority, replace a grant, or resume a session.
     pub fn control(&self) -> streaming::StreamingViewerControl {
-        streaming::StreamingViewerControl::observing(self.cx.clone())
+        streaming::StreamingViewerControl::observing(
+            self.cx.clone(),
+            self.observation_lifetime.clone(),
+        )
     }
 
     /// Begin the one negotiated exchange on this original connection. Subsequent
@@ -447,32 +476,53 @@ impl ViewerSession {
         if self.clock.is_some() {
             return Err(clock::Error::Configuration);
         }
-        self.clock = Some(ClockSync::viewer(
+        let clock = ClockSync::viewer(
             self.cx.clone(),
             &mut self.transport,
             self.routes,
             self.opened.binding,
             &self.opened.selection,
             policy,
-        )?);
+        )?;
+        self.retain_clock(&clock)?;
+        self.clock = Some(clock);
+        Ok(())
+    }
+    /// Preserve read access while the one original exchange moves into a
+    /// control request or controlled viewer. This creates no new clock owner.
+    fn retain_clock(&mut self, clock: &ClockSync) -> Result<(), clock::Error> {
+        let read = clock.reader(
+            &self.transport,
+            self.opened.binding,
+            self.opened.selection.limits,
+        )?;
+        if self
+            .clock_read
+            .as_ref()
+            .is_some_and(|old| !old.same_source(&read))
+        {
+            return Err(clock::Error::ForeignConnection);
+        }
+        self.clock_read = Some(read);
         Ok(())
     }
     /// The actual bounded measurement, or None before a reply/after expiry.
     /// Reading it does not issue a probe, renew permission or reset its lifetime.
     pub fn clock_correlation(&mut self) -> Result<Option<ClockCorrelation>, clock::Error> {
         self.check().map_err(clock::Error::Startup)?;
-        match &mut self.clock {
-            Some(clock) => clock.correlation(&mut self.transport),
+        match &self.clock_read {
+            Some(clock) => clock.correlation(),
             None => Ok(None),
         }
     }
     fn service_clock(&mut self) -> Result<(), Error> {
+        self.check()?;
         if let Some(clock) = &mut self.clock {
             clock
                 .service(&mut self.transport)
                 .map_err(clock_synchronization)?;
         }
-        Ok(())
+        self.check()
     }
 
     /// Receive this approved session's display catalog without choosing a
@@ -505,8 +555,10 @@ impl ViewerSession {
     ) -> Result<fr_transport::quic::MediaChannel, Error> {
         self.check()?;
         let cx = &self.cx;
-        let until = self.heard_until;
-        self.transport
+        let until = self.deadline();
+        let expired = Cell::new(None);
+        let result = self
+            .transport
             .accept_media_channel(
                 cx,
                 fr_transport::quic::ChannelScope {
@@ -516,9 +568,14 @@ impl ViewerSession {
                 },
                 bytes,
                 timeout,
-                || now(cx).is_ok_and(|n| n < until),
+                || live_until(cx, until, &expired),
             )
-            .map_err(Error::Transport)
+            .map_err(|error| expired.get().unwrap_or(Error::Transport(error)));
+        if matches!(result, Err(Error::Transport(quic::Error::Backpressure))) {
+            result
+        } else {
+            self.complete(result)
+        }
     }
 
     fn new(
@@ -526,6 +583,8 @@ impl ViewerSession {
         transport: QuicRecords,
         routes: ControlRoutes,
         opened: Opened,
+        startup_until: u64,
+        observation_lifetime: Arc<ObservationLifetime>,
     ) -> Result<Self, Error> {
         let current = now(&cx)?;
         let responder = ObservationResponder::new(
@@ -538,6 +597,8 @@ impl ViewerSession {
         )
         .map_err(Error::ClientRenewal)?;
         let heard_until = current.checked_add(SILENCE_US).ok_or(Error::Clock)?;
+        let observation = ConfirmedObservation::new(opened.observation_until_us, current)
+            .map_err(observation_error)?;
         let connection = transport.binding();
         let mut this = Self {
             cx,
@@ -546,11 +607,17 @@ impl ViewerSession {
             routes,
             opened,
             responder,
+            response_nonce: None,
+            observation,
+            observation_lifetime,
+            startup_until,
             clock: None,
+            clock_read: None,
             last: current,
             heard_until,
             closed: false,
             remote_closed: None,
+            failure: None,
         };
         this.check()?;
         Ok(this)
@@ -569,6 +636,10 @@ impl ViewerSession {
     }
     pub fn check(&mut self) -> Result<(), Error> {
         let result = (|| {
+            if let Some(error) = self.failure {
+                return Err(error);
+            }
+            self.observation_lifetime.check()?;
             if let Some(report) = self.remote_closed {
                 return Err(Error::RemoteClosed(report));
             }
@@ -589,12 +660,43 @@ impl ViewerSession {
             self.last = current;
             self.responder
                 .tick(ClientInstant(current))
-                .map_err(Error::ClientRenewal)
+                .map_err(Error::ClientRenewal)?;
+            self.check_observation(current)
         })();
-        if result.is_err() {
-            self.close();
+        self.complete(result)
+    }
+    fn complete<T>(&mut self, result: Result<T, Error>) -> Result<T, Error> {
+        match result {
+            Ok(value) => Ok(value),
+            Err(error) => {
+                let error = *self.failure.get_or_insert(error);
+                self.close();
+                Err(error)
+            }
         }
-        result
+    }
+    fn correlation(&self) -> Result<Option<ClockCorrelation>, Error> {
+        self.clock_read
+            .as_ref()
+            .map(ClockRead::correlation)
+            .transpose()
+            .map(Option::flatten)
+            .map_err(clock_synchronization)
+    }
+    fn check_observation(&mut self, at: u64) -> Result<(), Error> {
+        let clock = self.correlation()?;
+        self.observation
+            .check(clock, at)
+            .map_err(observation_error)?;
+        self.observation_lifetime.publish(self.deadline())
+    }
+    fn deadline(&self) -> u64 {
+        observation_deadline(
+            &self.observation,
+            &self.responder,
+            self.startup_until,
+            self.heard_until,
+        )
     }
     /// Borrow for already-bound media/input/clock owners. Replacement is refused
     /// at the next session check. The session-local Cx must also own their work.
@@ -607,7 +709,8 @@ impl ViewerSession {
         let Some(deadline) = self.responder.response_deadline() else {
             return Ok(());
         };
-        let until = deadline.0.min(self.heard_until);
+        let until = deadline.0.min(self.deadline());
+        let nonce = self.response_nonce.ok_or(Error::Order)?;
         if let Some(bytes) = self
             .responder
             .pending(ClientInstant(now(&self.cx)?))
@@ -621,10 +724,18 @@ impl ViewerSession {
                 until,
                 || live_until(&self.cx, until, &expired),
             ) {
-                Ok(()) => self
-                    .responder
-                    .sent(ClientInstant(now(&self.cx)?))
-                    .map_err(Error::ClientRenewal)?,
+                Ok(()) => {
+                    let at = now(&self.cx)?;
+                    self.responder
+                        .sent(ClientInstant(at))
+                        .map_err(Error::ClientRenewal)?;
+                    let clock = self.correlation()?;
+                    self.observation
+                        .response_queued(nonce, clock, at)
+                        .map_err(observation_error)?;
+                    self.response_nonce = None;
+                    self.observation_lifetime.publish(self.deadline())?;
+                }
                 Err(quic::Error::Backpressure) => {}
                 Err(e) => return Err(expired.get().unwrap_or(Error::Transport(e))),
             }
@@ -644,79 +755,66 @@ impl ViewerSession {
         let limits = self.opened.selection.limits;
         let cx = &self.cx;
         let inbound = self.routes.inbound;
-        let responder = &mut self.responder;
+        let until = self.deadline();
+        let mut observation = observation::ObservationReceive {
+            cx,
+            responder: &mut self.responder,
+            response_nonce: &mut self.response_nonce,
+            observation: &mut self.observation,
+            lifetime: &self.observation_lifetime,
+            startup_until: self.startup_until,
+            clock: self.clock_read.as_ref(),
+            heard_until: &mut self.heard_until,
+        };
         let clock = &mut self.clock;
-        let heard_until = &mut self.heard_until;
-        let old_until = *heard_until;
+        let terminal = &mut self.remote_closed;
         let expired = Cell::new(None);
         let mut failure = None;
-        let terminal = &mut self.remote_closed;
         self.transport
             .receive(
                 cx,
-                || live_until(cx, old_until, &expired),
+                || live_until(cx, until, &expired),
                 |route, bytes| {
-                    if let Some(error) =
-                        closure::receive(terminal, route, bytes, inbound, binding, &limits)
-                    {
-                        failure = Some(error);
-                        return Err(());
-                    }
-                    if let Some(clock) = clock {
-                        match clock.dispatch_record(route, bytes) {
-                            Ok(Some(disposition)) => return Ok(disposition),
-                            Ok(None) => {}
-                            Err(error) => {
-                                failure = Some(clock_synchronization(error));
-                                return Err(());
-                            }
+                    observation.check().map_err(|error| failure = Some(error))?;
+                    let result = (|| {
+                        if let Some(error) =
+                            closure::receive(terminal, route, bytes, inbound, binding, &limits)
+                        {
+                            failure = Some(error);
+                            return Err(());
                         }
-                    }
-                    if route == Route::Stream(inbound)
-                        && bytes.get(6..8) == Some(&(Kind::Challenge as u16).to_be_bytes())
-                    {
-                        let message = authority::decode(
-                            bytes,
-                            binding,
-                            &limits,
-                            InputDirection::HostToViewer,
-                            InputDelivery::Reliable,
-                        );
-                        match message {
-                            Ok(Message::Challenge {
-                                scope: Scope::Observation,
-                                ..
-                            }) => {
-                                let n = now(cx).map_err(|e| {
-                                    failure = Some(e);
-                                })?;
-                                match responder.accept(bytes, ClientInstant(n)) {
-                                    Ok(()) => {
-                                        *heard_until =
-                                            n.checked_add(SILENCE_US).ok_or_else(|| {
-                                                failure = Some(Error::Clock);
-                                            })?;
-                                        return Ok(Disposition::Consumed);
-                                    }
-                                    Err(fr_client::authority::Error::Backpressure) => {
-                                        return Ok(Disposition::Blocked);
-                                    }
-                                    Err(e) => {
-                                        failure = Some(Error::ClientRenewal(e));
-                                        return Err(());
-                                    }
+                        if let Some(clock) = clock {
+                            match clock.dispatch_record(route, bytes) {
+                                Ok(Some(disposition)) => return Ok(disposition),
+                                Ok(None) => {}
+                                Err(error) => {
+                                    failure = Some(clock_synchronization(error));
+                                    return Err(());
                                 }
                             }
-                            Ok(_) => {} // A control challenge belongs to its distinct lease owner.
-                            Err(e) => {
-                                failure = Some(Error::ClientRenewal(
-                                    fr_client::authority::Error::Wire(e),
-                                ));
-                                return Err(());
+                        }
+                        if route == Route::Stream(inbound)
+                            && bytes.get(6..8) == Some(&(Kind::Challenge as u16).to_be_bytes())
+                        {
+                            if let Some(disposition) = receive_observation_challenge(
+                                &mut observation,
+                                bytes,
+                                binding,
+                                &limits,
+                            )
+                            .map_err(|error| failure = Some(error))?
+                            {
+                                return Ok(disposition);
                             }
                         }
+                        other(route, bytes)
+                    })();
+                    if result.is_ok() {
+                        // Include a first clock reply handled by this dispatcher
+                        // or the original external endpoint before more media.
+                        observation.check().map_err(|error| failure = Some(error))?;
                     }
-                    other(route, bytes)
+                    result
                 },
             )
             .map_err(|e| failure.or(expired.get()).unwrap_or(Error::Transport(e)))?;
@@ -729,10 +827,7 @@ impl ViewerSession {
         mut other: impl FnMut(Route, &[u8]) -> Result<Disposition, ()>,
     ) -> Result<(), Error> {
         let result = self.step(&mut other);
-        if result.is_err() {
-            self.close();
-        }
-        result
+        self.complete(result)
     }
     pub fn drive<'a>(
         &'a mut self,
@@ -745,32 +840,31 @@ impl ViewerSession {
         };
         async move {
             let mut guard = guard;
-            if wait > Duration::from_millis(100) {
-                return Err(Error::InvalidConfiguration);
+            let result = async {
+                if wait > Duration::from_millis(100) {
+                    return Err(Error::InvalidConfiguration);
+                }
+                guard.viewer.reconcile_acknowledgements(|| true).await?;
+                guard.viewer.step(&mut other)?;
+                let until = guard.viewer.deadline();
+                let cx = &guard.viewer.cx;
+                let remaining = until.checked_sub(now(cx)?).ok_or(Error::Expired)?;
+                let expired = Cell::new(None);
+                guard
+                    .viewer
+                    .transport
+                    .drive_local(cx, wait.min(Duration::from_micros(remaining)), || {
+                        live_until(cx, until, &expired)
+                    })
+                    .await
+                    .map_err(|e| expired.get().unwrap_or(Error::Transport(e)))?;
+                guard.viewer.step(&mut other)?;
+                Ok(())
             }
-            guard.viewer.reconcile_acknowledgements(|| true).await?;
-            guard.viewer.step(&mut other)?;
-            let until = guard
-                .viewer
-                .responder
-                .response_deadline()
-                .map_or(guard.viewer.heard_until, |d| {
-                    d.0.min(guard.viewer.heard_until)
-                });
-            let cx = &guard.viewer.cx;
-            let remaining = until.checked_sub(now(cx)?).ok_or(Error::Expired)?;
-            let expired = Cell::new(None);
-            guard
-                .viewer
-                .transport
-                .drive_local(cx, wait.min(Duration::from_micros(remaining)), || {
-                    live_until(cx, until, &expired)
-                })
-                .await
-                .map_err(|e| expired.get().unwrap_or(Error::Transport(e)))?;
-            guard.viewer.step(&mut other)?;
-            guard.complete = true;
-            Ok(())
+            .await;
+            let result = guard.viewer.complete(result);
+            guard.complete = result.is_ok();
+            result
         }
     }
     /// ACK-only evidence on this original session, before a caller's ordinary
@@ -788,37 +882,92 @@ impl ViewerSession {
         };
         async move {
             let mut guard = guard;
-            guard.viewer.check()?;
-            let until = guard
-                .viewer
-                .responder
-                .response_deadline()
-                .map_or(guard.viewer.heard_until, |d| {
-                    d.0.min(guard.viewer.heard_until)
-                });
-            let cx = &guard.viewer.cx;
-            let expired = Cell::new(None);
-            guard
-                .viewer
-                .transport
-                .reconcile_acknowledgements_local(cx, || {
-                    permitted() && live_until(cx, until, &expired)
-                })
-                .await
-                .map_err(|e| expired.get().unwrap_or(Error::Transport(e)))?;
-            guard.viewer.check()?;
-            guard.complete = true;
-            Ok(())
+            let result = async {
+                guard.viewer.check()?;
+                let until = guard.viewer.deadline();
+                let cx = &guard.viewer.cx;
+                let expired = Cell::new(None);
+                guard
+                    .viewer
+                    .transport
+                    .reconcile_acknowledgements_local(cx, || {
+                        permitted() && live_until(cx, until, &expired)
+                    })
+                    .await
+                    .map_err(|e| expired.get().unwrap_or(Error::Transport(e)))?;
+                guard.viewer.check()?;
+                Ok(())
+            }
+            .await;
+            let result = guard.viewer.complete(result);
+            guard.complete = result.is_ok();
+            result
         }
     }
     pub fn close(&mut self) {
         self.closed = true;
+        self.observation_lifetime.stop();
         self.responder.stop();
         if let Some(clock) = &mut self.clock {
             clock.stop();
         }
         self.transport.close();
         self.cx.cancel_fast(CancelKind::User);
+    }
+}
+
+fn receive_observation_challenge(
+    observation: &mut observation::ObservationReceive<'_>,
+    bytes: &[u8],
+    binding: authority::Binding,
+    limits: &fr_core::limits::ProtocolLimits,
+) -> Result<Option<Disposition>, Error> {
+    match authority::decode(
+        bytes,
+        binding,
+        limits,
+        InputDirection::HostToViewer,
+        InputDelivery::Reliable,
+    ) {
+        Ok(Message::Challenge {
+            scope: Scope::Observation,
+            nonce,
+            deadline_micros,
+        }) => observation
+            .challenge(bytes, nonce, deadline_micros)
+            .map(Some),
+        // Control challenges keep their distinct lease owner.
+        Ok(_) => Ok(None),
+        Err(error) => Err(Error::ClientRenewal(fr_client::authority::Error::Wire(
+            error,
+        ))),
+    }
+}
+
+fn observation_deadline(
+    observation: &ConfirmedObservation,
+    responder: &ObservationResponder,
+    startup_until: u64,
+    heard_until: u64,
+) -> u64 {
+    let until = observation
+        .local_deadline_us()
+        .unwrap_or(startup_until)
+        .min(heard_until);
+    responder
+        .response_deadline()
+        .map_or(until, |response| until.min(response.0))
+}
+
+fn observation_error(error: fr_client::authority::observation::Error) -> Error {
+    use fr_client::authority::observation::Error as ObservationError;
+    match error {
+        ObservationError::InvalidGrant => Error::InvalidConfiguration,
+        ObservationError::InvalidChallenge | ObservationError::InvalidState => {
+            Error::ClientRenewal(fr_client::authority::Error::StaleChallenge)
+        }
+        ObservationError::Clock => Error::Clock,
+        ObservationError::Expired => Error::Expired,
     }
 }
 impl Drop for ViewerSession {

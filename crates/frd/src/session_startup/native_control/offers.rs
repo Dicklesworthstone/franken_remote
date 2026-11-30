@@ -67,11 +67,11 @@ pub fn host_offer_with_files(control: bool, clipboard: bool, audio: bool, files:
         (decoder::CAPABILITY, 1),
         (attachment::CAPABILITY, 1),
         (attachment::DELIVERY_CAPABILITY, 1),
+        (clock::CAPABILITY, clock::VERSION),
     ];
     let controlling = [
         (attachment::INPUT_CAPABILITY, attachment::INPUT_VERSION),
         (control::GRANT_CAPABILITY, 1),
-        (clock::CAPABILITY, clock::VERSION),
         (presented::CAPABILITY, presented::VERSION),
     ];
     let mut capabilities: Vec<_> = observation

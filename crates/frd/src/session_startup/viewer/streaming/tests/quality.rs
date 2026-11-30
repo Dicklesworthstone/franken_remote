@@ -163,11 +163,8 @@ fn authenticated_quality_reports_do_not_change_media_or_input_evidence() {
         let mut pair = Box::pin(pair(&c, &h, true)).await;
         let usage = pair.receiver.budget_usage();
         let state = pair.receiver.state();
-        let handle = pair
-            .quality
-            .as_ref()
-            .unwrap()
-            .handle(StreamingViewerControl::observing(c.clone()));
+        let control = pair.peer.parent().unwrap().control();
+        let handle = pair.quality.as_ref().unwrap().handle(control);
         assert_eq!(handle.current(), None);
         let binding = pair.binding;
         send(&mut pair, &c, &h, binding, decision(1)).await;
@@ -212,11 +209,8 @@ fn current_quality_handle_cannot_outlive_cancellation_close_or_its_original_owne
     for ending in 0..3 {
         run(move |c, h| async move {
             let mut pair = Box::pin(pair(&c, &h, true)).await;
-            let handle = pair
-                .quality
-                .as_ref()
-                .unwrap()
-                .handle(StreamingViewerControl::observing(c.clone()));
+            let control = pair.peer.parent().unwrap().control();
+            let handle = pair.quality.as_ref().unwrap().handle(control);
             let binding = pair.binding;
             send(&mut pair, &c, &h, binding, decision(1)).await;
             let until = now(&c).unwrap() + 1_000_000;

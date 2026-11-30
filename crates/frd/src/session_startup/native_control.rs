@@ -89,6 +89,7 @@ pub(super) fn profile(selection: &Selection, control: bool) -> bool {
             attachment::CAPABILITY,
             attachment::DELIVERY_CAPABILITY,
             decoder::CAPABILITY,
+            clock::CAPABILITY,
         ]
         .iter()
         .all(|name| selected(selection, name, 1))
@@ -96,7 +97,6 @@ pub(super) fn profile(selection: &Selection, control: bool) -> bool {
             || ([
                 (attachment::INPUT_CAPABILITY, attachment::INPUT_VERSION),
                 (crate::input_quic::grant::CAPABILITY, 1),
-                (clock::CAPABILITY, clock::VERSION),
                 (presented::CAPABILITY, presented::VERSION),
             ]
             .iter()

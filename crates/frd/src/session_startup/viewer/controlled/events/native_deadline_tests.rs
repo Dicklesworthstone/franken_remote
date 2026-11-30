@@ -52,6 +52,13 @@ fn source(receiver: &Receiver, cx: Cx) -> Source {
     Source {
         queue: Arc::downgrade(&receiver.queue),
         control: ViewerControl {
+            observation: Arc::new(
+                crate::session_startup::viewer::observation::ObservationLifetime::new(
+                    cx.clone(),
+                    10_000_000,
+                    0,
+                ),
+            ),
             cx,
             stopped: Arc::new(AtomicBool::new(false)),
             input_fenced: Arc::new(AtomicBool::new(false)),

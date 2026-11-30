@@ -22,6 +22,7 @@ fn capabilities() -> Vec<Capability> {
         fr_wire::decoder::CAPABILITY,
         attachment::CAPABILITY,
         attachment::DELIVERY_CAPABILITY,
+        fr_wire::clock::CAPABILITY,
     ]
     .into_iter()
     .map(|name| Capability {
@@ -110,7 +111,9 @@ async fn ready_host(mut host: Host) -> HostSession {
     while !host.is_complete() {
         host.drive(Duration::from_millis(1)).await.unwrap();
     }
-    host.finish().unwrap().into_running().unwrap()
+    let mut host = host.finish().unwrap().into_running().unwrap();
+    host.enable_clock_sync().unwrap();
+    host
 }
 async fn host_turn(host: &mut HostSession, n: &mut u128) -> Result<(), super::super::Error> {
     host.drive(
@@ -485,6 +488,79 @@ fn deferred_renderer_is_one_use_gets_selected_geometry_and_keeps_renewal_alive()
         assert_eq!(calls.load(Ordering::Relaxed), 1);
         assert!(renewed);
         assert!(original.is_stopped());
+    });
+}
+
+#[test]
+fn queued_catalog_cannot_block_clock_reply_or_select_before_observation_is_measured() {
+    run(|c, h| async move {
+        let (mut host, viewer) = initial(&c, &h, false).await;
+        let allowed = Arc::new(AtomicBool::new(false));
+        let chosen = Arc::new(AtomicUsize::new(0));
+        let rendered = Arc::new(AtomicUsize::new(0));
+        let choose_allowed = allowed.clone();
+        let render_allowed = allowed.clone();
+        let choose_count = chosen.clone();
+        let render_count = rendered.clone();
+        let original = viewer.control();
+        let attempt = viewer.observe_with_renderer(
+            move |display, stop| async move {
+                assert!(render_allowed.load(Ordering::Acquire));
+                assert_eq!(display, catalog().displays()[0]);
+                assert!(!stop.is_stopped());
+                render_count.fetch_add(1, Ordering::AcqRel);
+                Err(()) // Stop at the real factory boundary; no native codec fixture.
+            },
+            Policy::default(),
+            None,
+            move |_| {
+                assert!(choose_allowed.load(Ordering::Acquire));
+                choose_count.fetch_add(1, Ordering::AcqRel);
+                Ok(Some(9))
+            },
+            |_| Ok(()),
+        );
+        let serve = async {
+            while !host.is_complete() {
+                host.drive(Duration::from_millis(1)).await.unwrap();
+            }
+            let mut host = host.finish().unwrap().into_running().unwrap();
+            let control = host.observation().unwrap();
+            let mut selection = host
+                .select_display(catalog(), Duration::from_secs(2))
+                .unwrap();
+            let held_until = now(&h).unwrap() + 100_000;
+            let mut queued = false;
+            // Put the actual catalog onto the ordered wire before enabling
+            // the host exchange. Only bounded native I/O runs in this phase.
+            while now(&h).unwrap() < held_until {
+                let (q, _) = host.io().unwrap();
+                queued |= selection.transmit(q).unwrap();
+                selection.dispatch(q).unwrap();
+                assert!(!selection.is_complete());
+                assert_eq!(chosen.load(Ordering::Acquire), 0);
+                assert_eq!(rendered.load(Ordering::Acquire), 0);
+                q.drive(&h, Duration::from_millis(1), || control.check().is_ok())
+                    .await
+                    .unwrap();
+            }
+            assert!(queued, "catalog never entered real transport custody");
+            allowed.store(true, Ordering::Release);
+            host.enable_clock_sync().unwrap();
+            let mut nonce = 9000;
+            while !original.is_stopped() {
+                if selection.dispatch(host.io().unwrap().0).is_err() {
+                    break;
+                }
+                if host_turn(&mut host, &mut nonce).await.is_err() {
+                    break;
+                }
+            }
+        };
+        let (result, ()) = Box::pin(support::both(attempt, serve)).await;
+        assert!(matches!(result, Err(Error::Application)), "{result:?}");
+        assert_eq!(chosen.load(Ordering::Acquire), 1);
+        assert_eq!(rendered.load(Ordering::Acquire), 1);
     });
 }
 

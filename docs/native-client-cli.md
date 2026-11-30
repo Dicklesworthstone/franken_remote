@@ -1566,11 +1566,20 @@ Exactly one role is mandatory: `--view-only` or `--control`. Neither, or both,
 refuses with `connection_role_required` before any I/O; the command never
 silently requests control or downgrades a control request to viewing. With
 `--view-only` the offered capability set contains display selection, decoder
-startup, media attachment and media delivery (required) plus the optional
+startup, media attachment, media delivery and clock correlation (required), plus the optional
 decoder-metrics, reference-recovery and remote-cursor capabilities. No input, clipboard,
 microphone, playback, file-transfer or semantic-access capability is requested.
 No UI mapping, visibility witness or input grant is fabricated from a decode or
 map event.
+
+Both viewing roles measure the original host's clock before selecting a display
+or starting a renderer. This bounds viewing by the host's confirmed observation
+grant even when packets are delayed or the session task stalls. A host without
+the required clock capability is refused during negotiation. A peer that
+advertises it but never answers the clock exchange reaches the original startup
+deadline without opening the renderer. Receiving a challenge or sending its
+response alone does not extend viewing permission; an expired session cannot
+be revived by late traffic. This exchange does not request input control.
 
 The window shows the remote display's pixels 1:1 when they fit the local
 screen's usable size (the X root, narrowed to the window manager's

@@ -17,6 +17,7 @@ fn caps() -> Vec<Capability> {
         fr_wire::decoder::CAPABILITY,
         fr_wire::attachment::CAPABILITY,
         fr_wire::attachment::DELIVERY_CAPABILITY,
+        fr_wire::clock::CAPABILITY,
     ]
     .into_iter()
     .map(|name| Capability {

@@ -30,6 +30,12 @@ jobs:
       - name: Verify docs
         run: |
           ./scripts/verify.sh docs
+      - name: Verify confirmed observation and retained native lifetimes
+        run: |
+          cargo test -p fr-client --test confirmed_observation --locked
+          cargo test -p frd --lib session_startup::viewer::tests --locked -- --test-threads=1
+          cargo test -p frd --lib session_startup::viewer::observation::tests --locked -- --test-threads=1
+          cargo test -p frd --lib queued_catalog_cannot_block_clock_reply_or_select_before_observation_is_measured --locked -- --test-threads=1
       - name: Repeat session clock, handoff, input wake and decoder pressure regressions
         run: |
           cargo test -p frd --lib session_clock --locked -- --test-threads=1

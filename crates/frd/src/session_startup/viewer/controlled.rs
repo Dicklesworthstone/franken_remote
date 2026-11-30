@@ -77,6 +77,7 @@ impl From<presentation::Error> for Error {
 #[derive(Clone)]
 pub struct ViewerControl {
     cx: Cx,
+    observation: Arc<super::observation::ObservationLifetime>,
     stopped: Arc<AtomicBool>,
     // Irreversible local input admission fence. Unlike emergency stop, this
     // leaves the original bounded network turn available for orderly close.
@@ -94,7 +95,9 @@ impl ViewerControl {
         self.cx.cancel_fast(CancelKind::User);
     }
     pub fn is_stopped(&self) -> bool {
-        self.stopped.load(Ordering::Acquire) || self.cx.is_cancel_requested()
+        self.stopped.load(Ordering::Acquire)
+            || self.cx.is_cancel_requested()
+            || self.observation.check().is_err()
     }
     fn input_fenced(&self) -> bool {
         self.input_fenced.load(Ordering::Acquire)
@@ -202,6 +205,8 @@ impl ViewerSession {
         {
             return Err(Error::WrongBinding);
         }
+        self.retain_clock(&clock).map_err(Error::Clock)?;
+        self.check()?;
         media.check(&self.transport).map_err(Error::Media)?;
         let sample = clock
             .correlation(&mut self.transport)
@@ -226,6 +231,7 @@ impl ViewerSession {
         }
         let control = ViewerControl {
             cx: self.cx.clone(),
+            observation: self.observation_lifetime.clone(),
             stopped: Arc::new(AtomicBool::new(false)),
             input_fenced: Arc::new(AtomicBool::new(false)),
         };
@@ -492,13 +498,21 @@ impl ControlledViewer {
     }
     fn check_inner(&mut self) -> Result<ClientInstant, Error> {
         if self.is_closed() {
-            return Err(Error::Closed);
+            // Preserve ordinary closed-input refusal while retaining an
+            // observation deadline failure sampled by an independent native
+            // handle before the session task could run again.
+            return match self.session.check() {
+                Err(error @ (super::Error::Expired | super::Error::Clock)) => {
+                    Err(Error::Session(error))
+                }
+                _ => Err(Error::Closed),
+            };
         }
+        self.session.check()?;
         self.microphone
             .maintain(&mut self.session.transport)
             .map_err(Error::Microphone)?;
         self.files.check_pending().map_err(Error::Files)?;
-        self.session.check()?;
         self.channels
             .viewer_routes(&self.session.transport)
             .map_err(Error::Input)?;
@@ -1014,7 +1028,7 @@ impl ControlledViewer {
             let t = ClientInstant(now(cx)?);
             let mut until = input_deadline(&mut viewer.input, t)?
                 .0
-                .min(viewer.session.heard_until);
+                .min(viewer.session.deadline());
             if let Some(p) = &viewer.pending {
                 until = until.min(p.until);
             }
@@ -1164,7 +1178,7 @@ fn expired(viewer: &mut ControlledViewer, current: u64) -> Option<Error> {
     if let Err(view) = viewer.input.maintenance_deadline(ClientInstant(current)) {
         return Some(Error::View(view));
     }
-    if current >= viewer.session.heard_until {
+    if current >= viewer.session.deadline() {
         return Some(Error::Session(super::Error::Expired));
     }
     let passed = |deadline: Option<u64>| deadline.is_some_and(|at| current >= at);

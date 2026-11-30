@@ -47,7 +47,7 @@ fn prepare(
         .checked_add(DRAIN_US)
         .ok_or(Error::Expired)?
         .min(budget.until)
-        .min(session.heard_until);
+        .min(session.deadline());
     if until <= started {
         return Err(Error::Expired);
     }

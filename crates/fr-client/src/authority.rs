@@ -1,5 +1,7 @@
 //! A bounded observation-challenge responder. This keeps an already granted
 //! observation alive; it never establishes capture freshness or input authority.
+pub mod observation;
+
 use crate::input::ClientInstant;
 use fr_core::limits::ProtocolLimits;
 use fr_wire::{

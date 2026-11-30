@@ -76,13 +76,7 @@ impl ControlledViewer {
                 .last
                 .checked_add(CLOSE_BUDGET_MICROS)
                 .ok_or(Error::Expired)?;
-            let until = viewer
-                .session
-                .responder
-                .response_deadline()
-                .map_or(viewer.session.heard_until, |at| {
-                    at.0.min(viewer.session.heard_until)
-                });
+            let until = viewer.session.deadline();
             let until = until.min(call_until);
             let until = viewer
                 .input

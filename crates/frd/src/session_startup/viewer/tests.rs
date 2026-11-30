@@ -2,10 +2,7 @@
 //! private fixture; no public constructor admits synthetic or loopback identities.
 use super::*;
 use crate::session_startup::tests::support as network;
-use crate::{
-    media::renewal::ObservationRenewal,
-    session_startup::{Configuration, Host, Peer},
-};
+use crate::session_startup::{Configuration, Host, Peer};
 use asupersync::{net::quic_native::StreamRole, types::Budget};
 use fr_core::{
     authority::AuthorityPolicy,
@@ -143,35 +140,37 @@ fn local_approval_is_required_even_with_the_production_viewer() {
 #[test]
 fn production_viewer_responses_keep_observation_alive_beyond_the_original_grant() {
     run(|c, h| async move {
-        let (mut host, mut viewer) = pair(&c, &h, false).await;
-        ready(&mut host, &mut viewer, false).await;
-        let original_until = host.observation_until.unwrap();
-        let mut host = host.finish().unwrap();
+        let capabilities = vec![fr_wire::negotiation::Capability {
+            name: fr_wire::clock::CAPABILITY.into(),
+            version: fr_wire::clock::VERSION,
+            required: true,
+        }];
+        let (mut host, mut viewer) =
+            crate::session_startup::running::tests::pair_initialized(&c, &h, capabilities, |_| {})
+                .await;
+        let original_until = viewer.metadata().observation_until_us;
         let control = host.observation().unwrap();
-        let limits = host.selection().limits;
-        let (transport, routes) = host.io().unwrap();
-        let mut renewal =
-            ObservationRenewal::new(control.clone(), transport, routes, limits).unwrap();
-        let mut viewer = viewer.finish().unwrap();
+        host.enable_clock_sync().unwrap();
+        viewer.enable_clock_sync(ClockPolicy::default()).unwrap();
         let mut nonce = 0;
         while now(&h).unwrap() < original_until + 100_000 {
-            let (transport, _) = host.io().unwrap();
-            renewal.receive(transport, no_other).unwrap();
-            renewal
-                .service(transport, || {
-                    nonce += 1;
-                    Ok(nonce)
-                })
-                .unwrap();
             let (a, b) = Box::pin(network::both(
-                renewal.drive(transport, Duration::from_millis(10)),
+                host.drive(
+                    Duration::from_millis(10),
+                    || {
+                        nonce += 1;
+                        Ok(nonce)
+                    },
+                    no_other,
+                ),
                 viewer.drive(Duration::from_millis(10), no_other),
             ))
             .await;
             a.unwrap();
             b.unwrap();
         }
-        assert!(renewal.renewed_until().unwrap().as_micros() > original_until);
+        assert!(host.renewed_until().unwrap().as_micros() > original_until);
+        assert!(viewer.clock_correlation().unwrap().is_some());
         assert!(control.check().is_ok());
         assert!(viewer.check().is_ok());
     });
@@ -227,7 +226,7 @@ fn response_backpressure_keeps_the_original_local_deadline_and_exact_bytes() {
             Message::Challenge {
                 scope: Scope::Observation,
                 nonce: 44,
-                deadline_micros: 55,
+                deadline_micros: viewer.metadata().observation_until_us + 1,
             },
             authority::Binding {
                 channel: binding.id,
@@ -243,6 +242,12 @@ fn response_backpressure_keeps_the_original_local_deadline_and_exact_bytes() {
             .responder
             .accept(&challenge, ClientInstant(now(&c).unwrap()))
             .unwrap();
+        let host_until = viewer.metadata().observation_until_us + 1;
+        viewer
+            .observation
+            .challenge(44, host_until, None, now(&c).unwrap())
+            .unwrap();
+        viewer.response_nonce = Some(44);
         let deadline = viewer.responder.response_deadline().unwrap();
         let bytes = viewer
             .responder
@@ -361,3 +366,4 @@ fn control_challenges_are_dispatched_without_observation_renewal_side_effects() 
 }
 
 mod closure;
+mod confirmed_observation;

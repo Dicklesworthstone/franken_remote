@@ -16,7 +16,7 @@ use fr_wire::{
 };
 use std::{
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -55,6 +55,30 @@ struct Life {
     cx: Cx,
     control: Option<ObservationControl>,
     alive: Arc<AtomicBool>,
+}
+
+/// Read-only evidence from the exact original clock exchange, retained across
+/// its session/control-owner handoffs. Reading does not poll transport, issue a
+/// probe, or create another estimator. The session separately checks its bound
+/// connection before using this evidence for observation admission.
+#[derive(Clone)]
+pub(crate) struct ClockRead {
+    life: Life,
+    measured: Arc<Mutex<Option<ClockCorrelation>>>,
+}
+impl ClockRead {
+    pub(crate) fn same_source(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.measured, &other.measured)
+    }
+
+    pub(crate) fn correlation(&self) -> Result<Option<ClockCorrelation>, Error> {
+        let measured = *self.measured.lock().map_err(|_| Error::Clock)?;
+        let now = self.life.now()?;
+        if measured.is_some_and(|sample| now < sample.received_at_us()) {
+            return Err(Error::Clock);
+        }
+        Ok(measured.filter(|sample| now < sample.valid_until_us()))
+    }
 }
 impl Life {
     fn now(&self) -> Result<u64, Error> {
@@ -108,6 +132,7 @@ pub struct ClockSync {
     limits: ProtocolLimits,
     last_now: u64,
     side: Side,
+    measured: Arc<Mutex<Option<ClockCorrelation>>>,
 }
 impl ClockSync {
     /// Production host entry: retain the actual startup binding, selected
@@ -245,6 +270,23 @@ impl ClockSync {
             limits: selection.limits,
             last_now: now,
             side,
+            measured: Arc::new(Mutex::new(None)),
+        })
+    }
+    /// Private session access, issued only after validating this original
+    /// viewer endpoint. It remains tied to the same clock owner's lifecycle.
+    pub(crate) fn reader(
+        &self,
+        connection: &QuicRecords,
+        binding: ControlBinding,
+        limits: ProtocolLimits,
+    ) -> Result<ClockRead, Error> {
+        if !self.matches_viewer(connection, binding, limits) {
+            return Err(Error::ForeignConnection);
+        }
+        Ok(ClockRead {
+            life: self.life.clone(),
+            measured: self.measured.clone(),
         })
     }
     /// Match the actual measured exchange to its original session before moving
@@ -451,7 +493,10 @@ impl ClockSync {
                 },
                 Message::Reply { .. },
             ) => match exchange.accept(bytes, ClientInstant(now)) {
-                Ok(_) => *next_request = now.checked_add(*interval).ok_or(Error::Clock)?,
+                Ok(sample) => {
+                    *self.measured.lock().map_err(|_| Error::Clock)? = Some(sample);
+                    *next_request = now.checked_add(*interval).ok_or(Error::Clock)?;
+                }
                 // The reply of a probe given up after its bound: consumed, no sample.
                 Err(fr_client::clock::Error::LateReply) => {}
                 Err(error) => return Err(Error::Client(error)),

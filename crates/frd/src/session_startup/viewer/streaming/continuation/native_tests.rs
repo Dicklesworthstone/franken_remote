@@ -100,7 +100,7 @@ fn exercise(native_failure: bool) {
                 Ok(17)
             },
         };
-        let stop = StreamingViewerControl::observing(c.clone());
+        let stop = viewer.control();
         let mut callbacks = 0;
         let result = during(
             &mut Link {

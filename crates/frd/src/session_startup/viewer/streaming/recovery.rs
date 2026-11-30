@@ -79,7 +79,7 @@ pub(super) fn service(
         return Ok(false);
     }
     let session = peer.parent()?;
-    let until = session.heard_until;
+    let until = session.deadline();
     let state = report
         .service(cx, &mut session.transport, receiver, || {
             now(cx).is_ok_and(|current| current < until)

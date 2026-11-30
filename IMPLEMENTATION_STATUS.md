@@ -1,5 +1,50 @@
 # Implementation status
 
+## Enforce confirmed observation through native session and renderer lifetimes (2026-11-30)
+
+Native viewers now retain the original `SessionOpened` authorization deadline
+and convert it using their original authenticated clock exchange. The shared
+`fr-client` policy also owns the existing browser rule: receiving a challenge
+or queuing its response cannot renew observation. Only a valid advancing
+successor confirms the preceding offer, and neither a better clock measurement
+nor confirmation of the same host deadline can lengthen its chosen local bound.
+Expiry and the first terminal error remain latched.
+
+View-only native sessions now negotiate and service measured clock correlation
+as well as control-capable sessions. Bootstrap retains the original startup
+bound until measurement. It consumes a bounded display catalog even if that
+catalog arrives before the clock reply, but withholds display selection and
+renderer creation until observation is correlated. A host lacking the required
+capability is refused; a peer that advertises it without servicing the exchange
+expires at the original bound without starting the renderer.
+
+Native send, receive, transport drive and media-channel admission use that same
+confirmed deadline. The original retained control samples its own clock and
+published deadline at the consumer boundary, without waiting for a session or
+network turn. This includes handles issued before startup and the control used
+by the Windows final-Present gate. Input promotion, recovery and external clock
+dispatch keep the original lifetime and measured exchange. Concurrent deadline
+narrowing is read after the consumer's clock sample; cleanup retains native
+ownership and cannot resurrect permission.
+
+Validation: the exact pinned portable Cargo suite passes **2,311 tests**,
+including 19 shared observation regressions, and strict all-target/all-feature
+Clippy passes for its five packages. A freshly compiled actual WASM package
+passes **229 runtime tests**, and **124 source/loader tests** pass. The final
+`fr-web` crate used opt-level 0 for this component validation, retaining the
+pinned release dependencies. Real UDP/TLS regressions cover the startup bound,
+delayed challenge/queued response, original clock handoff, all four native
+admission paths and catalog-before-clock ordering. Native retained-handle
+tests use the runtime's actual clock seam, including deterministic publication
+of a tighter deadline during a retained callback's clock sample. The canonical
+native library check was externally killed while compiling the unchanged full
+Asupersync dependency at about 3 GiB RSS, before reaching `frd`; the memory guard
+did not terminate it and no Rust diagnostic was emitted. Native compilation
+and execution remain pending in the focused session-clock workflow; these
+native regressions are not claimed as executed. Physical desktop/codec
+qualification remains separate.
+Tracking: `fr-native-confirmed-observation-q6nv`.
+
 ## Recheck the original Windows picture immediately before presentation (2026-11-30)
 
 Windows now checks the original attempt, retained frame, approved display,

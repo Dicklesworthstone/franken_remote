@@ -241,12 +241,13 @@ fn shipped_profile_is_observation_only_with_mandatory_bootstrap_and_optional_rec
     let offer = observation_offer();
     offer.validate().unwrap();
     assert_eq!(offer.role, Role::Observe);
-    assert_eq!(offer.capabilities.len(), 9);
+    assert_eq!(offer.capabilities.len(), 10);
     for name in [
         display::CAPABILITY,
         decoder::CAPABILITY,
         attachment::CAPABILITY,
         attachment::DELIVERY_CAPABILITY,
+        clock::CAPABILITY,
     ] {
         let cap = offer.capabilities.iter().find(|c| c.name == name).unwrap();
         assert!(cap.required);
@@ -310,7 +311,7 @@ fn incompatible_optional_versions_are_not_selected_or_emitted_as_supported() {
         cap.version += 1;
     }
     let (_, selected) = selection(&host);
-    assert_eq!(selected.capabilities.len(), 4);
+    assert_eq!(selected.capabilities.len(), 5);
     host.capabilities
         .iter_mut()
         .find(|c| c.name == recovery_request::CAPABILITY)
@@ -331,6 +332,7 @@ fn mandatory_bootstrap_cannot_be_silently_downgraded() {
         decoder::CAPABILITY,
         attachment::CAPABILITY,
         attachment::DELIVERY_CAPABILITY,
+        clock::CAPABILITY,
     ] {
         let mut host = observation_offer();
         host.capabilities.retain(|c| c.name != omitted);
@@ -383,7 +385,7 @@ fn control_profile_adds_mandatory_boundaries_and_optional_scroll_and_ticket_prof
         .iter()
         .filter(|c| !observation.capabilities.contains(c))
         .collect();
-    assert_eq!(added.len(), 7);
+    assert_eq!(added.len(), 6);
     // Wheel input is optional: a host whose executor lacks it omits it.
     assert!(
         added
@@ -392,7 +394,7 @@ fn control_profile_adds_mandatory_boundaries_and_optional_scroll_and_ticket_prof
                 && c.version == control::LINE_SCROLL_VERSION
                 && !c.required)
     );
-    assert_eq!(added.iter().filter(|c| c.required).count(), 4);
+    assert_eq!(added.iter().filter(|c| c.required).count(), 3);
     assert!(added.iter().any(|c| {
         c.name == fr_wire::input_ticket::AUTHORITY_CAPABILITY
             && c.version == fr_wire::input_ticket::AUTHORITY_VERSION
@@ -406,7 +408,6 @@ fn control_profile_adds_mandatory_boundaries_and_optional_scroll_and_ticket_prof
     for (name, version) in [
         (attachment::INPUT_CAPABILITY, attachment::INPUT_VERSION),
         (control::GRANT_CAPABILITY, 1),
-        (clock::CAPABILITY, clock::VERSION),
         (presented::CAPABILITY, presented::VERSION),
     ] {
         assert!(

@@ -760,9 +760,9 @@ async fn bootstrap(
     if !native_control::profile(host.selection(), controlled) {
         return Err(Error::InvalidConfiguration);
     }
-    if controlled {
-        host.enable_clock_sync().map_err(Error::Clock)?;
-    }
+    // Every native viewer correlates the original observation grant, including
+    // view-only sessions. Clock negotiation conveys no input permission.
+    host.enable_clock_sync().map_err(Error::Clock)?;
     // The registered local surface must be ready BEFORE discovery or any native
     // capture process starts. Keep the same call-time budget and canonical
     // renewal/network driver running while its independent UI thread maps.

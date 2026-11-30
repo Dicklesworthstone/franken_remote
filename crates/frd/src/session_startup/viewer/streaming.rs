@@ -119,16 +119,26 @@ impl Statistics {
 #[derive(Clone)]
 pub struct StreamingViewerControl {
     cx: Cx,
+    observation: std::sync::Arc<super::observation::ObservationLifetime>,
     input: Option<ViewerControl>,
 }
 impl StreamingViewerControl {
-    pub(super) fn observing(cx: Cx) -> Self {
-        Self { cx, input: None }
+    pub(super) fn observing(
+        cx: Cx,
+        observation: std::sync::Arc<super::observation::ObservationLifetime>,
+    ) -> Self {
+        Self {
+            cx,
+            observation,
+            input: None,
+        }
     }
     /// Terminal cancellation of the ORIGINAL session, including a handle retained
     /// before decoder startup or input promotion. This never grants authority.
     pub fn is_stopped(&self) -> bool {
-        self.cx.is_cancel_requested() || self.input.as_ref().is_some_and(ViewerControl::is_stopped)
+        self.cx.is_cancel_requested()
+            || self.observation.check().is_err()
+            || self.input.as_ref().is_some_and(ViewerControl::is_stopped)
     }
     pub fn stop(&self) {
         if let Some(input) = &self.input {
@@ -418,6 +428,7 @@ impl StreamingViewer {
             }
         };
         let cx = session.cx.clone();
+        let observation = session.observation_lifetime.clone();
         if let Err(error) = presenter.check_stream(&session.transport, media, &receiver) {
             peer.close();
             receiver.close();
@@ -497,7 +508,11 @@ impl StreamingViewer {
             presentation,
             cursor,
             audio,
-            control: StreamingViewerControl { cx, input },
+            control: StreamingViewerControl {
+                cx,
+                observation,
+                input,
+            },
             statistics: Statistics::default(),
             served: false,
             initial_snapshot_requested: false,

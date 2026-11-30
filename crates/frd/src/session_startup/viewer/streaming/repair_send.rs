@@ -34,13 +34,13 @@ pub(super) fn transmit(
             .repair_stream(&session.transport)
             .map_err(Error::Routes)?,
     );
-    let heard_until = session.heard_until;
+    let observation_until = session.deadline();
     let admitted = session.transport.send_prepared(
         cx,
         route,
         &repair.bytes[..repair.len],
-        repair.until,
-        || now(cx).is_ok_and(|current| current < heard_until),
+        repair.until.min(observation_until),
+        || now(cx).is_ok_and(|current| current < observation_until),
         || {
             let current = now(cx).map_err(|e| Refusal::Fault(Error::Session(e)))?;
             if repair

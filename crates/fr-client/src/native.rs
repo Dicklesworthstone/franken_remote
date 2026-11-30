@@ -15,7 +15,8 @@ use fr_wire::{
 /// canonical running viewer, plus optional quality-decision reporting. Optional
 /// means an older host can omit a feature;
 /// it NEVER means the client may send its records without positive selection.
-/// All four bootstrap capabilities remain mandatory. No input, clipboard,
+/// The four media bootstrap capabilities and measured clock remain mandatory.
+/// Clock correlation bounds the original observation grant. No input, clipboard,
 /// audio, file, visible-presentation or control capability is implied.
 ///
 /// Reconnection builds a fresh offer and session. Recovery stays inside the
@@ -72,9 +73,9 @@ pub fn observation_offer_with_audio() -> Offer {
     )
 }
 
-/// The observation profile plus the four boundaries the host's explicit
+/// The observation profile plus the three boundaries the host's explicit
 /// control bootstrap requires: the input attachment, the one-use control
-/// grant, clock correlation and presented-state proof, all mandatory. Asking
+/// grant and presented-state proof, all mandatory. Asking
 /// for control is an intent, never permission: the host may still refuse
 /// (typed), and no input is sent before its local grant and the client's own
 /// presented view. Every control offer also carries the OPTIONAL line-scroll
@@ -94,7 +95,6 @@ pub fn control_offer() -> Offer {
                 true,
             ),
             (control::GRANT_CAPABILITY, 1, true),
-            (clock::CAPABILITY, clock::VERSION, true),
             (presented::CAPABILITY, presented::VERSION, true),
         ],
     )
@@ -124,7 +124,6 @@ pub fn control_offer_with_clipboard() -> Offer {
                 true,
             ),
             (control::GRANT_CAPABILITY, 1, true),
-            (clock::CAPABILITY, clock::VERSION, true),
             (presented::CAPABILITY, presented::VERSION, true),
             (
                 attachment::CLIPBOARD_CAPABILITY,
@@ -163,7 +162,6 @@ pub fn control_offer_with_files() -> Offer {
                 true,
             ),
             (control::GRANT_CAPABILITY, 1, true),
-            (clock::CAPABILITY, clock::VERSION, true),
             (presented::CAPABILITY, presented::VERSION, true),
             (
                 attachment::FILES_CAPABILITY,
@@ -333,6 +331,7 @@ fn offer(role: Role, extra: &[(&str, u16, bool)]) -> Offer {
         (decoder::CAPABILITY, 1, true),
         (attachment::CAPABILITY, 1, true),
         (attachment::DELIVERY_CAPABILITY, 1, true),
+        (clock::CAPABILITY, clock::VERSION, true),
         (
             attachment::credit::CAPABILITY,
             attachment::credit::VERSION,

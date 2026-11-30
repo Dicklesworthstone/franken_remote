@@ -112,10 +112,7 @@ impl super::ViewerSession {
             if self.opened.selection.role != role {
                 return Err(Error::Order);
             }
-            Ok(self
-                .responder
-                .response_deadline()
-                .map_or(self.heard_until, |at| at.0.min(self.heard_until)))
+            Ok(self.deadline())
         });
         // Fence ordinary session methods without cancelling the context that
         // still owns the one terminal exchange. The external stop handle and

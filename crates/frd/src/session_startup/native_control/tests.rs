@@ -116,7 +116,7 @@ fn host_offer_makes_control_optional_and_never_upgrades_an_observer() {
     use fr_client::native::{control_offer, observation_offer};
     let observe_only = host_offer(false);
     assert!(observe_only.validate().is_ok());
-    assert_eq!(observe_only.capabilities.len(), 7);
+    assert_eq!(observe_only.capabilities.len(), 8);
     // Cursor forwarding, reference recovery and attachment credit are optional;
     // bootstrap stays mandatory.
     assert!(observe_only.capabilities.iter().all(|c| c.required
@@ -147,7 +147,7 @@ fn host_offer_makes_control_optional_and_never_upgrades_an_observer() {
     assert!(!readiness.required);
     assert_eq!(
         control.capabilities.iter().filter(|c| c.required).count(),
-        4
+        5
     );
     let controller = control
         .intersect(&control_offer())
@@ -182,7 +182,7 @@ fn clipboard_is_offered_optionally_only_with_control_and_the_local_enable() {
     let host = host_offer_with(true, true);
     assert!(host.validate().is_ok());
     assert_eq!(host.capabilities.len(), 17);
-    assert_eq!(host.capabilities.iter().filter(|c| c.required).count(), 4);
+    assert_eq!(host.capabilities.iter().filter(|c| c.required).count(), 5);
     let client = control_offer_with_clipboard();
     assert!(client.validate().is_ok());
     // Both enabled: the selection carries the whole clipboard profile.

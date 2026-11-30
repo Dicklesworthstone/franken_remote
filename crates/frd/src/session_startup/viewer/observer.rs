@@ -763,16 +763,30 @@ async fn choose_display(
     let mut chosen = false;
     loop {
         budget.remaining()?;
-        let (q, _) = session.io().map_err(Error::Session)?;
-        selection.dispatch(q).map_err(Error::Display)?;
-        if !chosen
-            && let Some(catalog) = selection.catalog(q).map_err(Error::Display)?
-            && let Some(handle) = choose(catalog).map_err(|()| Error::Application)?
-        {
+        let clock_ready = session.clock_correlation().map_err(Error::Clock)?.is_some();
+        let picked = {
+            let (q, _) = session.io().map_err(Error::Session)?;
+            // Drain the bounded catalog even if it precedes the first clock
+            // reply. Withhold SelectDisplay until the clock is measured, so
+            // the host cannot enqueue media bindings ahead of that reply.
+            selection.dispatch(q).map_err(Error::Display)?;
+            if clock_ready
+                && !chosen
+                && let Some(catalog) = selection.catalog(q).map_err(Error::Display)?
+            {
+                choose(catalog).map_err(|()| Error::Application)?
+            } else {
+                None
+            }
+        };
+        if let Some(handle) = picked {
             budget.remaining()?;
+            // The application callback cannot extend the original observation.
+            let (q, _) = session.io().map_err(Error::Session)?;
             selection.choose(q, handle).map_err(Error::Display)?;
             chosen = true;
         }
+        let (q, _) = session.io().map_err(Error::Session)?;
         selection.transmit(q).map_err(Error::Display)?;
         if selection.is_complete() {
             return selection.finish(q).map_err(Error::Display);
@@ -1010,9 +1024,12 @@ async fn bootstrap<F: Future<Output = Result<Launch, ()>>>(
     if !native_control::profile(&session.opened.selection, clock.is_some()) {
         return Err(Error::InvalidConfiguration);
     }
-    if let Some(clock) = clock {
-        session.enable_clock_sync(clock).map_err(Error::Clock)?;
-    }
+    // `Some` still requests the control-capable bootstrap. View-only sessions
+    // also measure the original host observation deadline before any renderer
+    // factory, native decode, or media admission can use the grant.
+    session
+        .enable_clock_sync(clock.unwrap_or_default())
+        .map_err(Error::Clock)?;
     let selected = choose_display(&mut session, budget, choose).await?;
     let display = selected
         .display(session.io().map_err(Error::Session)?.0)

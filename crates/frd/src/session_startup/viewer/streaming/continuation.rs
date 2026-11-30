@@ -81,7 +81,7 @@ impl Link<'_> {
         // again at its bounded callbacks; a quiet network still gets a turn.
         session.check().map_err(Error::Session)?;
         let cx = session.cx.clone();
-        let heard_until = session.heard_until;
+        let heard_until = session.deadline();
         let mut live =
             || cx.checkpoint().is_ok() && now(&cx).is_ok_and(|current| current < heard_until);
         if let Some(audio) = audio.as_deref_mut() {
@@ -383,7 +383,7 @@ async fn run(
     // The offer stays in its original bounded receive slot for Replacement.
     loop {
         let session = link.session();
-        let heard = session.heard_until;
+        let heard = session.deadline();
         report
             .service(&budget.cx, &mut session.transport, receiver, || {
                 budget.permitted(heard)
@@ -397,7 +397,7 @@ async fn run(
         link.notify(&budget, ui)?;
     }
     let session = link.session();
-    let heard = session.heard_until;
+    let heard = session.deadline();
     let mut replacement = previous
         .begin_replacement(
             &budget.cx,
@@ -411,7 +411,7 @@ async fn run(
         .map_err(Error::Replacement)?;
     loop {
         let session = link.session();
-        let heard = session.heard_until;
+        let heard = session.deadline();
         if replacement
             .advance(&budget.cx, &mut session.transport, || {
                 budget.permitted(heard)
@@ -459,7 +459,7 @@ async fn run(
     send_ack(link, &budget, &mut handshake, &dispatch, ui, other).await?;
     let receipt = loop {
         let session = link.session();
-        let heard = session.heard_until;
+        let heard = session.deadline();
         let mut failure = None;
         media
             .receive_ready(
@@ -507,7 +507,7 @@ fn replacement_offered(
 ) -> Result<bool, Error> {
     let offered = Cell::new(false);
     let mut failure = None;
-    let heard = session.heard_until;
+    let heard = session.deadline();
     session
         .transport
         .receive_ready(
@@ -567,7 +567,7 @@ async fn configuration_record(
         budget.remaining()?;
         let available = Cell::new(true);
         let session = link.session();
-        let heard = session.heard_until;
+        let heard = session.deadline();
         session
             .transport
             .receive_ready(
@@ -639,6 +639,7 @@ async fn during<T>(
 ) -> Result<T, Error> {
     let control = super::StreamingViewerControl {
         cx: budget.cx.clone(),
+        observation: link.session().observation_lifetime.clone(),
         input: match &link.parent {
             Parent::Observe(_) | Parent::Viewing(_, _) => None,
             Parent::Control(viewer, _) => Some(viewer.control()),

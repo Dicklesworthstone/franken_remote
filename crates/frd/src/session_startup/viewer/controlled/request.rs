@@ -147,6 +147,10 @@ impl<'a> Attempt<'a> {
         {
             return Err(Error::WrongBinding);
         }
+        self.session
+            .retain_clock(self.clock.get()?)
+            .map_err(Error::Clock)?;
+        self.session.check().map_err(Error::Session)?;
         channels
             .check_request(&self.session.transport, request)
             .map_err(Error::Input)?;
@@ -189,12 +193,13 @@ impl<'a> Attempt<'a> {
                     .map_err(Error::ControlRequest)?
             {
                 let cx = &self.session.cx;
+                let send_until = until.min(self.session.deadline());
                 match self.session.transport.send(
                     cx,
                     Route::Stream(self.session.routes.outbound),
                     bytes,
-                    until,
-                    || now(cx).is_ok_and(|n| n < until),
+                    send_until,
+                    || now(cx).is_ok_and(|n| n < send_until),
                 ) {
                     Ok(()) => pending
                         .sent(ClientInstant(now(cx).map_err(Error::Session)?))

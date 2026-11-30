@@ -2,17 +2,29 @@
 //! deadline and futures here are explicit schedules, not QUIC or codec claims.
 use super::super::decoder_startup;
 use super::*;
-use asupersync::{runtime::RuntimeBuilder, types::Budget};
+use crate::session_startup::viewer::observation::ObservationLifetime;
+use asupersync::{
+    runtime::RuntimeBuilder,
+    time::{TimerDriverHandle, VirtualClock},
+    types::Budget,
+};
 use std::{
     cell::Cell,
     rc::Rc,
+    sync::Arc,
     task::{Context, Waker},
 };
 
 fn control() -> (asupersync::runtime::Runtime, StreamingViewerControl) {
-    let runtime = RuntimeBuilder::current_thread().build().unwrap();
-    let control =
-        StreamingViewerControl::observing(runtime.request_cx_with_budget(Budget::INFINITE));
+    let runtime = RuntimeBuilder::current_thread()
+        .with_timer_driver(TimerDriverHandle::with_virtual_clock(Arc::new(
+            VirtualClock::new(),
+        )))
+        .build()
+        .unwrap();
+    let cx = runtime.request_cx_with_budget(Budget::INFINITE);
+    let lifetime = Arc::new(ObservationLifetime::new(cx.clone(), 1_000_000, 0));
+    let control = StreamingViewerControl::observing(cx, lifetime);
     (runtime, control)
 }
 fn expired() -> Error {
