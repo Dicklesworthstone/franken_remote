@@ -155,7 +155,7 @@ struct Running {
     input: InputSession,
     source_permission: Permission,
     // The receiver's opaque authority must retain THIS accepted owner.
-    _client_input: InputClient,
+    client_input: InputClient,
     cleaned: bool,
     upload: bool,
 }
@@ -292,7 +292,7 @@ impl Running {
             receiver,
             input,
             source_permission,
-            _client_input: client_input,
+            client_input,
             cleaned: false,
             upload,
         }
@@ -717,7 +717,7 @@ fn a_full_initial_snapshot_leaves_budget_for_later_versions_on_the_same_lane() {
 fn folder_offer_exceeding_its_announced_round_never_reaches_the_disk_worker() {
     runtime().block_on(async {
         let cx = Cx::current().unwrap();
-        oversized_round(&cx, false).await;
+        Box::pin(oversized_round(&cx, false)).await;
     });
 }
 
@@ -725,7 +725,7 @@ fn folder_offer_exceeding_its_announced_round_never_reaches_the_disk_worker() {
 fn upload_offer_exceeding_its_announced_round_never_reaches_the_host_disk_worker() {
     runtime().block_on(async {
         let cx = Cx::current().unwrap();
-        oversized_round(&cx, true).await;
+        Box::pin(oversized_round(&cx, true)).await;
     });
 }
 
@@ -1328,7 +1328,7 @@ fn mutation_after_upload_preparation_cannot_publish_a_different_source_version()
 fn larger_download_jobs_page_fairly_without_replaying_confirmed_versions() {
     runtime().block_on(async {
         let cx = Cx::current().unwrap();
-        paged_job(&cx, false, false).await;
+        Box::pin(paged_job(&cx, false, false)).await;
     });
 }
 
@@ -1337,7 +1337,7 @@ fn larger_upload_jobs_use_bounded_pages_on_legacy_and_duplex_lanes() {
     runtime().block_on(async {
         let cx = Cx::current().unwrap();
         for duplex in [false, true] {
-            paged_job(&cx, true, duplex).await;
+            Box::pin(paged_job(&cx, true, duplex)).await;
         }
     });
 }
@@ -1429,7 +1429,7 @@ fn cancelling_between_pages_preserves_the_original_completed_page_only() {
         let source = Directory::new();
         let destination = Directory::new();
         let page = fr_files::sync::live::MAX_ENTRIES;
-        for index in 0..page + 1 {
+        for index in 0..=page {
             fs::write(source.0.join(format!("item-{index:03}")), b"selected").unwrap();
         }
         let mut running = Running::new(&cx, &source.0, &destination.0, 41).await;

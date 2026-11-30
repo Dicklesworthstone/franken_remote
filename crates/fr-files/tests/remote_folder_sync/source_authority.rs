@@ -17,7 +17,7 @@ fn stopping_a_folder_job_finishes_its_source_without_another_network_turn() {
     for upload in [false, true] {
         runtime().block_on(async {
             let cx = Cx::current().unwrap();
-            fence_source(&cx, upload, Fence::Job, false).await;
+            Box::pin(fence_source(&cx, upload, Fence::Job, false)).await;
         });
     }
 }
@@ -27,7 +27,7 @@ fn revoking_source_consent_finishes_the_worker_without_revoking_input() {
     for upload in [false, true] {
         runtime().block_on(async {
             let cx = Cx::current().unwrap();
-            fence_source(&cx, upload, Fence::Permission, false).await;
+            Box::pin(fence_source(&cx, upload, Fence::Permission, false)).await;
         });
     }
 }
@@ -37,7 +37,7 @@ fn stopping_original_input_finishes_the_folder_source_without_network_service() 
     for upload in [false, true] {
         runtime().block_on(async {
             let cx = Cx::current().unwrap();
-            fence_source(&cx, upload, Fence::Input, false).await;
+            Box::pin(fence_source(&cx, upload, Fence::Input, false)).await;
         });
     }
 }
@@ -47,7 +47,7 @@ fn source_consent_revocation_keeps_the_original_published_prefix() {
     for upload in [false, true] {
         runtime().block_on(async {
             let cx = Cx::current().unwrap();
-            fence_source(&cx, upload, Fence::Permission, true).await;
+            Box::pin(fence_source(&cx, upload, Fence::Permission, true)).await;
         });
     }
 }
@@ -81,7 +81,7 @@ async fn fence_source(cx: &Cx, upload: bool, fence: Fence, prefix: bool) {
     match fence {
         Fence::Job => running.host.stop(),
         Fence::Permission => running.source_permission.revoke(),
-        Fence::Input if upload => running._client_input.stop(StopReason::Disconnected),
+        Fence::Input if upload => running.client_input.stop(StopReason::Disconnected),
         Fence::Input => running.input.revoke(),
     }
     // Do not stop/service the Sender or drive either connection: that would
@@ -104,7 +104,7 @@ async fn fence_source(cx: &Cx, upload: bool, fence: Fence, prefix: bool) {
     assert_eq!(running.host.status().confirmed_publications, publications);
     if !matches!(fence, Fence::Input) {
         running.input_live(cx);
-        assert!(running._client_input.stopped().is_none());
+        assert!(running.client_input.stopped().is_none());
     }
 
     // Original cleanup records the interrupted source without losing an

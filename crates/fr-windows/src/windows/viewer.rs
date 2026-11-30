@@ -62,7 +62,7 @@ pub struct View {
     pub(crate) audio: Option<crate::options::AudioOptions>,
 }
 
-use super::render::Renderer;
+use super::render::{DrawOutcome, Renderer};
 use crate::{
     change_display::{self, Action, Activation, Cause, Refusal, Replacements},
     geometry::{
@@ -942,6 +942,9 @@ fn draw_latest(
     hwnd: HWND,
     cursor_changed: bool,
 ) -> (bool, bool) {
+    // Selection and all following native preparation belong to this exact
+    // window lifetime. A nested hide, resize or close cannot reauthorize it.
+    let lifetime = control::lifetime();
     let shared = v.session.shared();
     // A local resize/move invalidates its coordinate mapping immediately.
     // Redraw the one retained picture even on a static desktop, preserving
@@ -980,6 +983,12 @@ fn draw_latest(
         cursor::retire(v, hwnd);
         return (false, false);
     };
+    let original = crate::presentation::Original {
+        attempt,
+        frame: info.frame,
+        display,
+        lifetime,
+    };
     if v.framing_attempt != attempt || v.display != display {
         v.framing.reset();
         v.framing_attempt = attempt;
@@ -1002,7 +1011,6 @@ fn draw_latest(
         cursor::retire(v, hwnd);
         return (false, false);
     }
-    let lifetime = control::lifetime();
     let drawn = video::texture_of(&sample).and_then(|(texture, slice)| {
         v.renderer
             .draw(
@@ -1010,13 +1018,32 @@ fn draw_latest(
                 slice,
                 presentation,
                 info.full_range,
-                attempt,
+                original,
                 info.sequence,
+                || crate::presentation::Current {
+                    attempt: shared.frames.app_id(0),
+                    frame: shared.frames.app_id(info.frame),
+                    display: shared.display_for_frame(info.frame),
+                    lifetime: control::lifetime(),
+                    visible: control::visible_now(),
+                    closing: CLOSE_PENDING.with(Cell::get),
+                    // Last: sample the original observation's deadline after
+                    // metadata locks, even if its session task is stalled.
+                    live: shared.presentation_live(attempt),
+                },
             )
             .ok()
-            .flatten()
     });
-    let Some(_dest) = drawn else {
+    if matches!(drawn, Some(DrawOutcome::NotCurrent)) {
+        // This draw submitted no pixels. Keep earlier presentation witnesses
+        // until their ordinary cleanup erases them; a native lifecycle fence
+        // is not a renderer failure or permission to start another connection.
+        v.mapping = None;
+        v.repaint_pending = true;
+        cursor::retire(v, hwnd);
+        return (false, false);
+    }
+    let Some(DrawOutcome::Submitted) = drawn else {
         // A failed Present has an unknown display outcome. Preserve evidence
         // of either old or newly submitted cursor pixels until cleanup.
         v.cursor_drawn = overlay.or(v.cursor_drawn);
@@ -1044,6 +1071,7 @@ fn draw_latest(
         || shared.frames.app_id(0) != attempt
         || shared.display_for(attempt) != Some(display)
         || control::lifetime() != lifetime
+        || !shared.presentation_live(attempt)
     {
         v.mapping = None;
         cursor::retire(v, hwnd);

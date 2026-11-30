@@ -3,7 +3,7 @@
 //! into the BGRA back buffer. The original display aspect determines the
 //! destination; encoded dimensions determine sampling. The picture never
 //! leaves the GPU.
-use crate::geometry::{Presentation, Rect};
+use crate::{geometry::Presentation, presentation};
 mod cursor;
 use core::mem::ManuallyDrop;
 use windows::Win32::Foundation::{HWND, RECT, S_OK};
@@ -47,6 +47,13 @@ pub struct Renderer {
     /// Only exact `S_OK` admits picture/cursor handoff accounting. Other
     /// successful DXGI statuses do not prove this presentation was accepted.
     present_accepted: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DrawOutcome {
+    InvalidGeometry,
+    NotCurrent,
+    Submitted,
 }
 
 impl Renderer {
@@ -206,19 +213,24 @@ impl Renderer {
     /// Converts the complete admitted crop of `texture` into its original
     /// display-space placement and presents it on the next vertical blank.
     /// Cursor rendering and input use the same checked placement.
-    #[allow(clippy::too_many_lines, reason = "one ordered sequence of COM calls")]
-    pub fn draw(
+    #[allow(
+        clippy::too_many_lines,
+        clippy::too_many_arguments,
+        reason = "one ordered sequence of COM calls with original-frame authorization"
+    )]
+    pub(super) fn draw(
         &mut self,
         texture: &ID3D11Texture2D,
         slice: u32,
         presentation: Presentation,
         full_range: bool,
-        attempt: u64,
+        original: presentation::Original,
         sequence: u64,
-    ) -> Result<Option<Rect>> {
+        current: impl FnOnce() -> presentation::Current,
+    ) -> Result<DrawOutcome> {
         self.present_accepted = false;
         if presentation.window() != self.size {
-            return Ok(None);
+            return Ok(DrawOutcome::InvalidGeometry);
         }
         let picture = presentation.picture();
         let dest = presentation.destination;
@@ -323,12 +335,18 @@ impl Renderer {
             blt?;
             drop(output);
             self.cursor
-                .draw(&back_buffer, presentation, attempt, sequence)?;
+                .draw(&back_buffer, presentation, original.attempt, sequence)?;
             drop(back_buffer);
-            let status = swap_chain.Present(1, DXGI_PRESENT(0));
+            // COM preparation and cursor work can dispatch native callbacks.
+            // Recheck the ORIGINAL owner after all of it, with no session lock
+            // held across Present. Refusal leaves these pixels unsubmitted.
+            let Some(status) = original.submit(current, || swap_chain.Present(1, DXGI_PRESENT(0)))
+            else {
+                return Ok(DrawOutcome::NotCurrent);
+            };
             self.present_accepted = status == S_OK;
             status.ok()?;
         }
-        Ok(Some(dest))
+        Ok(DrawOutcome::Submitted)
     }
 }

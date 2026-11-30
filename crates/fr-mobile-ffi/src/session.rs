@@ -85,7 +85,8 @@ use frd::{
     },
     session_startup::{
         ControlledViewer, ControlledViewerError, InteractiveViewerState, NativeObserver,
-        ObserverError, ObserverPolicy, Presentation, StreamingViewerError, Viewer, ViewerControl,
+        ObserverError, ObserverPolicy, Presentation, StreamingViewerControl, StreamingViewerError,
+        Viewer, ViewerControl,
         viewer_events::{
             ClientInstant, Event as InputEvent, InputContext, Layout, LocalPoint, Located,
             NativeCapture, PositionedAction, Source,
@@ -280,6 +281,11 @@ struct PresentationDisplay {
     size: (u32, u32),
 }
 
+struct PresentationControl {
+    attempt: u64,
+    control: StreamingViewerControl,
+}
+
 /// Everything the app's threads and the session thread share.
 pub struct Shared {
     pub events: Events,
@@ -331,6 +337,9 @@ pub struct Shared {
     focus_closed: AtomicBool,
     picture: Mutex<(u32, u32)>,
     display: Mutex<Option<PresentationDisplay>>,
+    /// The original protocol owner's live deadline, shared with the native
+    /// renderer. Cleanup withdraws it before waiting for native work.
+    presentation_control: Mutex<Option<PresentationControl>>,
     full_range: AtomicBool,
     hardware: AtomicI32,
     pin: Mutex<Option<String>>,
@@ -378,6 +387,59 @@ impl Shared {
         self.display_for(attempt)
     }
 
+    /// Final presentation liveness for this original frame owner. The protocol
+    /// handle samples its own published observation deadline even if the session
+    /// task is not running. Geometry alone, or a replacement control, cannot
+    /// authorize pixels. No metadata lock survives this call or reaches native
+    /// presentation, and this method cannot renew the original deadline.
+    pub fn presentation_live(&self, attempt: u64) -> bool {
+        let Ok(slot) = self.presentation_control.lock() else {
+            return false;
+        };
+        let Some(original) = slot.as_ref().filter(|original| original.attempt == attempt) else {
+            return false;
+        };
+        attempt != 0
+            && self.frames.app_id(0) == attempt
+            && !self.close.load(Ordering::SeqCst)
+            && !self.finished()
+            && !original.control.is_stopped()
+    }
+
+    fn bind_presentation_control(
+        &self,
+        attempt: u64,
+        control: StreamingViewerControl,
+    ) -> Result<(), ()> {
+        let previous = self
+            .frames
+            .with_current(attempt, || {
+                let mut slot = self.presentation_control.lock().map_err(|_| ())?;
+                if self.close.load(Ordering::SeqCst)
+                    || self.finished()
+                    || control.is_stopped()
+                    || slot
+                        .as_ref()
+                        .is_some_and(|original| original.attempt == attempt)
+                {
+                    return Err(());
+                }
+                Ok(slot.replace(PresentationControl { attempt, control }))
+            })
+            .map_err(|_| ())??;
+        drop(previous);
+        Ok(())
+    }
+
+    fn retire_presentation_control(&self) {
+        let previous = self
+            .presentation_control
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        drop(previous);
+    }
+
     /// Copy only bounded cursor metadata for the original retained picture.
     /// The callback runs under the frame and cursor gates: it must not allocate,
     /// call native code or acquire any other session lock.
@@ -419,6 +481,7 @@ impl Shared {
     }
 
     fn clear_presentation(&self) {
+        self.retire_presentation_control();
         self.frames.clear();
         if let Ok(mut cursor) = self.cursor.lock() {
             let _ = cursor.reset(0, self.frames.sequence());
@@ -534,6 +597,7 @@ impl Shared {
             focus_closed: AtomicBool::new(false),
             picture: Mutex::new((0, 0)),
             display: Mutex::default(),
+            presentation_control: Mutex::default(),
             full_range: AtomicBool::new(false),
             hardware: AtomicI32::new(-1),
             pin: Mutex::default(),
@@ -2487,7 +2551,8 @@ impl Application for Mobile {
         let selection = self.shared.clone();
         let display_choice = self.display;
         let opening = viewer.observe_with_renderer(
-            move |display, _original| async move {
+            move |display, original| async move {
+                shared.bind_presentation_control(presentation_attempt, original)?;
                 native_started.set(true);
                 shared.events.push(Event {
                     kind: kind::VIDEO,
@@ -2700,6 +2765,7 @@ impl Application for Mobile {
         deadline: Deadline,
     ) -> impl Future<Output = Result<(), CallbackError>> {
         // Fence at call time: no input or local file choice outlives the attempt.
+        self.shared.retire_presentation_control();
         #[cfg(any(target_os = "ios", target_os = "macos"))]
         self.shared.clear_upload_selection();
         self.shared.retire_control_request();

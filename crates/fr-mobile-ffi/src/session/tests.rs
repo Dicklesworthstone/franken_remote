@@ -803,6 +803,10 @@ fn presentation_display_is_original_and_survives_notification_overflow() {
     }
     assert_eq!(shared.events.poll().unwrap().kind, kind::OVERFLOW);
     assert_eq!(shared.display_for(original), Some((5120, 2880)));
+    assert!(
+        !shared.presentation_live(original),
+        "retained geometry alone is not a live observation owner"
+    );
 
     shared.frames.begin_attempt().unwrap();
     let current = shared.frames.app_id(0);

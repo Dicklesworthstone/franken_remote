@@ -1,5 +1,32 @@
 # Implementation status
 
+## Recheck the original Windows picture immediately before presentation (2026-11-30)
+
+Windows now checks the original attempt, retained frame, approved display,
+native window lifetime, visibility, pending close and original protocol owner
+after texture conversion and cursor drawing, immediately before DXGI Present.
+An owner retired during native preparation submits no new pixels and produces
+no presentation receipt. This ordinary retirement is distinct from a native
+renderer failure and does not initiate reconnect.
+
+The mobile/session bridge retains the exact protocol control supplied to its
+renderer factory for that app attempt. Cleanup withdraws it before native waits.
+Its short metadata guard ends before Present; no native call runs under it. The
+post-Present check also samples the original owner, after recording any actual
+submitted image for cleanup. A retirement during Present therefore cannot
+launder the outcome into a fresh drawn receipt or erase native custody.
+
+Validation: the exact pinned Cargo suite for `fr-core`, `fr-wire`, `fr-media`,
+`fr-client` and `fr-windows` passes **2,311 tests**. All five packages also pass
+Clippy for all targets/features with warnings denied. The six tests of the
+actual production ownership predicate pass again after lint fixes; they cover
+every original scope, equal-dimension replacement, late preparation
+invalidation, no-submission refusal and native-result retention. Pinned
+formatting and whitespace checks pass. These portable checks do not compile
+the Windows-only COM calls or platform session bridge: hosted Windows-target
+compilation and real DXGI/display execution remain separate gates. Tracking:
+`fr-windows-presentation-owner-m4rt`.
+
 ## Include both directions of Linux microphone forwarding in installations (2026-11-30)
 
 Linux release builds now enable the existing `linux-microphone` client and
@@ -92,11 +119,16 @@ and surviving input/control. Earlier pre-offer mutation remains covered by the
 private source-preflight tests. The standing-upload/ordinary-download regression
 uses the original transport's next channel ID in either registration order.
 
-Validation at this source checkpoint: exact pinned formatting and independent
-source review pass. Native Cargo validation remains pending after executor
-restarts, memory limits and shared-volume exhaustion; no new filesystem/UDP/TLS
-pass or native desktop qualification is claimed here. The existing focused
-folder-sync workflow will run this source. Tracking: `fr-sync-publication-replay-h2mu`.
+Native evidence recovered from GitHub run 46481054015 at source
+`6b6781e65241de2833e0012a11d59843722e25fc`: the complete `fr-files` package
+passed **350 tests**, with zero failures and one ignored, including all three
+publication-receipt groups and all 29 remote-folder-sync tests. The aggregate
+job failed on 11 pre-existing test-code Clippy diagnostics. The current source
+pins eight existing large helper futures, uses an inclusive page range and
+renames the used input-owner field, preserving every assertion and test path.
+Those narrow repairs pass pinned formatting and whitespace checks; their
+native Clippy rerun and desktop qualification remain separate gates.
+Tracking: `fr-sync-publication-replay-h2mu`.
 
 ## Browser sender-pressure bitrate reduction (2026-11-30)
 

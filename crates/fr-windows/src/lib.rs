@@ -82,6 +82,8 @@ mod outcome;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod playback;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod presentation;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod receive_choice;
 // Shared completion capture uses the same Windows/dev-only core as the picker.
 #[cfg(any(windows, test))]
