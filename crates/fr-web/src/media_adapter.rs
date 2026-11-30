@@ -88,6 +88,8 @@ pub struct PreparedConfiguration {
     pub coded_height: u32,
     pub crop_width: u32,
     pub crop_height: u32,
+    pub display_width: u32,
+    pub display_height: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -230,6 +232,8 @@ impl MediaAdapter {
             coded_height: prepared.coded_height,
             crop_width: prepared.crop_width,
             crop_height: prepared.crop_height,
+            display_width: prepared.crop_width,
+            display_height: prepared.crop_height,
         })
     }
 

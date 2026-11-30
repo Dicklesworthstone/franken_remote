@@ -34,8 +34,8 @@ use std::{
     time::Duration,
 };
 
-mod exclusive;
 mod browser;
+mod exclusive;
 mod pull;
 pub use browser::BrowserAudioRecord;
 

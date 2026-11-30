@@ -152,8 +152,8 @@ function received(f, sequence = 1, now = 21, capture = 20000) {
     return JSON.parse(f.adapter.takeAudioPacket(f.attempt, now + 0.1));
 }
 
-test("actual WASM exposes ABI7 audio operations and tolerates polling before host negotiation", () => {
-    assert.equal(bindings.browserAbiVersion(), 7);
+test("actual WASM exposes ABI8 audio operations and tolerates polling before host negotiation", () => {
+    assert.equal(bindings.browserAbiVersion(), 8);
     assert.equal(bindings.maxAudioRecordBytes(), 2048);
     const f = owner();
     try {

@@ -9,6 +9,20 @@ use wasm_bindgen::prelude::{JsValue, wasm_bindgen};
 
 mod audio;
 
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "Only finite integral axes within the bounded u32 picture range are converted."
+)]
+fn picture_axis(value: f64) -> Result<u32, JsValue> {
+    let minimum = f64::from(fr_wire::display::picture::MIN_BOX_PIXELS);
+    let maximum = f64::from(fr_wire::negotiation::browser::limits().max_dimension_pixels());
+    if !value.is_finite() || value.fract() != 0.0 || !(minimum..=maximum).contains(&value) {
+        return Err(js_error(BrowserAdapterError::InvalidPicture));
+    }
+    Ok(value as u32)
+}
+
 #[wasm_bindgen(js_name = browserAbiVersion)]
 pub fn browser_abi_version() -> u32 {
     BROWSER_ABI_VERSION
@@ -56,6 +70,24 @@ impl BrowserAdapter {
         self.inner
             .begin(role, instant)
             .map(BrowserAttempt::get)
+            .map_err(js_error)
+    }
+
+    #[wasm_bindgen(js_name = requestPicture)]
+    pub fn request_picture(
+        &mut self,
+        attempt: u32,
+        width: f64,
+        height: f64,
+        now_ms: f64,
+    ) -> Result<(), JsValue> {
+        let attempt = BrowserAttempt(attempt);
+        self.inner.require_attempt(attempt).map_err(js_error)?;
+        let width = picture_axis(width)?;
+        let height = picture_axis(height)?;
+        let now = self.timestamp(attempt, now_ms)?;
+        self.inner
+            .request_picture(attempt, width, height, now)
             .map_err(js_error)
     }
 

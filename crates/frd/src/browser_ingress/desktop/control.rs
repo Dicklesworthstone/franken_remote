@@ -243,7 +243,11 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
         startup_until_us,
         reaped: AtomicBool::new(false),
         parked: Mutex::new([None, None, None]),
-        writing: [AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false)],
+        writing: [
+            AtomicBool::new(false),
+            AtomicBool::new(false),
+            AtomicBool::new(false),
+        ],
     });
     // Install original cleanup custody before the first native preparation poll.
     reservation.install(Arc::clone(&session))?;
@@ -390,18 +394,7 @@ async fn prepare(session: &Session, launch: Launch, choose: SelectSource) -> io:
         return Err(failed());
     }
     let display = catalog.selected(choice).map_err(|_| failed())?;
-    let limits = session.selection.limits;
-    limits
-        .validate_coded_dimensions(configuration.width, configuration.height)
-        .map_err(|_| failed())?;
-    if configuration.max_access_unit_bytes > limits.max_encoded_access_unit_bytes()
-        || !display.is_picture(configuration.width, configuration.height)
-        || (requested.is_some()
-            && !display.accepts_picture(false, configuration.width, configuration.height))
-        || configuration.fps == 0
-    {
-        return Err(failed());
-    }
+    check_configuration(&session.selection, display, configuration)?;
     let source = discovered
         .configure_browser(
             &session.control,
@@ -436,6 +429,34 @@ async fn prepare(session: &Session, launch: Launch, choose: SelectSource) -> io:
         2,
         encode_attachment(browser::attachment::Message::Binding(descriptor), session)?,
     )
+}
+
+fn check_configuration(
+    selection: &Selection,
+    display: display_wire::Display,
+    configuration: Configuration,
+) -> io::Result<()> {
+    let scaled = fr_wire::display::picture::selected(&selection.capabilities);
+    if scaled != selection.picture.is_some()
+        || (scaled && !browser::display_selection_selected(selection))
+    {
+        return Err(failed());
+    }
+    // Browser video has its own source. Both endpoints can therefore demand
+    // the exact canonical picture inside the original requested box: neither
+    // an unsolicited crop nor a larger shared/native picture is substituted.
+    let expected = display.picture(selection.picture).map_err(|_| failed())?;
+    let limits = selection.limits;
+    limits
+        .validate_coded_dimensions(configuration.width, configuration.height)
+        .map_err(|_| failed())?;
+    if (configuration.width, configuration.height) != expected
+        || configuration.max_access_unit_bytes > limits.max_encoded_access_unit_bytes()
+        || configuration.fps == 0
+    {
+        return Err(failed());
+    }
+    Ok(())
 }
 
 async fn choose_display(

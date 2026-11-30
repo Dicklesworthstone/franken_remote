@@ -34,7 +34,7 @@ mod cursor;
 pub use cursor::CursorSnapshot;
 mod display_choice;
 use display_choice::DisplayChoice;
-pub use display_choice::{DisplayCatalogSnapshot, DisplayOptionSnapshot};
+pub use display_choice::{DisplayCatalogSnapshot, DisplayOptionSnapshot, PictureSnapshot};
 mod recovery;
 use recovery::Recovery;
 mod observation;
@@ -107,6 +107,8 @@ pub struct ConfigurationParameters<'a> {
     coded_height: u32,
     crop_width: u32,
     crop_height: u32,
+    display_width: u32,
+    display_height: u32,
     fps: u16,
     primaries: u8,
     transfer: u8,
@@ -122,6 +124,8 @@ pub struct ConfigurationParameters<'a> {
 #[allow(clippy::struct_excessive_bools)]
 pub(crate) struct DesktopSession {
     offer: Offer,
+    requested_picture: Option<(u32, u32)>,
+    picture: Option<PictureSnapshot>,
     host: Option<Offer>,
     selected: Option<Selection>,
     selected_queued: bool,
@@ -161,9 +165,11 @@ pub(crate) struct DesktopSession {
 }
 
 impl DesktopSession {
-    pub fn new(offer: Offer) -> Self {
+    pub fn new(offer: Offer, requested_picture: Option<(u32, u32)>) -> Self {
         Self {
             offer,
+            requested_picture,
+            picture: None,
             host: None,
             selected: None,
             selected_queued: false,
@@ -206,12 +212,17 @@ impl DesktopSession {
         self.selected.as_ref()
     }
     pub(crate) fn audio_authority(
-        &mut self, core: &mut BrowserSessionCore, now: u64,
+        &mut self,
+        core: &mut BrowserSessionCore,
+        now: u64,
     ) -> Result<crate::audio::Authority, Error> {
         self.check_observation(core, now)?;
         let clock = core.correlation(now).ok_or(Error::InvalidClock)?;
-        let observation_until = self.observation.as_ref()
-            .and_then(Observation::local_deadline_us).ok_or(Error::InvalidClock)?;
+        let observation_until = self
+            .observation
+            .as_ref()
+            .and_then(Observation::local_deadline_us)
+            .ok_or(Error::InvalidClock)?;
         Ok(crate::audio::Authority {
             parent: self.parent()?,
             limits: self.limits(),
@@ -370,7 +381,19 @@ impl DesktopSession {
                         return Err(Error::InvalidRole);
                     }
                     browser::check_host(&self.offer, &host)?;
-                    let selected = browser::select(&host)?;
+                    if self.requested_picture.is_some()
+                        && !fr_wire::display::picture::selected(&host.capabilities)
+                    {
+                        return Err(Error::PictureUnavailable);
+                    }
+                    let selected =
+                        browser::select_picture(&host, self.requested_picture).map_err(|_| {
+                            if self.requested_picture.is_some() {
+                                Error::PictureUnavailable
+                            } else {
+                                Error::InvalidControl
+                            }
+                        })?;
                     self.queue_negotiation(&Message::SelectedConfiguration(selected.clone()))?;
                     self.host = Some(host);
                     self.selected = Some(selected);
@@ -644,9 +667,7 @@ impl DesktopSession {
                 binding.configuration.as_raw(),
                 self.limits(),
             )?;
-            if self.display_selection_enabled() && !self.display_choice.accepts_picture(config) {
-                return Err(Error::InvalidDisplay);
-            }
+            let picture = self.checked_picture(config)?;
             let media_limits = self.media_limits()?;
             let mut receiver = ReceivePipeline::new(
                 ReceiveConfig {
@@ -663,6 +684,7 @@ impl DesktopSession {
             receiver.configure_frame_rate(config.fps)?;
             self.receiver = Some(receiver);
             self.configuration = Some(bytes.to_vec());
+            self.picture = Some(picture);
             self.sync_view(core, now)?;
             return Ok(if self.configuration_ready() {
                 "configuration"
@@ -850,12 +872,15 @@ impl DesktopSession {
         else {
             return Err(Error::InvalidMedia);
         };
+        let picture = self.picture.ok_or(Error::InvalidState)?;
         Ok(ConfigurationParameters {
             generation: binding.configuration.as_raw().to_string(),
             coded_width: c.coded_width,
             coded_height: c.coded_height,
             crop_width: c.crop_width,
             crop_height: c.crop_height,
+            display_width: picture.display_width,
+            display_height: picture.display_height,
             fps: c.fps,
             primaries: c.primaries,
             transfer: c.transfer,
@@ -886,6 +911,7 @@ impl DesktopSession {
             binding.configuration.as_raw(),
             self.limits(),
         )?;
+        let picture = self.picture.ok_or(Error::InvalidState)?;
         let p = core.admit_decoder_configuration(config, c.decoded_pictures, c.hvcc)?;
         self.decoder = Some(p.decoder);
         Ok(PreparedConfiguration {
@@ -897,6 +923,8 @@ impl DesktopSession {
             coded_height: p.coded_height,
             crop_width: p.crop_width,
             crop_height: p.crop_height,
+            display_width: picture.display_width,
+            display_height: picture.display_height,
         })
     }
     fn decoder(&self, serial: u64) -> Result<DecoderInstance, Error> {

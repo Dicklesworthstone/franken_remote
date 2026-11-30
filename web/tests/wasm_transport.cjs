@@ -26,7 +26,7 @@ before(async () => {
     const exports = await bindings.default({ module_or_path: bytes });
     assert.ok(exports.memory instanceof WebAssembly.Memory);
     assert.equal(typeof exports.browseradapter_new, "function");
-    assert.equal(bindings.browserAbiVersion(), 6);
+    assert.equal(bindings.browserAbiVersion(), 8);
     assert.equal(bindings.maxBootstrapBytes(), 4096);
     assert.equal(bindings.maxControlRecordBytes(), 65536);
 });
@@ -121,7 +121,7 @@ function rustFixture(response = available(), options = {}, fixture = ioFixture) 
         owners.push(owner);
         const core = {};
         for (const name of [
-            "begin", "bootstrapRequest", "acceptBootstrap", "clientHello",
+            "begin", "requestPicture", "bootstrapRequest", "acceptBootstrap", "clientHello",
             "receiveControl", "lifecycle", "tick", "disconnect", "snapshot",
             "takeControl", "controlQueued", "selectDisplay", "needsVideo", "desktopSnapshot", "configurationReady",
             "cursorSnapshot", "cursorPixels",
@@ -783,4 +783,94 @@ test("detached picker buttons and late catalog callbacks cannot select a replace
     assert.deepEqual(Buffer.from(current.sent.at(-1)), displayFixture.selection());
     f.click("btn-disconnect");
     disposed(f);
+});
+
+
+function pictureCapabilities({ legacy = false } = {}) {
+    const old = displayFixture.capabilities(OBSERVER_HELLO, { legacy });
+    const payload = old.subarray(24);
+    const name = Buffer.from("scaled-picture");
+    const selected = Buffer.concat([
+        payload.subarray(0, -1), scalar(name.length, 4), name,
+        scalar(1, 2), Buffer.from([0, 0]),
+    ]);
+    selected.writeUInt32BE(payload.readUInt32BE(43) + 1, 43);
+    return record(2, selected);
+}
+
+test("actual WASM freezes the explicit picture box into negotiation and selects the full source display", async () => {
+    for (const [choice, width, height] of [["1080p", 1920, 1080], ["720p", 1280, 720]]) {
+        const f = rustFixture(available(), {}, uiFixture);
+        f.element("video-size").value = choice;
+        const socket = await openDisplayUi(f);
+        const hello = Buffer.from(socket.sent[0]);
+        assert.ok(hello.includes(Buffer.from("scaled-picture")));
+        assert.equal(hello.readUInt32BE(24 + 43), 8);
+        assert.equal(callCount(f.owners[0], "requestPicture"), 1);
+        assert.deepEqual(JSON.parse(f.owners[0].adapter.snapshot()).requested_picture, { width, height });
+        socket.message(wireBuffer(pictureCapabilities()));
+        const selection = Buffer.from(socket.sent.at(-1));
+        assert.equal(selection.readUInt16BE(6), 3);
+        assert.deepEqual(selection.subarray(-8), Buffer.concat([scalar(width, 4), scalar(height, 4)]));
+        socket.message(wireBuffer(approvalOpened(selection)));
+        const full = { handle: 21, geometry: 0, x: -3840, y: 0, width: 3840, height: 2160 };
+        socket.message(wireBuffer(displayFixture.catalog([full])));
+        assert.deepEqual(Buffer.from(socket.sent.at(-1)), displayFixture.selection(full));
+        assert.equal(JSON.parse(f.owners[0].adapter.snapshot()).picture, null,
+            "a requested fit is not yet a verified decoder configuration");
+        assert.equal(f.element("connection-state").textContent, "Preparing desktop video...");
+        assert.equal(f.element("video-size").disabled, true);
+        noAuthority(JSON.parse(f.owners[0].adapter.snapshot()));
+        f.click("btn-disconnect");
+        disposed(f);
+    }
+});
+
+test("actual WASM refuses a missing scaling or display capability without a native fallback", async () => {
+    for (const capabilities of [
+        displayFixture.capabilities(OBSERVER_HELLO),
+        pictureCapabilities({ legacy: true }),
+    ]) {
+        const f = rustFixture(available(), {}, uiFixture);
+        f.element("video-size").value = "720p";
+        const socket = await openDisplayUi(f);
+        socket.message(wireBuffer(capabilities));
+        assert.equal(f.owners[0].final.refusal_code, "browser_picture_unavailable");
+        assert.equal(f.element("connection-state").textContent, "Refused");
+        assert.match(f.element("refusal-detail").textContent, /Native resolution/);
+        assert.equal(f.element("video-size").value, "720p");
+        assert.equal(socket.sent.length, 1, "no downgraded selection is sent");
+        disposed(f);
+    }
+});
+
+test("actual WASM rejects a host that changes the selected picture box", async () => {
+    const f = rustFixture(available(), {}, uiFixture);
+    f.element("video-size").value = "720p";
+    const socket = await openDisplayUi(f);
+    socket.message(wireBuffer(pictureCapabilities()));
+    const selected = Buffer.from(socket.sent.at(-1));
+    selected.writeUInt32BE(1920, selected.length - 8);
+    selected.writeUInt32BE(1080, selected.length - 4);
+    socket.message(wireBuffer(approvalOpened(selected)));
+    assert.equal(f.element("connection-state").textContent, "Refused");
+    assert.equal(f.sockets.length, 1);
+    assert.equal(f.owners[0].freed, 1);
+    noAuthority(f.owners[0].final);
+    disposed(f);
+});
+
+test("actual WASM rejects fractional, nonfinite and out-of-range picture dimensions at its boundary", () => {
+    for (const [width, height] of [
+        [0, 1080], [63, 1080], [1920, 63], [8193, 1080],
+        [1920.5, 1080], [1920, 1080.5], [NaN, 1080], [1920, Infinity],
+        [-4294965376, 1080], [4294969216, 1080],
+    ]) {
+        const adapter = new bindings.BrowserAdapter();
+        const attempt = adapter.begin("observer", 100);
+        try {
+            assert.throws(() => adapter.requestPicture(attempt, width, height, 100.1),
+                (error) => error === "browser_picture_invalid");
+        } finally { adapter.disconnect(attempt); adapter.free(); }
+    }
 });

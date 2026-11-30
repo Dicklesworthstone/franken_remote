@@ -144,11 +144,14 @@ function approvalOpened(selected, request = 13, observationUntil = 3100000) {
 }
 function openedDesktop(adapter, synchronize = true, displayOptions = {}) {
     const { legacy = false, cursor = true, recovery = true, displays = [displayFixture.FIRST], index = 0,
-        observationUntil = 3005000 } = displayOptions;
+        observationUntil = 3005000, picture = null } = displayOptions;
     const attempt = adapter.begin("observer", 1);
+    if (picture) adapter.requestPicture(attempt, picture.width, picture.height, 1);
     adapter.acceptBootstrap(attempt, bootstrap(), 2);
     adapter.clientHello(attempt, 3);
-    adapter.receiveControl(attempt, displayFixture.capabilities(OBSERVER_HELLO, { legacy, cursor, recovery }), 4);
+    let capabilities = displayFixture.capabilities(OBSERVER_HELLO, { legacy, cursor, recovery });
+    if (picture) capabilities = withPictureCapabilities(capabilities);
+    adapter.receiveControl(attempt, capabilities, 4);
     const selected = adapter.takeControl(attempt, 4.1);
     assert.equal(kind(selected), 3);
     adapter.controlQueued(attempt, 4.2);
@@ -446,6 +449,67 @@ function openedForSelection(adapter, { start = 100, approval = false, legacy = f
     return attempt;
 }
 
+// Add the optional canonical capability independently of the encoder under test.
+function withPictureCapabilities(capabilities) {
+    const payload = Buffer.from(capabilities).subarray(24);
+    const name = Buffer.from("scaled-picture");
+    const extended = Buffer.concat([
+        payload.subarray(0, -1), u32(name.length), name, scalar(1, 2), Buffer.from([0, 0]),
+    ]);
+    extended.writeUInt32BE(payload.readUInt32BE(43) + 1, 43);
+    return record(2, 0, extended);
+}
+
+test("actual WASM admits a scaled HEVC picture while retaining the full large-display geometry", () => withAdapter((adapter) => {
+    // 4096*3072 stays inside the browser's unchanged 16,777,216-pixel catalog
+    // ceiling. Its canonical 320*240 output uses the real checked hvcC fixture.
+    const display = { handle: 21, geometry: 0, x: -4096, y: 0, width: 4096, height: 3072 };
+    const picture = { width: 320, height: 240 };
+    const { attempt } = openedDesktop(adapter, true, { displays: [display], picture });
+    assert.equal(adapter.configurationReady(), true);
+    const snapshot = noAuthority(adapter);
+    assert.deepEqual(snapshot.requested_picture, picture);
+    assert.deepEqual(snapshot.picture, {
+        display_width: 4096, display_height: 3072, width: 320, height: 240,
+    });
+    assert.equal(JSON.parse(adapter.desktopSnapshot()).retainedDecoders, 0);
+    const configuration = JSON.parse(adapter.configurationParameters());
+    const prepared = JSON.parse(adapter.prepareDesktopConfiguration());
+    for (const value of [configuration, prepared]) {
+        assert.equal(value.displayWidth, 4096);
+        assert.equal(value.displayHeight, 3072);
+        assert.equal(value.cropWidth, 320);
+        assert.equal(value.cropHeight, 240);
+    }
+    const decoder = BigInt(prepared.decoder);
+    adapter.desktopConfigured(decoder, 11);
+    assert.equal(kind(adapter.takeVideoFeedback(attempt, 11)), 0x31);
+    receivePicture(adapter, attempt);
+    const callback = takePicture(adapter, attempt, 20.2);
+    const output = JSON.parse(adapter.desktopOutput(decoder, callback, 21));
+    assert.equal(output.canPresent, true);
+    adapter.desktopPresented(decoder, callback, 22, true);
+    assert.equal(JSON.parse(adapter.snapshot()).state_label, "viewing");
+    adapter.desktopFrameClosed(decoder, callback, 23);
+    assert.equal(pressure(adapter, attempt, 23).frames, 1n);
+    adapter.disconnect(attempt);
+    adapter.desktopDecoderClosed(decoder);
+    assert.equal(JSON.parse(adapter.desktopSnapshot()).retainedDecoders, 0);
+    assert.equal(JSON.parse(adapter.snapshot()).picture, null);
+}));
+
+test("actual WASM refuses a valid HEVC picture with dimensions different from the original negotiated fit", () => withAdapter((adapter) => {
+    const display = { handle: 21, geometry: 0, x: 0, y: 0, width: 4096, height: 3072 };
+    fails("browser_picture_invalid", () => openedDesktop(adapter, true, {
+        displays: [display], picture: { width: 640, height: 480 },
+    }));
+    const snapshot = noAuthority(adapter);
+    assert.equal(snapshot.state_label, "refused");
+    assert.equal(snapshot.picture, null);
+    assert.equal(JSON.parse(adapter.desktopSnapshot()).retainedDecoders, 0);
+    assert.equal(JSON.parse(adapter.desktopSnapshot()).inflightFrames, 0);
+}));
+
 test("actual WASM selects a nondefault display and admits its real HEVC picture through native custody", () => withAdapter((adapter) => {
     const { attempt, decoder } = configuredDesktop(adapter, {
         displays: [displayFixture.SECOND, displayFixture.FIRST], index: 1,
@@ -692,7 +756,7 @@ test("superseded receive allocations release full credit without a decoder callb
 test("the actual module exposes versioned Rust bindings and linear memory", () => {
     assert.ok(rawExports.memory instanceof WebAssembly.Memory);
     assert.equal(typeof rawExports.browseradapter_new, "function");
-    assert.equal(bindings.browserAbiVersion(), 7);
+    assert.equal(bindings.browserAbiVersion(), 8);
     assert.equal(bindings.maxBootstrapBytes(), 4096);
     assert.equal(bindings.maxControlRecordBytes(), 65536);
     withAdapter((adapter) => {

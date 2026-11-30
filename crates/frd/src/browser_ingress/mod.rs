@@ -197,6 +197,16 @@ impl BrowserIngress {
         self
     }
 
+    /// Advertise a fitted picture only when the registered capture factory
+    /// implements the existing canonical full-display scaling contract.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn with_desktop_picture(mut self) -> Self {
+        if let Some(desktop) = self.desktop.as_mut() {
+            desktop.enable_picture();
+        }
+        self
+    }
+
     /// The installed run's original policy requires device-attributed consent.
     /// No peer/bootstrap field can select or weaken this requirement.
     #[cfg(target_os = "linux")]
@@ -555,8 +565,15 @@ impl BrowserIngress {
                 }
                 bounded_startup(
                     first_message_auth_duration().min(self.startup_budget()),
-                    self.handle_ws_auxiliary(&mut stream, &req, &metadata, sni, WssChannelRole::Audio),
-                ).await
+                    self.handle_ws_auxiliary(
+                        &mut stream,
+                        &req,
+                        &metadata,
+                        sni,
+                        WssChannelRole::Audio,
+                    ),
+                )
+                .await
             }
             "/ws/audio" => {
                 bounded_startup(

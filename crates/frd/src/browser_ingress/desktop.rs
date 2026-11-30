@@ -97,6 +97,7 @@ pub(super) struct Service {
     factory: Factory,
     require_approval: bool,
     audio_enabled: bool,
+    picture_enabled: bool,
     slot: Mutex<Slot>,
     closed: AtomicBool,
 }
@@ -116,6 +117,7 @@ impl Service {
             factory,
             require_approval: false,
             audio_enabled: false,
+            picture_enabled: false,
             slot: Mutex::new(Slot::default()),
             closed: AtomicBool::new(false),
         }
@@ -126,6 +128,9 @@ impl Service {
     pub(super) fn enable_audio(&mut self) {
         self.audio_enabled = true;
     }
+    pub(super) fn enable_picture(&mut self) {
+        self.picture_enabled = true;
+    }
     fn offer(
         &self,
         limits: fr_core::limits::ProtocolLimits,
@@ -133,6 +138,9 @@ impl Service {
         let mut offer = browser::offer(limits);
         if self.audio_enabled {
             offer = browser::audio::with_playback(offer).map_err(|_| Reason::RequiredCapability)?;
+        }
+        if self.picture_enabled {
+            offer = browser::with_scaled_picture(offer).map_err(|_| Reason::RequiredCapability)?;
         }
         if self.require_approval {
             let capability = offer
@@ -191,7 +199,10 @@ impl Service {
             (session.closed.load(Ordering::Acquire)
                 && !session.reaped.load(Ordering::Acquire)
                 && session.retirement.lock().is_ok_and(|owner| owner.is_some()))
-                || session.audio.as_ref().is_some_and(audio::Owner::has_cleanup)
+                || session
+                    .audio
+                    .as_ref()
+                    .is_some_and(audio::Owner::has_cleanup)
         })
     }
     pub(super) async fn retire_closed(&self, cleanup: &Cx) -> io::Result<()> {
@@ -692,7 +703,8 @@ impl<S: AsyncRead + Unpin> AsyncRead for GuardedIo<S> {
             None
         };
         let result = Pin::new(&mut this.stream).poll_read(task, bytes);
-        if matches!(result, Poll::Ready(Ok(()))) && bytes.filled().len() > before
+        if matches!(result, Poll::Ready(Ok(())))
+            && bytes.filled().len() > before
             && let (Some(started), Some(budget)) = (read_started, this.read_budget_us)
         {
             this.until_us = Some(started.checked_add(budget).ok_or_else(expired)?);
@@ -889,6 +901,38 @@ mod tests {
         assert!(browser::intersect(&host, &legacy).is_err());
         let selected = browser::select(&browser::intersect(&host, &viewer).unwrap()).unwrap();
         assert!(browser::local_approval_required(&selected));
+    }
+
+    #[test]
+    fn scaled_picture_is_offered_only_by_a_capable_original_factory() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut service = Service::new(unavailable_factory(calls.clone()));
+        let native = browser::offer(browser::limits());
+        let fitted = browser::with_scaled_picture(native.clone()).unwrap();
+        let unconfigured = service.offer(browser::limits()).unwrap();
+        assert!(!fr_wire::display::picture::selected(
+            &unconfigured.capabilities
+        ));
+        service.enable_picture();
+        service.enable_audio();
+        service.require_approval();
+        let host = service.offer(browser::limits()).unwrap();
+        assert!(fr_wire::display::picture::selected(&host.capabilities));
+        let selected = browser::select_picture(
+            &browser::intersect(&host, &fitted).unwrap(),
+            Some((1280, 720)),
+        )
+        .unwrap();
+        assert_eq!(selected.picture, Some((1280, 720)));
+        assert!(browser::local_approval_required(&selected));
+        let selected = browser::select(&browser::intersect(&host, &native).unwrap()).unwrap();
+        assert!(selected.picture.is_none());
+        assert!(!fr_wire::display::picture::selected(&selected.capabilities));
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "negotiation cannot capture"
+        );
     }
 
     #[test]

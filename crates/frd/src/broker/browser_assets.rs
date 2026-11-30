@@ -214,7 +214,10 @@ mod tests {
         for (path, expected_ct) in [
             ("/fr.js", "application/javascript; charset=utf-8"),
             ("/app.js", "application/javascript; charset=utf-8"),
-            ("/audio_playback.js", "application/javascript; charset=utf-8"),
+            (
+                "/audio_playback.js",
+                "application/javascript; charset=utf-8",
+            ),
             ("/opus_probe.js", "application/javascript; charset=utf-8"),
             ("/hevc_probe.js", "application/javascript; charset=utf-8"),
             (

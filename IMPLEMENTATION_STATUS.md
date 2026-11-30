@@ -1,5 +1,43 @@
 # Implementation status
 
+## Negotiate a smaller browser video picture from the original display (2026-11-30)
+
+The browser now offers Native resolution (default), up to 1920 × 1080 and up
+to 1280 × 720 before connecting. Connection ABI 8 freezes that choice in Rust
+before ClientHello and uses the existing `scaled-picture` v1 negotiation and
+canonical `Selection.picture` fields. A host that cannot honor the requested
+capability refuses it; choosing Native resolution remains an explicit new
+connection choice.
+
+The installed Linux browser factory uses the existing X11 capture worker's
+scaling conversion. The full display alias, catalog revision, geometry and
+source bounds remain unchanged. Both host and client require exactly the
+canonical picture inside the original maximum box, while existing pixel,
+compressed-byte and native allocation limits remain in force. Neither a
+smaller arbitrary crop nor a larger native/shared picture can replace it.
+Recovery retains the same size; browser resize remains local presentation.
+
+The page displays received-picture and original-display dimensions separately.
+Actual-pixel viewing is labeled Picture pixels for a reduced picture, and
+confirmed cursors retain their original full-display coordinate mapping.
+Capture/readback and source verification still cover the full monitor; this
+change reduces encoded/transmitted/decoded dimensions and does not claim a
+measured bandwidth improvement or new GPU capture path.
+
+All **159 browser source/loader tests passed under actual Node**, including
+six new picture/DOM regressions and rejection of stale ABI-7 packages. The exact
+pinned compiler passed all **47 fr-wire library tests** and all **five display
+selection integration tests**, including the three new scaling cases, in the
+direct-rustc component harness. Actual locked Cargo verification also passed:
+`cargo check -p fr-web --target wasm32-unknown-unknown --locked`. Whole-workspace
+`cargo fmt --check` and `git diff --check` pass.
+
+Six new generated-WASM cases cover transport negotiation and full decoder
+configuration/presentation; their package run and native host tests are still
+pending. Component native handles are simulated. Live scaled X11 encoding and
+Chrome/Safari qualification remain distinct requirements. Tracking:
+`fr-browser-scaled-picture-r8qv`.
+
 ## Connect browser host playback through the real Opus source (2026-11-30)
 
 The installed Linux browser host accepts explicit `--audio` and the browser
@@ -37,21 +75,25 @@ a positive graph-close receipt now finishes cleanup without another user action.
 An observed output-context suspension/interruption also stops queued sources
 and closes that original graph; the application never resumes its old PCM.
 
-Validation at the integration commit: **18 playback tests and five transport
-tests passed under actual Node**, and the then-current **147 source/loader
-tests passed**. The subsequent loader checks and a sixth transport startup-race
-regression have been syntax-checked but not rerun. The follow-up playback
-regression failed before the cleanup-race fix; all **20 playback cases pass**
-in an explicitly adapted V8 runner afterward. That result is not a new Node
-or native-browser run. **27 new wire/owner/adapter Rust
-tests, host source/real-TCP/worker-IPC regressions and nine actual-WASM integration
-tests are authored but not executed.** Native handles and the worker payload
-in these component fixtures are explicitly simulated. Repeated executor
-outages and exhausted shared disks prevented the pinned Rust/native/WASM
-verification; automatic hosted checks are pending. No compiler, live tailnet,
-physical output, Chrome/Safari compatibility or latency result is inferred
-from source review. Tracking: `fr-browser-host-audio-q7mv`; the broader playback,
-microphone and live-browser bead `fr-p3-browser-audio-ebf` remains open.
+The startup/cleanup follow-up is committed as `efde6b2a`. Its full browser
+source/loader suite passed under actual Node; the subsequent picture integration
+passes **159 tests**, including all **20 playback and six audio-transport
+cases**. The cleanup regression failed before its fix in the earlier adapted
+V8 run. The pinned `nightly-2026-08-31` compiler built the exact fr-core library
+and fr-wire component test executable, and all **eight new audio wire tests
+passed**. This direct-rustc component result is not a complete Cargo gate.
+
+Hosted checks on `72254091` compiled the native fr-web library. The fr-files
+Cargo test suite passed with one ignored test, while its strict Clippy step
+found a new audio doc-markdown warning, corrected with this slice. Host
+lib-test compilation then found E0716 in the audio offer test's reused
+closure; explicit reference types and retained offer storage correct that
+test fixture. The host rerun, remaining owner/adapter Rust tests and nine
+actual-WASM audio cases remain pending after executor outages. Native handles
+and worker payloads in component fixtures are simulated. No live tailnet,
+physical output, Chrome/Safari compatibility or latency result is inferred.
+Tracking: `fr-browser-host-audio-q7mv`; the broader playback, microphone and
+live-browser bead `fr-p3-browser-audio-ebf` remains open.
 
 ## Retain the original macOS observation through final Metal submission (2026-11-30)
 

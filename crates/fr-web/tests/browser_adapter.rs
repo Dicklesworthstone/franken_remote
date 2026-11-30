@@ -607,3 +607,108 @@ fn media_ticket_replay_and_retired_auxiliary_callbacks_are_terminal() {
     assert_eq!(adapter.snapshot(), snapshot);
     assert_eq!(adapter.snapshot().attempt, Some(replacement.get()));
 }
+
+fn awaiting_picture_host(width: u32, height: u32) -> (BrowserConnectionAdapter, BrowserAttempt) {
+    let mut adapter = BrowserConnectionAdapter::new();
+    let attempt = adapter.begin("observer", 1000).unwrap();
+    adapter
+        .request_picture(attempt, width, height, 1001)
+        .unwrap();
+    adapter
+        .accept_bootstrap(attempt, &bootstrap("observer").to_string(), 2000)
+        .unwrap();
+    let hello = adapter.client_hello(attempt, 3000).unwrap();
+    let hello = browser::decode_hello(&hello, MAX_CONTROL_RECORD_BYTES).unwrap();
+    assert!(fr_wire::display::picture::selected(
+        &hello.offer.capabilities
+    ));
+    (adapter, attempt)
+}
+#[test]
+fn picture_preference_is_bounded_frozen_at_hello_and_reset_for_a_new_attempt() {
+    let mut adapter = BrowserConnectionAdapter::new();
+    let attempt = adapter.begin("observer", 1000).unwrap();
+    let most = browser::limits().max_dimension_pixels();
+    for (width, height) in [
+        (0, 720),
+        (1280, 0),
+        (63, 720),
+        (1280, most + 1),
+        (u32::MAX, 720),
+    ] {
+        assert_eq!(
+            adapter.request_picture(attempt, width, height, 1000),
+            Err(Error::InvalidPicture)
+        );
+        assert_eq!(adapter.snapshot().requested_picture, None);
+    }
+    adapter.request_picture(attempt, 1280, 720, 1001).unwrap();
+    adapter
+        .accept_bootstrap(attempt, &bootstrap("observer").to_string(), 2000)
+        .unwrap();
+    adapter.client_hello(attempt, 3000).unwrap();
+    assert_eq!(
+        adapter.request_picture(attempt, 1920, 1080, 3001),
+        Err(Error::InvalidState)
+    );
+    let request = adapter.snapshot().requested_picture.unwrap();
+    assert_eq!((request.width, request.height), (1280, 720));
+    let next = adapter.begin("observer", 4000).unwrap();
+    assert_eq!(adapter.snapshot().requested_picture, None);
+    assert_eq!(adapter.snapshot().picture, None);
+    assert_eq!(
+        adapter.request_picture(attempt, 1280, 720, u64::MAX),
+        Err(Error::Cancelled)
+    );
+    assert_eq!(adapter.snapshot().attempt, Some(next.get()));
+}
+#[test]
+fn requested_picture_refuses_an_older_host_before_any_media_or_native_allocation() {
+    let (mut adapter, attempt) = awaiting_picture_host(1280, 720);
+    let host = browser::offer(fr_core::limits::ProtocolLimits::ABSOLUTE);
+    assert_eq!(
+        adapter.receive_control(
+            attempt,
+            &negotiation_record(&fr_wire::negotiation::Message::HostCapabilities(host)),
+            4000,
+        ),
+        Err(Error::PictureUnavailable)
+    );
+    assert_eq!(
+        adapter.snapshot().refusal_code,
+        Some("browser_picture_unavailable")
+    );
+    assert_eq!(adapter.snapshot().picture, None);
+    assert_eq!(adapter.desktop_snapshot().retained_decoders, 0);
+    assert_eq!(adapter.desktop_snapshot().inflight_frames, 0);
+}
+#[test]
+fn supported_picture_selection_carries_the_original_ceiling_before_display_discovery() {
+    use fr_wire::negotiation::Message;
+    let (mut adapter, attempt) = awaiting_picture_host(1920, 1080);
+    let host =
+        browser::with_scaled_picture(browser::offer(fr_core::limits::ProtocolLimits::ABSOLUTE))
+            .unwrap();
+    adapter
+        .receive_control(
+            attempt,
+            &negotiation_record(&Message::HostCapabilities(host.clone())),
+            4000,
+        )
+        .unwrap();
+    let bytes = adapter.take_control(attempt, 4001).unwrap().unwrap();
+    let Message::SelectedConfiguration(selected) =
+        browser::decode(&bytes, browser::MAX_RECORD, 0).unwrap()
+    else {
+        panic!("selected configuration required");
+    };
+    assert_eq!(selected.picture, Some((1920, 1080)));
+    browser::check_selection(&selected, &host).unwrap();
+    assert_eq!(
+        adapter.snapshot().picture,
+        None,
+        "selection is not actual configuration"
+    );
+    assert_eq!(adapter.snapshot().attempt, Some(attempt.get()));
+    assert_no_authority(&adapter);
+}

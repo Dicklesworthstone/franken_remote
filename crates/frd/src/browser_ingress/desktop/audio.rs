@@ -61,23 +61,33 @@ impl Owner {
         }
     }
     fn poll_check(&self, task: &mut Context<'_>) -> io::Result<()> {
-        let old = self.parked.lock().map_err(|_| failed())?.replace(task.waker().clone());
+        let old = self
+            .parked
+            .lock()
+            .map_err(|_| failed())?
+            .replace(task.waker().clone());
         drop(old);
         self.check()
     }
     pub(super) fn attached(&self) -> bool {
-        !self.closed.load(Ordering::Acquire)
-            && self.state.lock().is_ok_and(|state| state.attached)
+        !self.closed.load(Ordering::Acquire) && self.state.lock().is_ok_and(|state| state.attached)
     }
     pub(super) fn close(&self) {
         if !self.closed.swap(true, Ordering::AcqRel) {
-            let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(feed) = &state.feed {
                 feed.close_browser();
             }
             state.profile.take();
             drop(state);
-            let waker = self.parked.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+            let waker = self
+                .parked
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
             if let Some(waker) = waker {
                 waker.wake();
             }
@@ -109,12 +119,15 @@ impl Owner {
                 }
                 return Ok(());
             }
-            let ticket = ingress.policy.issue_auxiliary_ticket(
-                session.binding.remote_session,
-                AuxiliaryChannelRole::AudioDownlink,
-                session.peer.addresses().peer.ip(),
-                HostInstant::from_micros(now),
-            ).map_err(|_| failed())?;
+            let ticket = ingress
+                .policy
+                .issue_auxiliary_ticket(
+                    session.binding.remote_session,
+                    AuxiliaryChannelRole::AudioDownlink,
+                    session.peer.addresses().peer.ip(),
+                    HostInstant::from_micros(now),
+                )
+                .map_err(|_| failed())?;
             let (byte_allowance, packet_allowance) =
                 allowance(session.selection.limits.per_viewer_compressed_bytes())?;
             let grant = wire::Grant {
@@ -130,16 +143,24 @@ impl Owner {
                 grant.credit_epoch,
                 grant.byte_allowance,
                 u64::from(grant.packet_allowance),
-            ).map_err(|_| failed())?;
+            )
+            .map_err(|_| failed())?;
             state.grant = Some(grant);
             state.credit = Some(credit);
             grant
         };
-        session.enqueue(2, encode_attachment(wire::Attachment::Ticket(grant), session)?)
+        session.enqueue(
+            2,
+            encode_attachment(wire::Attachment::Ticket(grant), session)?,
+        )
     }
     fn expected(&self) -> io::Result<wire::Grant> {
         self.check()?;
-        self.state.lock().map_err(|_| failed())?.grant.ok_or_else(failed)
+        self.state
+            .lock()
+            .map_err(|_| failed())?
+            .grant
+            .ok_or_else(failed)
     }
     fn claim(
         &self,
@@ -153,7 +174,9 @@ impl Owner {
         self.check()?;
         if state.attached
             || state.profile.is_none()
-            || state.grant.is_none_or(|original| !same_grant(original, grant))
+            || state
+                .grant
+                .is_none_or(|original| !same_grant(original, grant))
             || now >= grant.deadline_us
         {
             return Err(failed());
@@ -162,13 +185,16 @@ impl Owner {
         // happens only after this role-specific one-use ticket was consumed.
         let feed = AudioFeed::browser(session.control.clone(), grant.channel_binding)
             .map_err(|_| failed())?;
-        ingress.policy.consume_auxiliary_ticket(
-            Some(&grant.ticket.0),
-            session.binding.remote_session,
-            AuxiliaryChannelRole::AudioDownlink,
-            peer.addresses().peer.ip(),
-            HostInstant::from_micros(now),
-        ).map_err(|_| failed())?;
+        ingress
+            .policy
+            .consume_auxiliary_ticket(
+                Some(&grant.ticket.0),
+                session.binding.remote_session,
+                AuxiliaryChannelRole::AudioDownlink,
+                peer.addresses().peer.ip(),
+                HostInstant::from_micros(now),
+            )
+            .map_err(|_| failed())?;
         let profile = state.profile.take().ok_or_else(failed)?;
         state.attached = true;
         state.feed = Some(feed.clone());
@@ -179,13 +205,25 @@ impl Owner {
     }
     fn has_packet_credit(&self) -> io::Result<bool> {
         self.check()?;
-        Ok(self.state.lock().map_err(|_| failed())?.credit.as_ref()
-            .ok_or_else(failed)?.can_send(wire::PACKET_CHARGE))
+        Ok(self
+            .state
+            .lock()
+            .map_err(|_| failed())?
+            .credit
+            .as_ref()
+            .ok_or_else(failed)?
+            .can_send(wire::PACKET_CHARGE))
     }
     fn reserve_packet(&self) -> io::Result<()> {
         self.check()?;
-        self.state.lock().map_err(|_| failed())?.credit.as_mut()
-            .ok_or_else(failed)?.try_reserve(wire::PACKET_CHARGE).map_err(|_| failed())
+        self.state
+            .lock()
+            .map_err(|_| failed())?
+            .credit
+            .as_mut()
+            .ok_or_else(failed)?
+            .try_reserve(wire::PACKET_CHARGE)
+            .map_err(|_| failed())
     }
     fn pressure(&self, bytes: &[u8], session: &Session) -> io::Result<()> {
         self.check()?;
@@ -195,12 +233,14 @@ impl Owner {
             &session.selection.limits,
             Direction::ViewerToHost,
             Delivery::Reliable,
-        ).map_err(|_| failed())?;
+        )
+        .map_err(|_| failed())?;
         // This profile has one fixed resource cost per packet. A report
         // cannot release bytes of one packet and count another as completed.
         if report.released_frames.checked_mul(wire::PACKET_CHARGE) != Some(report.released_bytes)
             || report.queued_items > wire::MAX_PACKETS
-            || u64::from(report.queued_items).checked_mul(wire::PACKET_CHARGE) != Some(report.queued_bytes)
+            || u64::from(report.queued_items).checked_mul(wire::PACKET_CHARGE)
+                != Some(report.queued_bytes)
         {
             return Err(failed());
         }
@@ -208,7 +248,10 @@ impl Owner {
         if !state.attached {
             return Err(failed());
         }
-        state.credit.as_mut().ok_or_else(failed)?
+        state
+            .credit
+            .as_mut()
+            .ok_or_else(failed)?
             .apply_wire_pressure(CHANNEL_BINDING, ChannelRole::AudioDown, &report)
             .map_err(|_| failed())?;
         Ok(())
@@ -221,11 +264,17 @@ impl Owner {
         if self.reaped.load(Ordering::Acquire) {
             return Ok(());
         }
-        self.reaping.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .map_err(|_| io::Error::new(io::ErrorKind::WouldBlock, "original browser audio cleanup is already owned"))?;
+        self.reaping
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "original browser audio cleanup is already owned",
+                )
+            })?;
         let _claim = Reaping(&self.reaping);
-        let deadline = worker::Deadline::after(cleanup, Duration::from_secs(2))
-            .map_err(|_| failed())?;
+        let deadline =
+            worker::Deadline::after(cleanup, Duration::from_secs(2)).map_err(|_| failed())?;
         while self.active.load(Ordering::Acquire) {
             wait_cleanup(cleanup, deadline).await?;
         }
@@ -237,7 +286,13 @@ impl Owner {
                 complete: false,
             };
             loop {
-                match retained.original.as_mut().ok_or_else(failed)?.reap(cleanup, deadline).await {
+                match retained
+                    .original
+                    .as_mut()
+                    .ok_or_else(failed)?
+                    .reap(cleanup, deadline)
+                    .await
+                {
                     Ok(_) => break,
                     Err(worker::Error::ReapPending) => wait_cleanup(cleanup, deadline).await?,
                     Err(_) => return Err(failed()),
@@ -263,7 +318,10 @@ async fn wait_cleanup(cx: &Cx, deadline: worker::Deadline) -> io::Result<()> {
     if Time::from_nanos(now.saturating_mul(1000)) >= deadline.time() {
         return Err(expired());
     }
-    sleep_until(Time::from_nanos(now.saturating_add(5_000).saturating_mul(1000)).min(deadline.time())).await;
+    sleep_until(
+        Time::from_nanos(now.saturating_add(5_000).saturating_mul(1000)).min(deadline.time()),
+    )
+    .await;
     Ok(())
 }
 fn allowance(available: u64) -> io::Result<(u64, u32)> {
@@ -272,7 +330,9 @@ fn allowance(available: u64) -> io::Result<(u64, u32)> {
         return Err(failed());
     }
     Ok((
-        packets.checked_mul(wire::PACKET_CHARGE).ok_or_else(failed)?,
+        packets
+            .checked_mul(wire::PACKET_CHARGE)
+            .ok_or_else(failed)?,
         u32::try_from(packets).map_err(|_| failed())?,
     ))
 }
@@ -294,7 +354,8 @@ fn encode_attachment(message: wire::Attachment, session: &Session) -> io::Result
         &mut bytes,
         Direction::HostToViewer,
         Delivery::Reliable,
-    ).map_err(|_| failed())?;
+    )
+    .map_err(|_| failed())?;
     bytes.truncate(length);
     Ok(bytes)
 }
@@ -313,20 +374,32 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     let first = bounded_startup(
         first_message_auth_duration().min(ingress.startup_budget()),
         async {
-            if !ingress.validate_ws_upgrade(
-                stream, req, metadata, sni, fr_transport::wss::WssChannelRole::Audio,
-            ).await? {
+            if !ingress
+                .validate_ws_upgrade(
+                    stream,
+                    req,
+                    metadata,
+                    sni,
+                    fr_transport::wss::WssChannelRole::Audio,
+                )
+                .await?
+            {
                 return Ok(None);
             }
-            let websocket::WsFrame::Binary(bytes) = websocket::read_ws_frame(
-                stream, wire::GRANT_RECORD_BYTES, true,
-            ).await.map_err(|_| failed())? else {
+            let websocket::WsFrame::Binary(bytes) =
+                websocket::read_ws_frame(stream, wire::GRANT_RECORD_BYTES, true)
+                    .await
+                    .map_err(|_| failed())?
+            else {
                 return Err(failed());
             };
             Ok(Some(bytes))
         },
-    ).await?;
-    let Some(bytes) = first else { return Ok(()); };
+    )
+    .await?;
+    let Some(bytes) = first else {
+        return Ok(());
+    };
     let session = service.session()?;
     if !peer.same_peer(&session.peer).map_err(|_| failed())? {
         return Err(failed());
@@ -340,7 +413,9 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
         &session.selection.limits,
         Direction::ViewerToHost,
         Delivery::Reliable,
-    ).map_err(|_| failed())? else {
+    )
+    .map_err(|_| failed())?
+    else {
         return Err(failed());
     };
     if !same_grant(grant, expected) {
@@ -348,10 +423,12 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     }
     let (profile, feed) = audio.claim(ingress, &session, &peer, grant)?;
     let guard = Active(Arc::clone(&session));
-    let result = session.run(
-        SOCKET_LANE,
-        active(stream, peer, Arc::clone(&session), grant, profile, feed),
-    ).await;
+    let result = session
+        .run(
+            SOCKET_LANE,
+            active(stream, peer, Arc::clone(&session), grant, profile, feed),
+        )
+        .await;
     // active's production source future has been dropped (aborting its worker)
     // before the guard publishes that no more launch/pull can run.
     drop(guard);
@@ -400,7 +477,8 @@ async fn active<S: AsyncRead + AsyncWrite + Unpin>(
             return Poll::Ready(result.map_err(|_| failed()));
         }
         writer.as_mut().poll(task)
-    }).await
+    })
+    .await
 }
 async fn read_audio<R: AsyncRead + Unpin>(
     mut read: GuardedIo<R>,
@@ -415,7 +493,8 @@ async fn read_audio<R: AsyncRead + Unpin>(
         read.until_us = None;
         read.alarm = None;
         let frame = websocket::read_ws_frame(&mut read, wire::MAX_RECORD_BYTES, true)
-            .await.map_err(|_| failed())?;
+            .await
+            .map_err(|_| failed())?;
         let bytes = match frame {
             websocket::WsFrame::Close => return Ok(()),
             websocket::WsFrame::Binary(bytes) => bytes,
@@ -427,11 +506,21 @@ async fn read_audio<R: AsyncRead + Unpin>(
             count = 0;
         }
         count = count.checked_add(1).ok_or_else(failed)?;
-        if count > session.selection.limits.max_control_requests_per_sec().min(128) {
+        if count
+            > session
+                .selection
+                .limits
+                .max_control_requests_per_sec()
+                .min(128)
+        {
             return Err(failed());
         }
         match canonical::record_kind(&bytes) {
-            Some(0x0081) => session.audio.as_ref().ok_or_else(failed)?.pressure(&bytes, &session)?,
+            Some(0x0081) => session
+                .audio
+                .as_ref()
+                .ok_or_else(failed)?
+                .pressure(&bytes, &session)?,
             Some(0x0061 | 0x0063) => feed.browser_reply(&bytes).map_err(|_| failed())?,
             _ => return Err(failed()),
         }
@@ -452,7 +541,9 @@ async fn write_audio<W: AsyncWrite + Unpin>(
         if feed.browser_stopped() {
             return Ok(());
         }
-        let record = feed.browser_offer(audio.has_packet_credit()?).map_err(|_| failed())?;
+        let record = feed
+            .browser_offer(audio.has_packet_credit()?)
+            .map_err(|_| failed())?;
         if let Some(record) = record {
             let bytes = if let Some(captured) = record.captured_us() {
                 let packet = canonical::decode_packet(record.bytes(), CHANNEL_BINDING)
@@ -462,9 +553,12 @@ async fn write_audio<W: AsyncWrite + Unpin>(
                     &packet,
                     CHANNEL_BINDING,
                     captured,
-                    captured.checked_add(wire::MAX_PLAYOUT_AGE_US).ok_or_else(expired)?,
+                    captured
+                        .checked_add(wire::MAX_PLAYOUT_AGE_US)
+                        .ok_or_else(expired)?,
                     &mut bytes,
-                ).map_err(|_| failed())?;
+                )
+                .map_err(|_| failed())?;
                 bytes.truncate(length);
                 // The reservation belongs to the native socket from the first
                 // attempted write. Partial/failed frames never refund credit.
@@ -475,10 +569,15 @@ async fn write_audio<W: AsyncWrite + Unpin>(
             };
             write.until_us = Some(record.deadline_us());
             let custody = session.begin_write(SOCKET_LANE)?;
-            let mut checked = RecordIo { write: &mut write, feed: &feed, id: record.id() };
+            let mut checked = RecordIo {
+                write: &mut write,
+                feed: &feed,
+                id: record.id(),
+            };
             websocket::write_server_binary(&mut checked, &bytes).await?;
             custody.flushed();
-            feed.browser_record_sent(record.id()).map_err(|_| failed())?;
+            feed.browser_record_sent(record.id())
+                .map_err(|_| failed())?;
         }
         // Ready work cannot monopolize the executor or manufacture catch-up
         // audio. Credit starvation leaves only the shared, age-bounded ring.
@@ -493,7 +592,11 @@ struct RecordIo<'a, W> {
     id: u64,
 }
 impl<W: AsyncWrite + Unpin> AsyncWrite for RecordIo<'_, W> {
-    fn poll_write(self: Pin<&mut Self>, task: &mut Context<'_>, bytes: &[u8]) -> Poll<io::Result<usize>> {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        task: &mut Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
         if this.feed.browser_record_authorized(this.id).is_err() {
             return Poll::Ready(Err(failed()));

@@ -240,5 +240,4 @@ mod tests {
         assert_eq!(features(&choose(&playback, &playback)), Features::PLAYBACK);
         assert!(!features(&choose(&playback, &playback)).contains(Features::MICROPHONE));
     }
-
 }

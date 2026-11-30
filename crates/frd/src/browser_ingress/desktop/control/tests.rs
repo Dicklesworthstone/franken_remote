@@ -137,3 +137,106 @@ fn connected_original_can_return_a_positive_factory_result_without_input() {
         original.revoke();
     });
 }
+
+fn large_display() -> display_wire::Display {
+    display_wire::Display {
+        handle: 51,
+        geometry: fr_core::ids::DisplayGeometryGeneration::INITIAL,
+        x: -5120,
+        y: 0,
+        pixel_width: 5120,
+        pixel_height: 2880,
+        logical_width: 2560,
+        logical_height: 1440,
+        scale_numerator: 2,
+        scale_denominator: 1,
+        rotation: 0,
+    }
+}
+
+fn picture_configuration(width: u32, height: u32) -> Configuration {
+    Configuration {
+        width,
+        height,
+        fps: 30,
+        backend: fr_media::worker::Backend::Nvenc,
+        bitrate: 8_000_000,
+        max_access_unit_bytes: browser::limits().max_encoded_access_unit_bytes(),
+        generation: fr_core::ids::CodecConfigurationGeneration::INITIAL,
+    }
+}
+
+#[test]
+fn private_browser_capture_honors_the_exact_canonical_selected_picture() {
+    let offer = browser::with_scaled_picture(browser::offer(browser::limits())).unwrap();
+    let selected = browser::select_picture(&offer, Some((1920, 1080))).unwrap();
+    let display = large_display();
+    assert!(check_configuration(&selected, display, picture_configuration(1920, 1080)).is_ok());
+    for (width, height) in [
+        (5120, 2880), // A native/shared substitute exceeds the explicit ceiling.
+        (1280, 720),  // Even a smaller canonical picture changes the selected box.
+        (1920, 1082),
+        (1920, 1078),
+        (1922, 1080),
+    ] {
+        assert!(
+            check_configuration(&selected, display, picture_configuration(width, height)).is_err(),
+            "{width}x{height}"
+        );
+    }
+    let native = browser::select(&offer).unwrap();
+    assert!(check_configuration(&native, display, picture_configuration(5120, 2880)).is_ok());
+    assert!(check_configuration(&native, display, picture_configuration(1920, 1080)).is_err());
+}
+
+#[test]
+fn fitted_capture_requires_the_original_display_contract_and_existing_resource_limits() {
+    let offer = browser::with_scaled_picture(browser::offer(browser::limits())).unwrap();
+    let selected = browser::select_picture(&offer, Some((1920, 1080))).unwrap();
+    let display = large_display();
+    let configuration = picture_configuration(1920, 1080);
+    for missing in [
+        display_wire::CAPABILITY,
+        fr_wire::display::picture::CAPABILITY,
+    ] {
+        let mut invalid = selected.clone();
+        invalid
+            .capabilities
+            .retain(|capability| capability.name != missing);
+        assert!(check_configuration(&invalid, display, configuration).is_err());
+    }
+    let mut absent_box = selected.clone();
+    absent_box.picture = None;
+    assert!(check_configuration(&absent_box, display, configuration).is_err());
+    assert!(
+        check_configuration(
+            &selected,
+            display,
+            Configuration {
+                max_access_unit_bytes: configuration.max_access_unit_bytes + 1,
+                ..configuration
+            },
+        )
+        .is_err()
+    );
+    assert!(
+        check_configuration(
+            &selected,
+            display,
+            Configuration {
+                fps: 0,
+                ..configuration
+            },
+        )
+        .is_err()
+    );
+    let mut limited = selected;
+    limited.limits = limited.limits.negotiated(
+        &fr_core::limits::ProtocolLimits::with_overrides(fr_core::limits::LimitOverrides {
+            max_coded_pixels: Some(1920 * 1080 - 1),
+            ..fr_core::limits::LimitOverrides::default()
+        })
+        .unwrap(),
+    );
+    assert!(check_configuration(&limited, display, configuration).is_err());
+}

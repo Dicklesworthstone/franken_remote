@@ -29,6 +29,16 @@ pub struct DisplayCatalogSnapshot {
     pub displays: Vec<DisplayOptionSnapshot>,
 }
 
+/// The negotiated private stream's picture and its original full display.
+/// These dimensions never imply native decoder or presentation success.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct PictureSnapshot {
+    pub display_width: u32,
+    pub display_height: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
 #[derive(Default)]
 pub(super) struct DisplayChoice {
     catalog: Option<Catalog>,
@@ -73,18 +83,64 @@ impl DisplayChoice {
                 display.handle == binding.display && display.geometry == binding.geometry
             })
     }
-    pub(super) fn accepts_picture(&self, configuration: decoder::Configuration<'_>) -> bool {
+    pub(super) fn accepts_picture(
+        &self,
+        configuration: decoder::Configuration<'_>,
+        within: Option<(u32, u32)>,
+    ) -> bool {
         self.queued
             && self.selected.is_some_and(|display| {
-                // Coded padding is allowed, but the visible picture must be the
-                // entire native-size display. No scaled-picture capability is offered.
-                display.pixel_width == configuration.crop_width
-                    && display.pixel_height == configuration.crop_height
+                // This browser owns a private source. A smaller or larger canonical
+                // picture is not interchangeable with the exact negotiated ceiling.
+                display.picture(within).is_ok_and(|expected| {
+                    expected == (configuration.crop_width, configuration.crop_height)
+                })
             })
     }
 }
 
 impl DesktopSession {
+    pub fn picture_snapshot(&self) -> Option<PictureSnapshot> {
+        self.picture.filter(|_| !self.closed)
+    }
+    pub(super) fn checked_picture(
+        &self,
+        configuration: decoder::Configuration<'_>,
+    ) -> Result<PictureSnapshot, Error> {
+        let within = self
+            .selected
+            .as_ref()
+            .and_then(|selection| selection.picture);
+        let (width, height) = (configuration.crop_width, configuration.crop_height);
+        if !self.display_selection_enabled() {
+            if within.is_some() {
+                return Err(Error::InvalidPicture);
+            }
+            return Ok(PictureSnapshot {
+                display_width: width,
+                display_height: height,
+                width,
+                height,
+            });
+        }
+        if !self.display_choice.accepts_picture(configuration, within) {
+            return Err(if within.is_some() {
+                Error::InvalidPicture
+            } else {
+                Error::InvalidDisplay
+            });
+        }
+        let display = self
+            .display_choice
+            .selected()
+            .ok_or(Error::InvalidDisplay)?;
+        Ok(PictureSnapshot {
+            display_width: display.pixel_width,
+            display_height: display.pixel_height,
+            width,
+            height,
+        })
+    }
     pub fn awaiting_display(&self) -> bool {
         !self.closed && self.display_choice.pending()
     }
@@ -171,3 +227,6 @@ impl DesktopSession {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

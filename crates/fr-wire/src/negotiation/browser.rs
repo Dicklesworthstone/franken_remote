@@ -213,7 +213,56 @@ pub fn intersect(host: &Offer, peer: &Offer) -> Result<Offer, Error> {
     host.intersect_for(peer, WSS_PROFILE)
 }
 pub fn select(offer: &Offer) -> Result<Selection, Error> {
-    offer.select_picture_for(None, WSS_PROFILE)
+    select_picture(offer, None)
+}
+/// Explicit browser picture ceiling. A requested ceiling is never silently
+/// replaced by native pixels when the host cannot negotiate this capability.
+pub fn select_picture(offer: &Offer, picture: Option<(u32, u32)>) -> Result<Selection, Error> {
+    let selection = offer.select_picture_for(picture, WSS_PROFILE)?;
+    if picture.is_some() && (selection.picture.is_none() || !display_selection_selected(&selection))
+    {
+        return Err(Error::RequiredCapability);
+    }
+    Ok(selection)
+}
+/// Advertise the existing canonical picture rule on the browser profile. The
+/// viewer must also select the original full-display catalog; dimensions do not
+/// replace display identity or grant a crop, viewport change or input authority.
+pub fn with_scaled_picture(mut offer: Offer) -> Result<Offer, Error> {
+    offer.validate_for(WSS_PROFILE)?;
+    if offer.role != Role::Observe
+        || !offer.capabilities.iter().any(|cap| {
+            cap.name == crate::display::CAPABILITY && cap.version == crate::display::VERSION
+        })
+    {
+        return Err(Error::RequiredCapability);
+    }
+    if let Some(cap) = offer
+        .capabilities
+        .iter()
+        .find(|cap| cap.name == crate::display::picture::CAPABILITY)
+    {
+        return if cap.version == crate::display::picture::VERSION && !cap.required {
+            Ok(offer)
+        } else {
+            Err(Error::RequiredCapability)
+        };
+    }
+    if offer.capabilities.len() >= super::MAX_CAPABILITIES {
+        return Err(Error::Invalid);
+    }
+    offer
+        .capabilities
+        .try_reserve_exact(1)
+        .map_err(|_| Error::Allocation)?;
+    offer.capabilities.push(Capability {
+        name: crate::display::picture::CAPABILITY.into(),
+        version: crate::display::picture::VERSION,
+        required: false,
+    });
+    offer.capabilities.sort_by(|a, b| a.name.cmp(&b.name));
+    offer.validate_for(WSS_PROFILE)?;
+    Ok(offer)
 }
 pub fn check_host(original: &Offer, host: &Offer) -> Result<(), Error> {
     original.check_host_for(host, WSS_PROFILE)

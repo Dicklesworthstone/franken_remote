@@ -237,6 +237,10 @@ fn serve(
                 } else {
                     ingress.with_desktop(factory)
                 };
+                // The selected X11 worker fits during its existing bounded
+                // color conversion. Keep the full original monitor for source
+                // verification; only the encoded picture can become smaller.
+                let ingress = ingress.with_desktop_picture();
                 let ingress = Arc::new(if options.audio.is_some() {
                     ingress.with_desktop_audio()
                 } else {

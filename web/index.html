@@ -38,6 +38,16 @@
                 <button id="btn-cancel-probe" type="button" disabled>Cancel test</button>
             </div>
         </section>
+        <section class="video-settings" aria-label="Video size">
+            <label for="video-size">Video size</label>
+            <select id="video-size" aria-describedby="video-size-note">
+                <option value="native">Native resolution</option>
+                <option value="1080p">Up to 1920 × 1080</option>
+                <option value="720p">Up to 1280 × 720</option>
+            </select>
+            <span id="video-size-note">Smaller video can reduce bandwidth and decoding work. Choose before connecting.</span>
+            <span id="video-size-status" role="status" aria-live="polite">Native resolution selected.</span>
+        </section>
         <section class="audio-controls" aria-label="Host playback audio">
             <label><input id="enable-host-audio" type="checkbox"> Play host audio when connecting</label>
             <button id="btn-stop-audio" type="button" disabled>Stop audio</button>

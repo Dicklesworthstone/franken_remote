@@ -7,7 +7,7 @@
 //! owners. Observation, actual decoder readiness and visible freshness remain
 //! distinct; this adapter exposes no remote input grant.
 
-pub use crate::desktop::{DisplayCatalogSnapshot, DisplayOptionSnapshot};
+pub use crate::desktop::{DisplayCatalogSnapshot, DisplayOptionSnapshot, PictureSnapshot};
 use crate::{BrowserLifecycleEvent, BrowserSessionCore, BrowserTransportProfile};
 use core::fmt;
 use fr_core::limits::ProtocolLimits;
@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 
 mod audio;
 
-pub const BROWSER_ABI_VERSION: u32 = 7;
+pub const BROWSER_ABI_VERSION: u32 = 8;
 pub const MAX_BOOTSTRAP_BYTES: usize = 4096;
 /// Incoming cursor shapes share the bounded control WSS under their own
 /// selected capability. Handshake and outgoing authority records stay small.
@@ -56,6 +56,8 @@ pub enum BrowserAdapterError {
     ApprovalExpired,
     DisplayExpired,
     InvalidDisplay,
+    InvalidPicture,
+    PictureUnavailable,
     NoDisplays,
     InvalidClock,
     InvalidControl,
@@ -86,6 +88,8 @@ impl BrowserAdapterError {
             Self::ApprovalExpired => "browser_approval_expired",
             Self::DisplayExpired => "browser_display_selection_expired",
             Self::InvalidDisplay => "browser_display_selection_invalid",
+            Self::InvalidPicture => "browser_picture_invalid",
+            Self::PictureUnavailable => "browser_picture_unavailable",
             Self::NoDisplays => "browser_no_displays",
             Self::InvalidClock => "browser_clock_invalid",
             Self::InvalidControl => "browser_control_record_invalid",
@@ -184,6 +188,14 @@ struct BootstrapResponse<'a> {
     refusal_code: Option<&'a str>,
 }
 
+/// A local maximum picture size chosen before the original hello. It is not
+/// the display's geometry, a viewport crop or a decoder allocation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct PictureBox {
+    pub width: u32,
+    pub height: u32,
+}
+
 /// Bounded DOM projection, with authority facts derived from the core and
 /// display metadata disclosed only by the approved original session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -199,6 +211,8 @@ pub struct BrowserAdapterSnapshot {
     pub is_controlling: bool,
     pub refusal_code: Option<&'static str>,
     pub display_catalog: Option<DisplayCatalogSnapshot>,
+    pub requested_picture: Option<PictureBox>,
+    pub picture: Option<PictureSnapshot>,
 }
 
 /// Owns the connection's nonce, bounded handshake, and shared session core.
@@ -212,6 +226,7 @@ pub struct BrowserConnectionAdapter {
     attempt: Option<BrowserAttempt>,
     phase: Phase,
     role: BootstrapRole,
+    requested_picture: Option<PictureBox>,
     nonce: Option<[u8; browser::NONCE_BYTES]>,
     started_us: u64,
     deadline_us: u64,
@@ -236,6 +251,7 @@ impl BrowserConnectionAdapter {
             attempt: None,
             phase: Phase::Disconnected,
             role: BootstrapRole::Observer,
+            requested_picture: None,
             nonce: None,
             started_us: 0,
             deadline_us: 0,
@@ -277,10 +293,37 @@ impl BrowserConnectionAdapter {
         self.audio_attempt = Some(attempt);
         self.phase = Phase::Bootstrapping;
         self.role = role;
+        self.requested_picture = None;
         self.started_us = now_us;
         self.deadline_us = deadline_us;
         self.last_now_us = now_us;
         Ok(attempt)
+    }
+
+    /// Freeze a bounded local picture preference into this connection's hello.
+    /// Changing it after hello requires a new connection and display catalog.
+    pub fn request_picture(
+        &mut self,
+        attempt: BrowserAttempt,
+        width: u32,
+        height: u32,
+        now_us: u64,
+    ) -> Result<(), BrowserAdapterError> {
+        self.check_current(attempt, now_us)?;
+        if !matches!(self.phase, Phase::Bootstrapping | Phase::AwaitingTransport) {
+            return Err(BrowserAdapterError::InvalidState);
+        }
+        let minimum = fr_wire::display::picture::MIN_BOX_PIXELS;
+        let maximum = browser::limits().max_dimension_pixels();
+        if self.role != BootstrapRole::Observer
+            || ![width, height]
+                .iter()
+                .all(|axis| (minimum..=maximum).contains(axis))
+        {
+            return Err(BrowserAdapterError::InvalidPicture);
+        }
+        self.requested_picture = Some(PictureBox { width, height });
+        Ok(())
     }
 
     pub fn bootstrap_request(
@@ -365,7 +408,15 @@ impl BrowserConnectionAdapter {
             offer = browser::audio::with_playback(offer)
                 .map_err(|_| BrowserAdapterError::InvalidRole)?;
         }
-        self.desktop = Some(crate::desktop::DesktopSession::new(offer.clone()));
+        if self.requested_picture.is_some() {
+            offer = browser::with_scaled_picture(offer)
+                .map_err(|_| BrowserAdapterError::PictureUnavailable)?;
+        }
+        self.desktop = Some(crate::desktop::DesktopSession::new(
+            offer.clone(),
+            self.requested_picture
+                .map(|picture| (picture.width, picture.height)),
+        ));
         let Ok(hello) = browser::Hello::new(offer, nonce) else {
             return self.fail(BrowserAdapterError::Encoding);
         };
@@ -434,9 +485,12 @@ impl BrowserConnectionAdapter {
         if kind == Kind::ChannelTicket && bytes.len() == browser::audio::GRANT_RECORD_BYTES {
             // Optional audio has its own complete role-specific schema. A bad
             // audio grant retires only that direction and never creates media.
-            let result = self.audio_authority(attempt, now_us)
+            let result = self
+                .audio_authority(attempt, now_us)
                 .and_then(|auth| self.audio.grant(bytes, &auth, now_us));
-            if let Err(error) = result { self.audio.stop(error); }
+            if let Err(error) = result {
+                self.audio.stop(error);
+            }
             return Ok("");
         }
         let result = self
@@ -447,7 +501,10 @@ impl BrowserConnectionAdapter {
         match result {
             Ok(()) => {
                 if kind == Kind::HostCapabilities
-                    && let Some(selection) = self.desktop.as_ref().and_then(crate::desktop::DesktopSession::selection)
+                    && let Some(selection) = self
+                        .desktop
+                        .as_ref()
+                        .and_then(crate::desktop::DesktopSession::selection)
                 {
                     self.audio.negotiate(selection);
                 }
@@ -845,6 +902,11 @@ impl BrowserConnectionAdapter {
                 .desktop
                 .as_ref()
                 .and_then(crate::desktop::DesktopSession::display_catalog),
+            requested_picture: self.requested_picture,
+            picture: self
+                .desktop
+                .as_ref()
+                .and_then(crate::desktop::DesktopSession::picture_snapshot),
         }
     }
 

@@ -80,8 +80,8 @@ JavaScript API supplies only an index through an attempt-bound callback. Rust
 resolves that row and emits the exact full-display selection; JavaScript cannot
 construct a native display name, handle, revision, geometry or crop request.
 The choice must actually enter the control socket before a corresponding media
-binding is accepted. The binding and visible picture dimensions must match the
-chosen display.
+binding is accepted. The binding must match the chosen display. Visible dimensions must be native
+unless the explicit scaled-picture extension below was selected.
 
 The host accepts exactly one selection from the original catalog and validates
 the complete choice again through the same discovered worker before encoder
@@ -96,6 +96,40 @@ repeated selections and mismatched media bindings are terminal. The original
 worker's cleanup remains retained if the wait is cancelled. No mid-session
 switch or worker replacement is implied. Without the negotiated capability,
 the host retains its existing local origin/first-display selection.
+
+## Optional scaled picture
+
+The existing `scaled-picture` version **1** capability can be selected on
+this WSS profile together with `display-selection` v1. An installed host
+advertises it only when its registered capture factory can produce the fitted
+picture. The viewer advertises it only for an explicit local maximum picture
+box selected before ClientHello. Native-size sessions preserve the existing
+offer and SelectedConfiguration encoding.
+
+SelectedConfiguration appends the existing canonical `Selection.picture`
+width and height, each big-endian u32, after the selected capabilities. The
+normal HostCapabilities intersection and SessionOpened echo bind this box to
+the original negotiation. The browser accepts axes from 64 through its existing
+maximum dimension; normal coded-pixel, access-unit and decoder budgets still
+apply independently. Fractional, nonfinite, negative and wrapping JavaScript
+values are rejected before conversion at the WASM boundary.
+
+The approved catalog, SelectDisplay, media display handle, geometry generation
+and cursor coordinates always describe the complete original display.
+Both endpoints compute `Display::picture(selection.picture)`. This browser
+stream has a private source and therefore requires exactly that resulting
+visible width and height. Coded alignment padding may be larger, within the
+existing limits. Arbitrary crops, a different canonical size, native fallback
+above the box, and a box without the selected capabilities are refused before
+native encoder/decoder admission.
+
+The box never authorizes another display, changes local capture settings or
+relaxes observation. It remains fixed through recovery and browser resize.
+A new size requires a fresh connection. An unsupported requested size is
+`browser_picture_unavailable`; malformed dimensions or mismatched configured
+pictures are `browser_picture_invalid`. JavaScript receives original display
+dimensions separately from visible picture dimensions and makes no wire or
+admission decision.
 
 ## Video attachment
 

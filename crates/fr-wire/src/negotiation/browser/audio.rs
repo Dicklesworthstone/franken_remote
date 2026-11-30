@@ -35,9 +35,10 @@ const AUDIO_DOWN_ROLE: u8 = 7;
 pub fn selected(selection: &Selection) -> bool {
     selection.role == Role::Observe
         && selection.validate_for(super::WSS_PROFILE).is_ok()
-        && selection.capabilities.iter().any(|cap| {
-            cap.name == CAPABILITY && cap.version == VERSION
-        })
+        && selection
+            .capabilities
+            .iter()
+            .any(|cap| cap.name == CAPABILITY && cap.version == VERSION)
 }
 
 /// Explicit local opt-in. The ordinary browser offer remains video-only.
@@ -72,15 +73,24 @@ impl fmt::Debug for Grant {
     }
 }
 impl Grant {
-    pub fn validate(self, parent: ControlBinding, limits: &ProtocolLimits) -> Result<(), WireError> {
-        if self.parent != parent || parent.id == 0
-            || parent.host_boot.as_raw() == 0 || parent.os_session.as_raw() == 0
-            || parent.remote_session.as_raw() == 0 || self.channel_binding == 0
+    pub fn validate(
+        self,
+        parent: ControlBinding,
+        limits: &ProtocolLimits,
+    ) -> Result<(), WireError> {
+        if self.parent != parent
+            || parent.id == 0
+            || parent.host_boot.as_raw() == 0
+            || parent.os_session.as_raw() == 0
+            || parent.remote_session.as_raw() == 0
+            || self.channel_binding == 0
             || self.channel_binding == parent.id
         {
             return Err(WireError::InvalidBinding);
         }
-        if self.ticket.0 == [0; 32] || self.deadline_us == 0 || self.credit_epoch == 0
+        if self.ticket.0 == [0; 32]
+            || self.deadline_us == 0
+            || self.credit_epoch == 0
             || !(1..=MAX_PACKETS).contains(&self.packet_allowance)
             || self.byte_allowance < PACKET_CHARGE
             || self.byte_allowance > MAX_CREDIT_BYTES.min(limits.per_viewer_compressed_bytes())
@@ -100,7 +110,9 @@ pub enum Attachment {
 }
 impl Attachment {
     pub const fn grant(self) -> Grant {
-        match self { Self::Ticket(g) | Self::Attach(g) | Self::Attached(g) => g }
+        match self {
+            Self::Ticket(g) | Self::Attach(g) | Self::Attached(g) => g,
+        }
     }
     const fn kind(self) -> Kind {
         match self {
@@ -110,28 +122,54 @@ impl Attachment {
         }
     }
 }
-fn check_direction(kind: Kind, sender: InputDirection, delivery: InputDelivery) -> Result<(), WireError> {
-    if delivery != InputDelivery::Reliable { return Err(WireError::WrongChannel); }
+fn check_direction(
+    kind: Kind,
+    sender: InputDirection,
+    delivery: InputDelivery,
+) -> Result<(), WireError> {
+    if delivery != InputDelivery::Reliable {
+        return Err(WireError::WrongChannel);
+    }
     let expected = if kind == Kind::ChannelAttach {
         InputDirection::ViewerToHost
-    } else { InputDirection::HostToViewer };
-    if sender != expected { return Err(WireError::WrongRole); }
+    } else {
+        InputDirection::HostToViewer
+    };
+    if sender != expected {
+        return Err(WireError::WrongRole);
+    }
     Ok(())
 }
 pub fn encode_attachment(
-    message: Attachment, parent: ControlBinding, limits: &ProtocolLimits, out: &mut [u8],
-    sender: InputDirection, delivery: InputDelivery,
+    message: Attachment,
+    parent: ControlBinding,
+    limits: &ProtocolLimits,
+    out: &mut [u8],
+    sender: InputDirection,
+    delivery: InputDelivery,
 ) -> Result<usize, WireError> {
     let kind = message.kind();
     check_direction(kind, sender, delivery)?;
     let g = message.grant();
     g.validate(parent, limits)?;
-    let binding = if kind == Kind::ChannelTicket { parent.id } else { g.channel_binding };
+    let binding = if kind == Kind::ChannelTicket {
+        parent.id
+    } else {
+        g.channel_binding
+    };
     let mut w = Writer::record_bounded(
-        out, GRANT_RECORD_BYTES, binding, kind, GRANT_RECORD_BYTES - HEADER_BYTES,
+        out,
+        GRANT_RECORD_BYTES,
+        binding,
+        kind,
+        GRANT_RECORD_BYTES - HEADER_BYTES,
     )?;
     w.u32(parent.id)?;
-    for id in [parent.host_boot.as_raw(), parent.os_session.as_raw(), parent.remote_session.as_raw()] {
+    for id in [
+        parent.host_boot.as_raw(),
+        parent.os_session.as_raw(),
+        parent.remote_session.as_raw(),
+    ] {
         w.put(&id.to_be_bytes())?;
     }
     w.u32(g.channel_binding)?;
@@ -145,15 +183,24 @@ pub fn encode_attachment(
     w.finish()
 }
 fn id(r: &mut Reader<'_>) -> Result<u128, WireError> {
-    Ok(u128::from_be_bytes(r.take(16)?.try_into().map_err(|_| WireError::Truncated)?))
+    Ok(u128::from_be_bytes(
+        r.take(16)?.try_into().map_err(|_| WireError::Truncated)?,
+    ))
 }
 pub fn decode_attachment(
-    bytes: &[u8], parent: ControlBinding, channel_binding: u32, limits: &ProtocolLimits,
-    sender: InputDirection, delivery: InputDelivery,
+    bytes: &[u8],
+    parent: ControlBinding,
+    channel_binding: u32,
+    limits: &ProtocolLimits,
+    sender: InputDirection,
+    delivery: InputDelivery,
 ) -> Result<Attachment, WireError> {
     let record = Record::decode_bounded(bytes, GRANT_RECORD_BYTES, channel_binding, None)?;
     let kind = record.kind();
-    if !matches!(kind, Kind::ChannelTicket | Kind::ChannelAttach | Kind::ChannelAttached) {
+    if !matches!(
+        kind,
+        Kind::ChannelTicket | Kind::ChannelAttach | Kind::ChannelAttached
+    ) {
         return Err(WireError::UnsupportedKind);
     }
     check_direction(kind, sender, delivery)?;
@@ -165,7 +212,9 @@ pub fn decode_attachment(
         remote_session: RemoteSessionId::from_raw(id(&mut r)?),
     };
     let audio_channel = r.u32()?;
-    if r.u8()? != AUDIO_DOWN_ROLE || r.u8()? != 1 { return Err(WireError::WrongRole); }
+    if r.u8()? != AUDIO_DOWN_ROLE || r.u8()? != 1 {
+        return Err(WireError::WrongRole);
+    }
     let g = Grant {
         parent: original,
         channel_binding: audio_channel,
@@ -177,7 +226,13 @@ pub fn decode_attachment(
     };
     r.finish()?;
     g.validate(parent, limits)?;
-    if channel_binding != if kind == Kind::ChannelTicket { parent.id } else { g.channel_binding } {
+    if channel_binding
+        != if kind == Kind::ChannelTicket {
+            parent.id
+        } else {
+            g.channel_binding
+        }
+    {
         return Err(WireError::InvalidBinding);
     }
     Ok(match kind {
@@ -192,11 +247,13 @@ pub fn decode_attachment(
 pub fn validate_configuration(config: &native::AudioConfiguration) -> Result<(), WireError> {
     config.validate()?;
     let frames = config.sample_rate / 1000 * u32::from(config.frame_duration_ms);
-    if config.direction != AudioDirection::Downlink || config.generation.as_raw() == 0
+    if config.direction != AudioDirection::Downlink
+        || config.generation.as_raw() == 0
         || config.sample_rate != OPUS_SAMPLE_RATE
         || !matches!(config.frame_duration_ms, 10 | 20)
         || config.max_packet_bytes as usize > MAX_PACKET_BYTES
-        || config.max_decoded_samples < frames || config.max_decoded_samples > MAX_FRAMES
+        || config.max_decoded_samples < frames
+        || config.max_decoded_samples > MAX_FRAMES
     {
         return Err(WireError::InvalidValue);
     }
@@ -231,7 +288,6 @@ impl TimedPacket<'_> {
     }
 }
 
-
 /// RFC 6716 sections 3.1 and 3.2.5 define duration from the TOC and
 /// frame-count byte, independently of the untrusted transport declaration.
 /// This preflight bounds native PCM allocation; the native Opus decoder still
@@ -249,20 +305,31 @@ fn opus_duration_samples(payload: &[u8]) -> Result<u16, WireError> {
         1 | 2 => 2,
         _ => u16::from(*payload.get(1).ok_or(WireError::InvalidValue)? & 0x3f),
     };
-    if count == 0 || count > 48 { return Err(WireError::InvalidValue); }
-    let total = per_frame.checked_mul(count).ok_or(WireError::InvalidValue)?;
-    if !matches!(total, 480 | 960) { return Err(WireError::InvalidValue); }
+    if count == 0 || count > 48 {
+        return Err(WireError::InvalidValue);
+    }
+    let total = per_frame
+        .checked_mul(count)
+        .ok_or(WireError::InvalidValue)?;
+    if !matches!(total, 480 | 960) {
+        return Err(WireError::InvalidValue);
+    }
     Ok(total)
 }
 
 /// Strict profile-local decode: legacy native codecs intentionally ignore their
 /// reserved fields, but this positively selected browser shape is canonical.
-pub fn decode_configuration(bytes: &[u8], binding: u32) -> Result<native::AudioConfiguration, WireError> {
+pub fn decode_configuration(
+    bytes: &[u8],
+    binding: u32,
+) -> Result<native::AudioConfiguration, WireError> {
     let config = native::decode_configuration(bytes, binding)?;
     validate_configuration(&config)?;
     let mut canonical = [0; native::AUDIO_CONFIGURATION_RECORD_BYTES];
     let n = native::encode_configuration(&config, binding, &mut canonical)?;
-    if bytes != &canonical[..n] { return Err(WireError::InvalidValue); }
+    if bytes != &canonical[..n] {
+        return Err(WireError::InvalidValue);
+    }
     Ok(config)
 }
 pub fn decode_configured(bytes: &[u8], binding: u32) -> Result<native::AudioConfigured, WireError> {
@@ -272,7 +339,9 @@ pub fn decode_configured(bytes: &[u8], binding: u32) -> Result<native::AudioConf
     }
     let mut canonical = [0; native::AUDIO_CONFIGURED_RECORD_BYTES];
     let n = native::encode_configured(&ack, binding, &mut canonical)?;
-    if bytes != &canonical[..n] { return Err(WireError::InvalidValue); }
+    if bytes != &canonical[..n] {
+        return Err(WireError::InvalidValue);
+    }
     Ok(ack)
 }
 pub fn decode_stop(bytes: &[u8], binding: u32) -> Result<native::AudioStop, WireError> {
@@ -282,20 +351,36 @@ pub fn decode_stop(bytes: &[u8], binding: u32) -> Result<native::AudioStop, Wire
     }
     let mut canonical = [0; native::AUDIO_STOP_RECORD_BYTES];
     let n = native::encode_stop(&stop, binding, &mut canonical)?;
-    if bytes != &canonical[..n] { return Err(WireError::InvalidValue); }
+    if bytes != &canonical[..n] {
+        return Err(WireError::InvalidValue);
+    }
     Ok(stop)
 }
 
-/// Canonical AudioPacket inside the positively selected browser age envelope.
+/// Canonical `AudioPacket` inside the positively selected browser age envelope.
 /// The sample timestamp remains a sample timeline; host clock is separate.
 pub fn encode_packet(
-    packet: &native::AudioPacket<'_>, binding: u32, captured_host_us: u64,
-    playout_deadline_us: u64, out: &mut [u8],
+    packet: &native::AudioPacket<'_>,
+    binding: u32,
+    captured_host_us: u64,
+    playout_deadline_us: u64,
+    out: &mut [u8],
 ) -> Result<usize, WireError> {
-    TimedPacket { packet: *packet, captured_host_us, playout_deadline_us }.validate()?;
+    TimedPacket {
+        packet: *packet,
+        captured_host_us,
+        playout_deadline_us,
+    }
+    .validate()?;
     let mut canonical = [0; native::AUDIO_PACKET_OVERHEAD + MAX_PACKET_BYTES];
     let length = native::encode_packet(packet, binding, &mut canonical)?;
-    let mut w = Writer::record_bounded(out, MAX_RECORD_BYTES, binding, Kind::AudioPacket, 16 + length)?;
+    let mut w = Writer::record_bounded(
+        out,
+        MAX_RECORD_BYTES,
+        binding,
+        Kind::AudioPacket,
+        16 + length,
+    )?;
     w.u64(captured_host_us)?;
     w.u64(playout_deadline_us)?;
     w.put(&canonical[..length])?;
@@ -306,14 +391,23 @@ pub fn decode_packet(bytes: &[u8], binding: u32) -> Result<TimedPacket<'_>, Wire
     let mut r = record.reader(Kind::AudioPacket)?;
     let captured_host_us = r.u64()?;
     let playout_deadline_us = r.u64()?;
-    let remaining = bytes.len().checked_sub(HEADER_BYTES + 16).ok_or(WireError::Truncated)?;
+    let remaining = bytes
+        .len()
+        .checked_sub(HEADER_BYTES + 16)
+        .ok_or(WireError::Truncated)?;
     let raw = r.take(remaining)?;
     let packet = native::decode_packet(raw, binding)?;
     r.finish()?;
     let mut canonical = [0; native::AUDIO_PACKET_OVERHEAD + MAX_PACKET_BYTES];
     let n = native::encode_packet(&packet, binding, &mut canonical)?;
-    if raw != &canonical[..n] { return Err(WireError::InvalidValue); }
-    let timed = TimedPacket { packet, captured_host_us, playout_deadline_us };
+    if raw != &canonical[..n] {
+        return Err(WireError::InvalidValue);
+    }
+    let timed = TimedPacket {
+        packet,
+        captured_host_us,
+        playout_deadline_us,
+    };
     timed.validate()?;
     Ok(timed)
 }

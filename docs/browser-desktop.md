@@ -6,7 +6,7 @@ This is the explicitly degraded WSS profile. Session control and video use separ
 
 ## Build and start
 
-Build the browser package with the repository's pinned nightly (`nightly-2026-08-31`) and the matching `wasm-bindgen` generator (`0.2.128`). The existing `scripts/build-web.cjs` recipe generates the self-hosted bundle. Its `fr_web.js` and `fr_web_bg.wasm` must come from the same build. The connection ABI is **7**; the local media-probe ABI remains **1**.
+Build the browser package with the repository's pinned nightly (`nightly-2026-08-31`) and the matching `wasm-bindgen` generator (`0.2.128`). The existing `scripts/build-web.cjs` recipe generates the self-hosted bundle. Its `fr_web.js` and `fr_web_bg.wasm` must come from the same build. The connection ABI is **8**; the local media-probe ABI remains **1**.
 
 Use a new output directory; the build recipe preserves existing bundles. It builds the actual WASM module and runs the generated-WASM integration suites:
 
@@ -15,7 +15,7 @@ node scripts/build-web.cjs /absolute/new/browser-bundle
 FR_WEB_ASSET_DIR=/absolute/new/browser-bundle cargo build --locked -p frd
 ```
 
-The second command embeds the generated pair. A build without the pair refuses `--browser-port` before listening or capturing. Older connection-ABI-1 through ABI-6 packages are refused by the browser loader before bootstrap; build a matching ABI-7 pair for this shell.
+The second command embeds the generated pair. A build without the pair refuses `--browser-port` before listening or capturing. Older connection-ABI-1 through ABI-7 packages are refused by the browser loader before bootstrap; build a matching ABI-8 pair for this shell.
 
 Install the existing capture worker, logind monitor and observation indicator beside `frd`, or name their absolute paths. The Linux native build needs the existing `linux-displays`, `linux-session-monitor` and `linux-input` platform features. The installed Tailscale daemon must have HTTPS certificate issuance available, and the TCP port must be permitted by the configured ingress helper or protected directly with the required host capability.
 
@@ -82,13 +82,39 @@ To choose another screen after viewing starts, disconnect and reconnect. A host
 without the optional display-selection extension uses its existing default
 display behavior; it does not expose a picker.
 
+## Choose transmitted video size
+
+Before connecting, choose **Native resolution**, **Up to 1920 × 1080**, or
+**Up to 1280 × 720**. Native resolution is the default. A smaller picture can
+make a large desktop easier to decode and send over a constrained connection,
+at the cost of fine detail. The whole selected display remains visible.
+
+The Linux host fits the encoded picture inside the selected box using the
+existing capture worker and canonical aspect-ratio rule. It never enlarges a
+smaller display. Capture and source-damage checks still cover the full monitor;
+scaling occurs during the existing BGRA-to-YUV conversion. The choice does not
+change the host's configured frame rate, bitrate, encoder backend or consent.
+
+The request belongs to the original connection and is fixed before the hello.
+A host without the negotiated sizing and display-selection capabilities refuses
+the request with guidance to choose Native resolution or update the host.
+Resizing the browser only changes local presentation. Disconnect and reconnect
+to choose another transmitted size.
+
+The page reports both the received video dimensions and the original full
+display dimensions. When those differ, **Picture pixels** shows each received
+video pixel at one browser device pixel; choosing it cannot restore detail
+omitted by host scaling. The cursor still uses the original full display's
+coordinates and the measured video rectangle.
+
 ## Fit, actual pixels and fullscreen
 
 The view toolbar becomes available after the original Rust connection owner
 enters the viewing state. **Fit** shows the whole selected display with its
 aspect ratio preserved and does not enlarge a smaller desktop beyond its
-native browser-device-pixel size. **Actual pixels** maps each decoded desktop
-pixel to one browser device pixel at the current device pixel ratio. Browser
+received browser-device-pixel size. **Actual pixels** (or **Picture pixels**
+for a reduced picture) maps each decoded video pixel to one browser device
+pixel at the current device pixel ratio. Browser
 pinch zoom remains a separate, local browser operation.
 
 When the desktop is larger than the available view, drag the image, scroll, or
@@ -299,15 +325,19 @@ hosting, and HTTP/3 WebTransport are not provided by this profile. Requested
 incompatible host flags receive explicit refusals before startup. Other host
 operating systems are refused by the browser entry point.
 
-The ABI-7 playback integration adds the host's real supervised Opus source and
-the browser's bounded native output path. Its 18 playback and five transport
-tests passed under Node. The subsequent cleanup-race fix passes all 20
-playback cases in an explicitly adapted V8 runner. Later loader/startup
-regressions, the new Rust and
-actual-WASM suites, and the native host integration are awaiting execution
-after executor outages. This source integration does not establish live
-audio output. See [current integration evidence](../IMPLEMENTATION_STATUS.md)
-for the exact verification scope.
+The current ABI-8 shell adds negotiated video sizing while retaining the host
+playback integration. All **159 source/loader tests pass under actual Node**,
+including 20 playback cases, six audio-transport cases and six new picture/DOM
+cases. Eight new audio wire tests pass in an exact-source component build with
+the pinned compiler. Hosted checks compiled the native fr-web library on the
+audio integration; a host test-fixture lifetime error found there is corrected.
+All 47 wire library tests and five display-selection integration tests pass
+with the pinned compiler in the component harness. The actual locked Cargo
+fr-web wasm32 check and workspace formatting pass. Full native host rerun and
+generated-WASM execution remain pending. Native handles in component fixtures
+are simulated; these results do not establish live video or audio output. See
+[current integration evidence](../IMPLEMENTATION_STATUS.md) for the exact
+verification scope.
 
 The last compiled release-WASM qualification on 2026-11-28 used the exact
 pinned package and matching generated glue and passed **166 package tests**,

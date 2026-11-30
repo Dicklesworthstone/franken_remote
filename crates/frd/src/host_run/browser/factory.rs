@@ -17,7 +17,10 @@ use fr_wire::{
     negotiation::{Role, browser},
     refusal::Reason,
 };
-use std::{sync::{Arc, Mutex}, time::Duration};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 pub(super) fn make(
     options: &Options,
@@ -46,11 +49,18 @@ pub(super) fn make(
         Box::pin(async move {
             let authority = approved_authority(&mut request, &gate, &consent).await?;
             let audio = if browser::audio::selected(&request.selection) {
-                let chosen = audio_options.audio.as_ref().ok_or(Reason::RequiredCapability)?;
+                let chosen = audio_options
+                    .audio
+                    .as_ref()
+                    .ok_or(Reason::RequiredCapability)?;
                 let retirement = Arc::new(Mutex::new(None));
-                let profile = crate::host_run::audio::profile(&audio_options, chosen, retirement.clone())
-                    .map_err(|_| Reason::HostUnavailable)?;
-                Some(AudioPlayback { profile, retirement })
+                let profile =
+                    crate::host_run::audio::profile(&audio_options, chosen, retirement.clone())
+                        .map_err(|_| Reason::HostUnavailable)?;
+                Some(AudioPlayback {
+                    profile,
+                    retirement,
+                })
             } else {
                 None
             };
@@ -68,6 +78,7 @@ pub(super) fn make(
                 .limits
                 .max_encoded_access_unit_bytes()
                 .min(browser::MAX_ACCESS_UNIT_BYTES);
+            let picture = request.selection.picture;
             let cleanup = context(&runtime).map_err(|_| Reason::HostUnavailable)?;
             let finish = StopAfterShare {
                 once,
@@ -81,7 +92,7 @@ pub(super) fn make(
                 audio,
                 select: Box::new(move |catalog, requested| {
                     let (selected, mut codec) =
-                        choose_source(catalog, requested, fps, bitrate, encoder)?;
+                        choose_source(catalog, requested, fps, bitrate, encoder, picture)?;
                     codec.max_access_unit_bytes = maximum;
                     Ok((selected, codec))
                 }),
@@ -100,23 +111,31 @@ fn choose_source(
     fps: u16,
     bitrate: u32,
     encoder: Encoder,
+    picture: Option<(u32, u32)>,
 ) -> Result<(Select, Configuration), ()> {
-    let Some(requested) = requested else {
-        return choose(catalog, fps, bitrate, encoder);
+    let (choice, mut configuration) = if let Some(requested) = requested {
+        let display = catalog.selected(requested).map_err(|_| ())?;
+        (
+            requested,
+            Configuration {
+                width: display.pixel_width,
+                height: display.pixel_height,
+                fps,
+                backend: encoder.backend(),
+                bitrate,
+                max_access_unit_bytes: ProtocolLimits::ABSOLUTE.max_encoded_access_unit_bytes(),
+                generation: CodecConfigurationGeneration::INITIAL,
+            },
+        )
+    } else {
+        choose(catalog, fps, bitrate, encoder)?
     };
-    let display = catalog.selected(requested).map_err(|_| ())?;
-    Ok((
-        requested,
-        Configuration {
-            width: display.pixel_width,
-            height: display.pixel_height,
-            fps,
-            backend: encoder.backend(),
-            bitrate,
-            max_access_unit_bytes: ProtocolLimits::ABSOLUTE.max_encoded_access_unit_bytes(),
-            generation: CodecConfigurationGeneration::INITIAL,
-        },
-    ))
+    // The peer selects the full original monitor. Only its immutable maximum
+    // picture box influences the encoder's dimensions; no crop, native display
+    // name, local bitrate ceiling or catalog identity comes from that box.
+    let display = catalog.selected(choice).map_err(|_| ())?;
+    crate::display_selection::fit_picture(&mut configuration, display, picture)?;
+    Ok((choice, configuration))
 }
 
 async fn approved_authority(
@@ -242,8 +261,15 @@ mod tests {
     fn explicit_second_display_preserves_local_encoder_settings_and_its_native_size() {
         let catalog = catalog();
         let requested = catalog.selection(52).unwrap();
-        let (choice, config) =
-            choose_source(&catalog, Some(requested), 30, 8_000_000, Encoder::Vaapi).unwrap();
+        let (choice, config) = choose_source(
+            &catalog,
+            Some(requested),
+            30,
+            8_000_000,
+            Encoder::Vaapi,
+            None,
+        )
+        .unwrap();
         assert_eq!(choice, requested);
         assert_eq!((config.width, config.height), (1280, 720));
         assert_eq!(config.backend, Encoder::Vaapi.backend());
@@ -252,7 +278,7 @@ mod tests {
         assert_eq!(config.generation, CodecConfigurationGeneration::INITIAL);
 
         let (legacy, config) =
-            choose_source(&catalog, None, 30, 8_000_000, Encoder::Vaapi).unwrap();
+            choose_source(&catalog, None, 30, 8_000_000, Encoder::Vaapi, None).unwrap();
         assert_eq!(legacy, catalog.selection(51).unwrap());
         assert_eq!((config.width, config.height), (1920, 1080));
     }
@@ -278,9 +304,82 @@ mod tests {
                     30,
                     8_000_000,
                     Encoder::SoftwareExplicit,
+                    Some((640, 480)),
                 )
                 .is_err()
             );
         }
+    }
+    #[test]
+    fn fitted_browser_picture_preserves_the_original_full_display_and_local_encoder() {
+        let original = catalog();
+        let first = original.displays()[0];
+        let large = Display {
+            pixel_width: 5120,
+            pixel_height: 2880,
+            logical_width: 5120,
+            logical_height: 2880,
+            ..first
+        };
+        let catalog = Catalog::new(9, &[large], &ProtocolLimits::ABSOLUTE).unwrap();
+        let selected = catalog.selection(large.handle).unwrap();
+        for encoder in [Encoder::Nvenc, Encoder::Vaapi, Encoder::SoftwareExplicit] {
+            let (choice, config) = choose_source(
+                &catalog,
+                Some(selected),
+                30,
+                8_000_000,
+                encoder,
+                Some((1920, 1080)),
+            )
+            .unwrap();
+            assert_eq!(choice, selected);
+            assert_eq!((choice.width, choice.height), (5120, 2880));
+            assert_eq!((config.width, config.height), (1920, 1080));
+            assert_eq!(config.backend, encoder.backend());
+            assert_eq!(config.fps, 30);
+            assert_eq!(config.bitrate, 8_000_000);
+            assert_eq!(config.generation, CodecConfigurationGeneration::INITIAL);
+            // The original worker protocol accepts this canonical output while
+            // carrying the complete catalog selection independently of it.
+            let bytes =
+                fr_media::worker::capture::monitors::encode_configuration(config, choice, catalog)
+                    .unwrap();
+            let (roundtrip, display) =
+                fr_media::worker::capture::monitors::decode_configuration(&bytes, catalog).unwrap();
+            assert_eq!((roundtrip.width, roundtrip.height), (1920, 1080));
+            assert_eq!(display, large);
+        }
+    }
+
+    #[test]
+    fn fitted_picture_keeps_negative_origin_and_never_upscales_a_smaller_monitor() {
+        let catalog = catalog();
+        let selected = catalog.selection(52).unwrap();
+        let (choice, config) = choose_source(
+            &catalog,
+            Some(selected),
+            30,
+            8_000_000,
+            Encoder::Nvenc,
+            Some((640, 480)),
+        )
+        .unwrap();
+        assert_eq!(choice, selected);
+        assert_eq!(choice.x, 0);
+        assert_eq!(catalog.selected(choice).unwrap().x, -1280);
+        assert_eq!((choice.width, choice.height), (1280, 720));
+        assert_eq!((config.width, config.height), (640, 360));
+        let (choice, config) = choose_source(
+            &catalog,
+            Some(selected),
+            30,
+            8_000_000,
+            Encoder::Nvenc,
+            Some((1920, 1080)),
+        )
+        .unwrap();
+        assert_eq!(choice, selected);
+        assert_eq!((config.width, config.height), (1280, 720));
     }
 }

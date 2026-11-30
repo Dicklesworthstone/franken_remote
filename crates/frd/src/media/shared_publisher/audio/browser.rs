@@ -99,17 +99,20 @@ impl AudioFeed {
         let (bytes, deadline_us, captured_us) = match action {
             LaneAction::Nothing => return Ok(None),
             LaneAction::Configure(_) | LaneAction::Stop(_) => {
-                let offer = ControlOffer::prepare(action, state.binding, now)
-                    .map_err(|_| Error::Closed)?;
+                let offer =
+                    ControlOffer::prepare(action, state.binding, now).map_err(|_| Error::Closed)?;
                 (offer.bytes().to_vec(), offer.deadline_micros(), None)
             }
             LaneAction::Packet { .. } if !allow_packet => return Ok(None),
-            LaneAction::Packet { sequence, generation } => {
+            LaneAction::Packet {
+                sequence,
+                generation,
+            } => {
                 let packet = state.ring.get(sequence).ok_or(Error::Closed)?;
                 let until = packet.send_deadline(now).ok_or(Error::Closed)?;
                 let unit = packet.unit;
-                let size = wire::packet_record_bytes(unit.payload().len())
-                    .ok_or(Error::InvalidBudget)?;
+                let size =
+                    wire::packet_record_bytes(unit.payload().len()).ok_or(Error::InvalidBudget)?;
                 let mut bytes = vec![0; size];
                 wire::encode_packet(
                     &wire::AudioPacket {
@@ -129,8 +132,17 @@ impl AudioFeed {
         };
         let id = state.next_record;
         state.next_record = id.checked_add(1).ok_or(Error::Closed)?;
-        state.pending = Some(Pending { id, action, deadline_us });
-        Ok(Some(BrowserAudioRecord { id, bytes, deadline_us, captured_us }))
+        state.pending = Some(Pending {
+            id,
+            action,
+            deadline_us,
+        });
+        Ok(Some(BrowserAudioRecord {
+            id,
+            bytes,
+            deadline_us,
+            captured_us,
+        }))
     }
 
     /// Recheck the original action immediately before every native socket
@@ -178,10 +190,12 @@ impl AudioFeed {
             Some(0x0061) => {
                 let configured = browser_wire::decode_configured(bytes, binding)
                     .map_err(|_| Error::InvalidBudget)?;
-                lane.configured(configured, ring, now).map_err(|_| Error::Closed)
+                lane.configured(configured, ring, now)
+                    .map_err(|_| Error::Closed)
             }
             Some(0x0063) => {
-                let stop = browser_wire::decode_stop(bytes, binding).map_err(|_| Error::InvalidBudget)?;
+                let stop =
+                    browser_wire::decode_stop(bytes, binding).map_err(|_| Error::InvalidBudget)?;
                 // This one-use browser output never automatically reopens a
                 // failed device. A new explicit connection obtains fresh consent.
                 lane.viewer_stopped(stop).map_err(|_| Error::Closed)?;
@@ -196,12 +210,16 @@ impl AudioFeed {
         let FeedTarget::Browser(shared) = &self.target else {
             return true;
         };
-        shared.lock().map_or(true, |state| state.closed || state.lane.is_stopped())
+        shared
+            .lock()
+            .map_or(true, |state| state.closed || state.lane.is_stopped())
     }
 
     pub fn close_browser(&self) {
         if let FeedTarget::Browser(shared) = &self.target {
-            let mut state = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut state = shared
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             state.closed = true;
             state.pending = None;
             state.lane.close();
@@ -217,7 +235,8 @@ impl State {
         }
         let now = self.owner.check().map_err(Error::Media)?.as_micros();
         let pending = self.pending.ok_or(Error::Closed)?;
-        if pending.id != id || now >= pending.deadline_us
+        if pending.id != id
+            || now >= pending.deadline_us
             || self.lane.next(&self.ring, now) != pending.action
         {
             return Err(Error::Closed);

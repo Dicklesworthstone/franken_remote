@@ -42,6 +42,11 @@ function ioFixture(response = available(), options = {}) {
             cores.push(this);
         }
         begin(role, now) { this.calls.push(["begin", role, now]); this.token = 1; this.phase = "bootstrapping"; return 1; }
+        requestPicture(token, width, height, now) {
+            this.calls.push(["requestPicture", token, width, height, now]);
+            if (options.requestPicture) options.requestPicture(width, height);
+            this.requestedPicture = { width, height };
+        }
         bootstrapRequest(token) { this.calls.push(["bootstrapRequest", token]); return '{"role":"observer"}'; }
         acceptBootstrap(token, body, now) {
             this.calls.push(["acceptBootstrap", token, body, now]);

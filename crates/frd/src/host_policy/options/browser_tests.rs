@@ -147,7 +147,13 @@ fn browser_playback_requires_explicit_local_enable_and_keeps_approval() {
     options.audio = true;
     assert_eq!(code(&options, Approval::None, true), None);
     assert_eq!(code(&options, Approval::Local, true), None);
-    assert_eq!(code(&options, Approval::Local, false), Some("browser_client_unavailable"));
+    assert_eq!(
+        code(&options, Approval::Local, false),
+        Some("browser_client_unavailable")
+    );
     options.microphone = true;
-    assert_eq!(code(&options, Approval::Local, true), Some("browser_feature_unsupported"));
+    assert_eq!(
+        code(&options, Approval::Local, true),
+        Some("browser_feature_unsupported")
+    );
 }

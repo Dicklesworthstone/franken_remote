@@ -45,13 +45,19 @@ fn selected(required: Option<bool>) -> (BrowserConnectionAdapter, BrowserAttempt
     selected_with_audio(required, false)
 }
 fn selected_with_audio(
-    required: Option<bool>, audio: bool,
+    required: Option<bool>,
+    audio: bool,
 ) -> (BrowserConnectionAdapter, BrowserAttempt, Selection) {
     let mut adapter = BrowserConnectionAdapter::new();
     let attempt = adapter.begin("observer", START).unwrap();
-    if audio { adapter.request_audio(attempt, true, START).unwrap(); }
-    let host = if audio { browser::audio::with_playback(offer(required)).unwrap() }
-        else { offer(required) };
+    if audio {
+        adapter.request_audio(attempt, true, START).unwrap();
+    }
+    let host = if audio {
+        browser::audio::with_playback(offer(required)).unwrap()
+    } else {
+        offer(required)
+    };
     adapter
         .accept_bootstrap(attempt, &bootstrap(15_000), START + 1)
         .unwrap();
@@ -360,9 +366,13 @@ fn original_nonce_expiry_still_bounds_hello_and_cannot_be_rescued_by_consent() {
 #[test]
 fn selected_audio_keeps_the_original_approval_ceiling_while_waiting_for_local_consent() {
     let (mut adapter, attempt, _) = selected_with_audio(Some(true), true);
-    adapter.receive_control(
-        attempt, &notice(REQUEST, 1, Role::Observe), START + 9_999_999,
-    ).unwrap();
+    adapter
+        .receive_control(
+            attempt,
+            &notice(REQUEST, 1, Role::Observe),
+            START + 9_999_999,
+        )
+        .unwrap();
     adapter.tick(attempt, START + 20_000_000).unwrap();
     let audio = adapter.audio_snapshot(attempt, START + 20_000_000).unwrap();
     assert!(audio.selected);
@@ -372,5 +382,11 @@ fn selected_audio_keeps_the_original_approval_ceiling_while_waiting_for_local_co
     assert_eq!(adapter.snapshot().attempt, Some(attempt.get()));
     no_authority(&adapter);
     adapter.tick(attempt, START + 29_999_999).unwrap();
-    assert_eq!(adapter.audio_snapshot(attempt, START + 29_999_999).unwrap().refusal_code, None);
+    assert_eq!(
+        adapter
+            .audio_snapshot(attempt, START + 29_999_999)
+            .unwrap()
+            .refusal_code,
+        None
+    );
 }

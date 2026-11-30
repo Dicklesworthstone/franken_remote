@@ -28,6 +28,8 @@
             host_approval_expired: "The viewing request expired before local approval completed.",
             browser_display_selection_expired: "Display selection did not finish before the connection's original deadline. Connect again to choose a display.",
             browser_display_selection_invalid: "The display selection no longer matches this session. Connect again to choose from a fresh display list.",
+            browser_picture_unavailable: "This host cannot send the requested video size. Choose Native resolution or update the host, then connect again.",
+            browser_picture_invalid: "The requested video size is invalid. Choose a listed size before connecting.",
             browser_no_displays: "The approved host session has no displays available to share.",
             browser_bootstrap_http_error: "The host refused browser session bootstrap.",
             browser_bootstrap_too_large: "The host bootstrap response exceeded the browser limit.",
@@ -221,6 +223,11 @@
                 audio: null, audioRequested: preferences?.audio === true,
                 audioFailure: null, audioStarted: false, audioStopped: false,
                 audioSocket: null, audioPumping: false,
+                // Snapshot the user choice before package/bootstrap awaits.
+                // Rust validates and freezes it into this original negotiation.
+                picture: preferences?.picture == null ? null : {
+                    width: preferences.picture.width, height: preferences.picture.height,
+                },
             };
             this.connectionAttempt = attempt;
             this.closed = false;
@@ -241,6 +248,10 @@
                 global.clearTimeout(attempt.loadingTimer);
                 attempt.loadingTimer = null;
                 attempt.token = binding.core.begin(role || "observer", attempt.startedMs);
+                if (attempt.picture) {
+                    binding.core.requestPicture(attempt.token, attempt.picture.width,
+                        attempt.picture.height, this.nowMs());
+                }
                 if (attempt.audioRequested) {
                     binding.core.requestAudio(attempt.token, !attempt.audioFailure, this.nowMs());
                     if (attempt.audio) this._bindAudio(attempt);
