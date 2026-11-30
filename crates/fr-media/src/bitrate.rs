@@ -582,6 +582,28 @@ impl Controller {
         self.cancel_native_intent()
     }
 
+    /// Reset source/decoder evidence while the SAME producer and sender remain.
+    /// Unlike a changed receiver scope, an in-place recovery does not invalidate
+    /// a conservative cut already justified by that original sender. Preserve
+    /// its proposal and native token, but clear partial local pressure and all
+    /// optimistic probe evidence. The next capture still needs real readback
+    /// and an IDR before any changed rate is considered applied.
+    ///
+    /// A replaced sender or changed transport/member cohort must instead use
+    /// `reset_evidence`; a changed receiver scope uses `reset_receiver_evidence`.
+    pub fn reset_source_evidence(&mut self) -> Result<(), Error> {
+        self.check_open()?;
+        if self
+            .pending
+            .is_some_and(|change| change.reason == Reason::SendPressure)
+        {
+            self.clear_local_measurements();
+            self.path_clear_since = None;
+            return Ok(());
+        }
+        self.reset_receiver_evidence()
+    }
+
     fn cancel_native_intent(&mut self) -> Result<(), Error> {
         if self
             .pending
