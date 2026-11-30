@@ -46,7 +46,7 @@ fn configuration() -> native::AudioConfiguration {
 fn configured_owner(queued: bool) -> AudioOwner {
     let auth = authority();
     let mut owner = AudioOwner::default();
-    owner.request(true).unwrap();
+    owner.request(true, 0).unwrap();
     owner.negotiate(&offer());
     let grant = grant(&auth);
     owner.grant(&attachment(wire::Attachment::Ticket(grant), &auth), &auth, NOW).unwrap();
@@ -86,13 +86,13 @@ fn audio_is_opt_in_and_an_older_host_cannot_enable_or_retain_it() {
     assert!(!owner.snapshot().requested);
     assert!(!owner.snapshot().selected);
     assert!(owner.cleanup_complete());
-    owner.request(true).unwrap();
+    owner.request(true, 0).unwrap();
     owner.negotiate(&browser::select(&browser::offer(ProtocolLimits::ABSOLUTE)).unwrap());
     assert_eq!(owner.snapshot().refusal_code, Some("browser_audio_not_offered"));
     assert!(!owner.cleanup_complete(), "the gesture's original AudioContext remains owned");
     owner.disposed();
     assert!(owner.cleanup_complete());
-    assert!(owner.request(true).is_err(), "terminal owner requires a new connection");
+    assert!(owner.request(true, 0).is_err(), "terminal owner requires a new connection");
 }
 #[test]
 fn packets_wait_for_actual_configuration_transport_acceptance() {
@@ -207,12 +207,12 @@ fn stale_generation_reordered_sequence_and_sample_time_are_refused() {
 fn attachment_cannot_reuse_video_binding_or_a_late_original_offer() {
     let auth = authority();
     let mut owner = AudioOwner::default();
-    owner.request(true).unwrap();
+    owner.request(true, 0).unwrap();
     owner.negotiate(&offer());
     let bad = wire::Grant { channel_binding: 2, ..grant(&auth) };
     assert_eq!(owner.grant(&attachment(wire::Attachment::Ticket(bad), &auth), &auth, NOW), Err(AudioError::Binding));
     let mut owner = AudioOwner::default();
-    owner.request(true).unwrap();
+    owner.request(true, 0).unwrap();
     owner.negotiate(&offer());
     let late = wire::Grant { deadline_us: 51_000, ..grant(&auth) };
     assert_eq!(owner.grant(&attachment(wire::Attachment::Ticket(late), &auth), &auth, NOW), Err(AudioError::Expired));
@@ -230,7 +230,7 @@ fn a_second_configuration_is_a_terminal_audio_only_failure() {
 #[test]
 fn audio_read_accessors_have_no_pending_work_before_original_host_selection() {
     let mut owner = AudioOwner::default();
-    owner.request(true).unwrap();
+    owner.request(true, 0).unwrap();
     assert!(!owner.configuration_pending());
     assert!(!owner.packet_pending());
     assert!(!owner.feedback_pending());
@@ -242,7 +242,7 @@ fn audio_grant_requires_a_known_distinct_original_video_binding() {
     let mut auth = authority();
     auth.video_binding = None;
     let mut owner = AudioOwner::default();
-    owner.request(true).unwrap();
+    owner.request(true, 0).unwrap();
     owner.negotiate(&offer());
     assert_eq!(owner.grant(&attachment(wire::Attachment::Ticket(grant(&auth)), &auth), &auth, NOW), Err(AudioError::Binding));
 }
@@ -251,7 +251,7 @@ fn audio_grant_requires_a_known_distinct_original_video_binding() {
 fn unavailable_host_source_can_stop_before_any_configuration() {
     let auth = authority();
     let mut owner = AudioOwner::default();
-    owner.request(true).unwrap();
+    owner.request(true, 0).unwrap();
     owner.negotiate(&offer());
     let grant = grant(&auth);
     owner.grant(&attachment(wire::Attachment::Ticket(grant), &auth), &auth, NOW).unwrap();
@@ -268,4 +268,60 @@ fn unavailable_host_source_can_stop_before_any_configuration() {
     owner.disposed();
     owner.disposed();
     assert!(owner.cleanup_complete());
+}
+
+#[test]
+fn selected_audio_waits_only_until_the_original_attempt_ceiling() {
+    let mut owner = AudioOwner::default();
+    owner.request(true, 1000).unwrap();
+    // A repeated local request cannot move the original ceiling.
+    owner.request(true, 1000).unwrap();
+    assert_eq!(owner.request(true, 5000), Err(AudioError::State));
+    owner.negotiate(&offer());
+    owner.tick(10_000_999).unwrap();
+    assert_eq!(owner.tick(10_001_000), Err(AudioError::Expired));
+    assert_eq!(owner.snapshot().refusal_code, Some("browser_audio_startup_expired"));
+    assert!(!owner.cleanup_complete(), "timing out is not native context disposal");
+    assert!(owner.awaiting_approval(10_001_000).is_err(), "late consent cannot revive audio");
+    owner.disposed();
+    assert!(owner.cleanup_complete());
+}
+#[test]
+fn validated_approval_uses_the_original_longer_ceiling_without_restarting_it() {
+    let mut owner = AudioOwner::default();
+    owner.request(true, 1000).unwrap();
+    owner.negotiate(&offer());
+    owner.awaiting_approval(9_000_000).unwrap();
+    owner.tick(20_000_000).unwrap();
+    owner.awaiting_approval(29_000_000).unwrap();
+    owner.tick(30_000_999).unwrap();
+    assert_eq!(owner.tick(30_001_000), Err(AudioError::Expired));
+}
+#[test]
+fn a_late_first_ticket_cannot_restart_expired_audio_startup() {
+    let auth = authority();
+    let mut owner = AudioOwner::default();
+    owner.request(true, 0).unwrap();
+    owner.negotiate(&offer());
+    assert_eq!(
+        owner.grant(&attachment(wire::Attachment::Ticket(grant(&auth)), &auth), &auth, 10_000_000),
+        Err(AudioError::Expired),
+    );
+    assert!(!owner.needs_attach());
+}
+#[test]
+fn a_timely_ticket_replaces_the_wait_with_its_exact_attachment_deadline() {
+    let mut auth = authority();
+    auth.observation_until = 50_000_000;
+    auth.clock = ClockCorrelation::new(ClockSample {
+        host_boot: auth.parent.host_boot, client_sent_us: 1000,
+        host_sample_us: 50_000, client_received_us: NOW,
+    }, ClockPolicy { max_exchange_us: 1000, valid_for_us: 60_000_000, drift_ppm: 0 }).unwrap();
+    let mut owner = AudioOwner::default();
+    owner.request(true, 0).unwrap();
+    owner.negotiate(&offer());
+    let ticket = wire::Grant { deadline_us: 10_149_000, ..grant(&auth) };
+    owner.grant(&attachment(wire::Attachment::Ticket(ticket), &auth), &auth, 9_900_000).unwrap();
+    owner.tick(10_000_000).unwrap();
+    assert_eq!(owner.tick(10_100_000), Err(AudioError::Expired));
 }

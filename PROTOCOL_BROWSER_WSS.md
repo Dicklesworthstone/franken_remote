@@ -239,6 +239,14 @@ head-of-line blocking. Native QUIC audio wire encoding remains unchanged.
 
 ### Audio attachment
 
+The client retains the original connection's ten-second ceiling while waiting
+for its first audio grant. Only the existing validated local-approval notice
+can select the thirty-second ceiling from that same original connection start.
+Video readiness does not disable this audio timer. Expiry retires audio only;
+a late ticket cannot revive it. A timely grant then selects its own immutable
+attachment/configuration deadline without refreshing either observation or
+packet lifetime.
+
 After the original video enters its running state, the host may send one
 ChannelTicket on control with this complete payload:
 
@@ -319,7 +327,9 @@ starvation retains only the production source's existing count/byte/age-bounded
 ring; it cannot accumulate another sender backlog.
 
 Explicit mute, audio failure, disconnect, hidden-page retirement and original
-observation expiry stop new native output. Local AudioContext creation happens
+observation expiry stop new native output. An observed suspension/interruption
+of an already running output context stops its scheduled sources and retires
+that graph; an application resume cannot replay its old PCM. Local AudioContext creation happens
 only in the user's explicit Connect gesture; it does not imply a microphone
 permission request. Reconnect cannot replace a decoder, output graph or socket
 whose original disposal remains incomplete. A positive native graph close is

@@ -50,7 +50,7 @@ function fixture(options = {}) {
     vm.runInNewContext(script, { window, Uint8Array });
     const player = new window.FrankenAudio.Playback({ onError: (code) => errors.push(code) });
     const media = {
-        configured(generation, accepted) { configured.push({ generation, accepted }); },
+        configured(generation, accepted) { configured.push({ generation, accepted }); options.configured?.(generation, accepted); },
         canPlay(callback, horizon) {
             checks.push({ callback, horizon, now });
             return options.canPlay ? options.canPlay(callback, horizon, now) : true;
@@ -203,4 +203,36 @@ test("unsupported and permission-stalled browsers never allocate a decoder", asy
     const resume = deferred(), g = fixture({ resume: resume.promise });
     g.player.start(); g.player.bind(g.media); g.timeout(); resume.resolve(); await nextTurn();
     assert.equal(g.decoders.length, 0); assert.equal(g.player.closed, true);
+});
+
+test("unsupported Opus keeps its specific refusal when the Rust owner rejects configuration", async () => {
+    const f = fixture({
+        support: Promise.resolve({ supported: false }),
+        configured: (_generation, accepted) => { if (!accepted) throw "browser_audio_decoder_unavailable"; },
+    });
+    await f.ready(); await nextTurn();
+    assert.equal(f.decoders.length, 0);
+    assert.deepEqual(f.errors, ["browser_audio_decoder_unsupported"]);
+    assert.equal(f.player.closed, true);
+    assert.equal(f.disposed, 1);
+});
+
+test("an interrupted output graph fences scheduled PCM and cannot resume its old work", async () => {
+    const closed = deferred(), f = fixture({ close: () => closed.promise });
+    await f.ready(); f.player.submit(f.packet()); f.output();
+    const context = f.contexts[0], changed = context.onstatechange;
+    changed?.(); // A running startup notification is harmless.
+    assert.equal(f.player.retired, false);
+    context.state = "interrupted"; changed?.();
+    assert.equal(f.player.retired, true);
+    assert.equal(f.sources[0].stopped, true);
+    assert.deepEqual(f.released, []);
+    assert.equal(f.disposed, 0);
+    context.state = "running"; changed?.();
+    assert.equal(f.player.submit(f.packet(2)), false);
+    closed.resolve(); await nextTurn();
+    assert.equal(f.player.closed, true);
+    assert.equal(context.onstatechange, null);
+    assert.equal(f.disposed, 1);
+    assert.deepEqual(f.errors, ["browser_audio_output_suspended"]);
 });

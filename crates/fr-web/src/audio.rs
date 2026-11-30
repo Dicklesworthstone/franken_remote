@@ -102,6 +102,8 @@ pub(crate) struct AudioOwner {
     stopped: bool,
     failure: Option<AudioError>,
     native_owned: bool,
+    original_start: Option<u64>,
+    awaiting_grant_until: Option<u64>,
     grant: Option<wire::Grant>,
     until: Option<u64>,
     attach_taken: bool,
@@ -121,13 +123,23 @@ pub(crate) struct AudioOwner {
     captured_floor: Option<u64>,
 }
 impl AudioOwner {
-    pub fn request(&mut self, enabled: bool) -> Result<(), AudioError> {
+    pub fn request(&mut self, enabled: bool, original_start: u64) -> Result<(), AudioError> {
         if self.negotiated || self.grant.is_some() || self.stopped {
             return Err(AudioError::State);
         }
         if self.requested && !enabled {
             self.stop(AudioError::Stopped);
             return Ok(());
+        }
+        if enabled {
+            if self.original_start.is_some_and(|start| start != original_start) {
+                return Err(AudioError::State);
+            }
+            let until = original_start.checked_add(
+                u64::from(ProtocolLimits::ABSOLUTE.max_handshake_duration_ms()) * 1000,
+            ).ok_or(AudioError::Clock)?;
+            self.original_start = Some(original_start);
+            self.awaiting_grant_until.get_or_insert(until);
         }
         self.requested = enabled;
         // The Connect gesture may already own an AudioContext. Even before
@@ -136,6 +148,19 @@ impl AudioOwner {
         Ok(())
     }
     pub const fn requested(&self) -> bool { self.requested }
+    pub const fn selected(&self) -> bool { self.selected }
+    /// Called only after the original desktop validates its one approval
+    /// notice. Its existing longer ceiling uses the SAME attempt start.
+    pub fn awaiting_approval(&mut self, now: u64) -> Result<(), AudioError> {
+        if !self.requested { return Ok(()); }
+        self.tick(now)?;
+        if self.grant.is_some() { return self.fail(AudioError::State); }
+        let until = self.original_start.ok_or(AudioError::State)?
+            .checked_add(fr_wire::negotiation::browser::APPROVAL_STARTUP_BUDGET_US)
+            .ok_or(AudioError::Clock)?;
+        self.awaiting_grant_until = Some(until);
+        Ok(())
+    }
     pub fn needs_attach(&self) -> bool {
         self.selected && !self.stopped && self.grant.is_some() && !self.attach_taken
     }
@@ -185,13 +210,16 @@ impl AudioOwner {
     }
     pub fn tick(&mut self, now: u64) -> Result<(), AudioError> {
         self.live()?;
+        if self.grant.is_none() && self.awaiting_grant_until.is_some_and(|until| now >= until) {
+            return self.fail(AudioError::Expired);
+        }
         if !self.configuration_queued && self.until.is_some_and(|until| now >= until) {
             return self.fail(AudioError::Expired);
         }
         Ok(())
     }
     pub fn grant(&mut self, bytes: &[u8], auth: &Authority, now: u64) -> Result<(), AudioError> {
-        self.live()?;
+        self.tick(now)?;
         if self.grant.is_some() { return self.fail(AudioError::Binding); }
         let message = wire::decode_attachment(
             bytes, auth.parent, auth.parent.id, &auth.limits, HostToViewer, Reliable,

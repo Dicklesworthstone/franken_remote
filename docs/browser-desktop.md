@@ -128,6 +128,11 @@ worker at 48 kHz, stereo, 20 ms. Local consent includes playback when selected.
 A host without its local audio option never advertises playback, and a browser
 request cannot enable it globally.
 
+A selected host must supply the audio ticket within the original ten-second
+connection startup ceiling, or the same thirty-second ceiling used for local
+consent. If it does not, audio stops with a startup refusal while an already
+running desktop continues. Later progress cannot restart this timer.
+
 Audio uses a third dedicated HTTPS/WSS connection at `/ws/audio-down`.
 Configuration must be acknowledged before packets are admitted. Rust retains
 the original observation and capture-derived deadline through native decoding
@@ -138,8 +143,8 @@ than played as a backlog. This profile does not promise synchronized A/V or
 remove TCP head-of-line blocking within the audio socket.
 
 **Stop audio** retires playback while desktop viewing continues. An unavailable
-monitor, unsupported Opus decoder, malformed audio record or failed audio
-socket also stops that lane. Re-enabling requires a new explicit connection.
+monitor, unsupported Opus decoder, malformed audio record, failed audio
+socket or observed output-context interruption also stops that lane. Re-enabling requires a new explicit connection.
 Disconnect, hiding the page, observation expiry and host Stop sharing fence
 both media paths. Reconnect waits for the original decoder, output graph and
 all sockets to finish cleanup; merely requesting close does not free them.
@@ -296,7 +301,9 @@ operating systems are refused by the browser entry point.
 
 The ABI-7 playback integration adds the host's real supervised Opus source and
 the browser's bounded native output path. Its 18 playback and five transport
-tests passed under Node; later loader/startup regressions, the new Rust and
+tests passed under Node. The subsequent cleanup-race fix passes all 20
+playback cases in an explicitly adapted V8 runner. Later loader/startup
+regressions, the new Rust and
 actual-WASM suites, and the native host integration are awaiting execution
 after executor outages. This source integration does not establish live
 audio output. See [current integration evidence](../IMPLEMENTATION_STATUS.md)

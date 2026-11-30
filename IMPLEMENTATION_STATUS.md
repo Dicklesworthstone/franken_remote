@@ -27,10 +27,23 @@ waits for the original decoder, AudioData, output graph and sockets, including
 failed native closes. No old callback, new clock sample or fresh socket revives
 a retired audio generation.
 
+Follow-up review also fixes two startup failures. A selected host must issue
+its first audio ticket before the original ten-second connection ceiling,
+or the existing thirty-second ceiling selected by timely local consent.
+An already running video cannot hide audio's missing-ticket timeout. A timely
+ticket then keeps its own immutable attachment/configuration deadline.
+Unsupported Opus preserves its specific refusal, and probe completion racing
+a positive graph-close receipt now finishes cleanup without another user action.
+An observed output-context suspension/interruption also stops queued sources
+and closes that original graph; the application never resumes its old PCM.
+
 Validation at the integration commit: **18 playback tests and five transport
 tests passed under actual Node**, and the then-current **147 source/loader
 tests passed**. The subsequent loader checks and a sixth transport startup-race
-regression have been syntax-checked but not rerun. **21 new wire/owner Rust
+regression have been syntax-checked but not rerun. The follow-up playback
+regression failed before the cleanup-race fix; all **20 playback cases pass**
+in an explicitly adapted V8 runner afterward. That result is not a new Node
+or native-browser run. **27 new wire/owner/adapter Rust
 tests, host source/real-TCP/worker-IPC regressions and nine actual-WASM integration
 tests are authored but not executed.** Native handles and the worker payload
 in these component fixtures are explicitly simulated. Repeated executor

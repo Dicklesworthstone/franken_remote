@@ -38,8 +38,15 @@
             this.startupUntil = this.nowMs() + STARTUP_MS;
             this.timer = global.setTimeout(() => this._fail("browser_audio_startup_expired"), STARTUP_MS);
             try {
-                this.context = new global.AudioContext({ sampleRate: RATE, latencyHint: "interactive" });
-                const resumed = this.context.resume();
+                const context = new global.AudioContext({ sampleRate: RATE, latencyHint: "interactive" });
+                this.context = context;
+                context.onstatechange = () => {
+                    if (this.context !== context || this.retired || !this.ready) return;
+                    // An interrupted graph can retain scheduled PCM. Retire it
+                    // before an output/device resume could replay that old work.
+                    if (context.state !== "running") this._fail("browser_audio_output_suspended");
+                };
+                const resumed = context.resume();
                 Promise.resolve(resumed).then(() => {
                     if (this.retired) return;
                     if (this.nowMs() >= this.startupUntil || this.context.state !== "running") {
@@ -84,8 +91,8 @@
                 : global.AudioDecoder.isConfigSupported(config)).then((supported) => {
                 if (this.retired) return;
                 if (!supported?.supported || this.context.state !== "running") {
-                    this.media.configured(p.generation, false);
-                    this._fail("browser_audio_decoder_unsupported");
+                    try { this.media.configured(p.generation, false); }
+                    finally { this._fail("browser_audio_decoder_unsupported"); }
                     return;
                 }
                 this.decoder = new global.AudioDecoder({
@@ -256,6 +263,7 @@
                         this.disposed = true;
                     }
                     this.pending.clear();
+                    if (this.context) this.context.onstatechange = null;
                     this.decoder = this.context = null;
                     this.closed = true;
                 }).catch(() => {
@@ -263,6 +271,11 @@
                     this.failure ||= "browser_audio_cleanup_incomplete";
                 }).finally(() => {
                     this.closing = false;
+                    // Probe completion can race this close receipt. Neither
+                    // continuation may leave the already-closed graph waiting
+                    // for a later user action to acknowledge its disposal.
+                    if (!this.closed && !this.cleanupFailed && !this.configuring
+                        && (!this.context || this.context.state === "closed")) this.close();
                     this._progress();
                 });
             } catch (_) {

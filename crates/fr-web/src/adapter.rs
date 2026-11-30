@@ -470,6 +470,9 @@ impl BrowserConnectionAdapter {
                     }
                     self.deadline_us = until;
                     self.phase = Phase::AwaitingApproval;
+                    if let Err(error) = self.audio.awaiting_approval(now_us) {
+                        self.audio.stop(error);
+                    }
                 } else if kind == Kind::SessionOpened && self.phase == Phase::AwaitingApproval {
                     self.phase = Phase::AwaitingHost;
                 }
@@ -917,6 +920,11 @@ impl BrowserConnectionAdapter {
             && let Err(error) = desktop.tick(&mut self.core, now_us)
         {
             return self.fail(error);
+        }
+        // Optional playback retains an original startup ceiling even after
+        // video is ready and the main handshake timer no longer applies.
+        if self.audio.selected() {
+            let _ = self.audio.tick(now_us);
         }
         Ok(())
     }
