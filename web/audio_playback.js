@@ -1,0 +1,278 @@
+"use strict";
+// Rust owns admission, generations, deadlines and credit. This boundary owns
+// the original WebCodecs decoder, AudioData and Web Audio graph disposal.
+(function (global) {
+    const RATE = 48000, MAX_PACKETS = 4, MAX_PAYLOAD = 1275;
+    const MAX_HORIZON_MS = 100, STARTUP_MS = 3000;
+    class Playback {
+        constructor(callbacks, options) {
+            this.callbacks = callbacks || {};
+            this.nowMs = options?.nowMs || (() => global.performance.now());
+            this.media = this.context = this.decoder = this.configuration = null;
+            this.pending = new Map();
+            this.outputs = new Set();
+            this.nextStart = 0;
+            this.ready = this.configuring = this.retired = this.closing = false;
+            this.closed = this.disposed = this.cleanupFailed = this.started = false;
+            this.failure = this.timer = null;
+        }
+        _progress() { this.callbacks.onProgress?.(); }
+        _fail(code) {
+            if (!this.failure) {
+                this.failure = code;
+                this.callbacks.onError?.(code);
+            }
+            this.close();
+        }
+        // Synchronous in Connect's click, before module or network awaits.
+        start() {
+            if (this.started || this.retired) return false;
+            this.started = true;
+            if (!global.isSecureContext || typeof global.AudioDecoder !== "function"
+                || typeof global.AudioDecoder.isConfigSupported !== "function"
+                || typeof global.EncodedAudioChunk !== "function"
+                || typeof global.AudioContext !== "function") {
+                this._fail("browser_audio_unavailable");
+                return false;
+            }
+            this.startupUntil = this.nowMs() + STARTUP_MS;
+            this.timer = global.setTimeout(() => this._fail("browser_audio_startup_expired"), STARTUP_MS);
+            try {
+                this.context = new global.AudioContext({ sampleRate: RATE, latencyHint: "interactive" });
+                const resumed = this.context.resume();
+                Promise.resolve(resumed).then(() => {
+                    if (this.retired) return;
+                    if (this.nowMs() >= this.startupUntil || this.context.state !== "running") {
+                        this._fail("browser_audio_startup_expired");
+                        return;
+                    }
+                    global.clearTimeout(this.timer);
+                    this.timer = null;
+                    this.ready = true;
+                    this._progress();
+                }, () => this._fail("browser_audio_gesture_required"));
+                return true;
+            } catch (_) {
+                this._fail("browser_audio_unavailable");
+                return false;
+            }
+        }
+        bind(media) {
+            if (this.media || !media) throw new Error("browser_audio_owner_invalid");
+            this.media = media;
+            if (this.closed && !this.disposed) {
+                media.disposed();
+                this.disposed = true;
+            } else if (this.retired) this.close();
+        }
+        configure(p) {
+            if (this.retired || !this.ready || !this.media) return;
+            if (this.configuring || this.configuration) {
+                this._fail("browser_audio_reconfiguration_required");
+                return;
+            }
+            if (!p || !/^[1-9][0-9]{0,19}$/.test(p.generation)
+                || ![1, 2].includes(p.channels) || p.sampleRate !== RATE
+                || ![10, 20].includes(p.frameDurationMs)) {
+                this._fail("browser_audio_configuration_invalid");
+                return;
+            }
+            this.configuration = { ...p };
+            this.configuring = true;
+            const config = { codec: "opus", sampleRate: RATE, numberOfChannels: p.channels };
+            Promise.resolve().then(() => this.retired ? null
+                : global.AudioDecoder.isConfigSupported(config)).then((supported) => {
+                if (this.retired) return;
+                if (!supported?.supported || this.context.state !== "running") {
+                    this.media.configured(p.generation, false);
+                    this._fail("browser_audio_decoder_unsupported");
+                    return;
+                }
+                this.decoder = new global.AudioDecoder({
+                    output: (frame) => this._output(frame),
+                    error: () => this._fail("browser_audio_decoder_failed"),
+                });
+                this.decoder.configure(config);
+                if (!this.retired) this.media.configured(p.generation, true);
+            }).catch(() => this._fail("browser_audio_decoder_failed")).finally(() => {
+                this.configuring = false;
+                if (this.retired) this.close();
+                this._progress();
+            });
+        }
+        get configured() {
+            return !this.retired && !this.configuring && this.decoder?.state === "configured";
+        }
+        submit(p) {
+            if (!this.configured) return false;
+            const config = this.configuration;
+            if (!p || !Number.isSafeInteger(p.callback) || p.callback <= 0
+                || !Number.isSafeInteger(p.timestampUs) || p.timestampUs < 0
+                || p.durationUs !== config.frameDurationMs * 1000
+                || p.generation !== config.generation
+                || p.channels !== config.channels || p.sampleRate !== RATE
+                || p.frames !== config.frameDurationMs * RATE / 1000
+                || !Array.isArray(p.payload) || p.payload.length === 0 || p.payload.length > MAX_PAYLOAD
+                || p.payload.some((byte) => !Number.isInteger(byte) || byte < 0 || byte > 255)
+                || this.pending.size >= MAX_PACKETS || this.decoder.decodeQueueSize >= MAX_PACKETS
+                || Array.from(this.pending.values()).some((entry) =>
+                    entry.packet.callback === p.callback || entry.packet.timestampUs === p.timestampUs)) {
+                this._fail("browser_audio_packet_invalid");
+                return false;
+            }
+            const entry = { packet: p, source: null, started: false, ended: false };
+            this.pending.set(p.timestampUs, entry);
+            try {
+                if (!this.media.canPlay(p.callback, 0)) {
+                    this._release(entry);
+                    return true;
+                }
+                this.decoder.decode(new global.EncodedAudioChunk({
+                    type: "key", timestamp: p.timestampUs, duration: p.durationUs,
+                    data: Uint8Array.from(p.payload),
+                }));
+                return !this.retired;
+            } catch (_) {
+                this._fail("browser_audio_decoder_failed");
+                return false;
+            }
+        }
+        _closeFrame(frame) {
+            try {
+                frame.close();
+                this.outputs.delete(frame);
+                return true;
+            } catch (_) { return false; }
+        }
+        _output(frame) {
+            // A late callback still owns its actual native AudioData.
+            this.outputs.add(frame);
+            let entry, buffer, playable = false, invalid = false;
+            try {
+                entry = this.pending.get(frame.timestamp);
+                if (this.retired) return;
+                if (!entry || entry.source) { invalid = true; return; }
+                const p = entry.packet;
+                if (frame.sampleRate !== p.sampleRate || frame.numberOfChannels !== p.channels
+                    || frame.numberOfFrames !== p.frames) { invalid = true; return; }
+                if (!this.media.canPlay(p.callback, 0)) return;
+                buffer = this.context.createBuffer(p.channels, p.frames, RATE);
+                for (let channel = 0; channel < p.channels; channel++) {
+                    const data = buffer.getChannelData(channel);
+                    frame.copyTo(data, { planeIndex: channel, format: "f32-planar" });
+                    if (!data.every(Number.isFinite)) {
+                        invalid = true;
+                        return;
+                    }
+                }
+                playable = true;
+            } catch (_) { invalid = true; }
+            finally {
+                if (!this._closeFrame(frame)) this._fail("browser_audio_cleanup_incomplete");
+                else if (invalid) this._fail("browser_audio_output_invalid");
+                else if (entry && !entry.source && !playable && !this.retired) this._release(entry);
+            }
+            if (!playable || this.retired) return;
+            try {
+                if (this.context.state !== "running") {
+                    this._fail("browser_audio_output_suspended");
+                    return;
+                }
+                const source = this.context.createBufferSource();
+                entry.source = source;
+                source.buffer = buffer;
+                source.connect(this.context.destination);
+                const current = this.context.currentTime;
+                const start = Math.max(current + 0.005, this.nextStart);
+                const end = start + entry.packet.durationUs / 1000000;
+                const horizon = (end - current) * 1000;
+                // Final authorization follows native preparation and covers the
+                // complete scheduled duration, not just the call to start().
+                if (!Number.isFinite(current) || !Number.isFinite(horizon) || horizon <= 0
+                    || horizon > MAX_HORIZON_MS || !this.media.canPlay(entry.packet.callback, horizon)) {
+                    source.disconnect();
+                    source.buffer = null;
+                    entry.source = null;
+                    this._release(entry);
+                    return;
+                }
+                source.onended = () => this._ended(entry);
+                source.start(start);
+                entry.started = true;
+                this.nextStart = end;
+            } catch (_) { this._fail("browser_audio_output_failed"); }
+        }
+        _ended(entry) {
+            if (this.retired || this.pending.get(entry.packet.timestampUs) !== entry) return;
+            entry.ended = true;
+            try {
+                entry.source.onended = null;
+                entry.source.disconnect();
+                entry.source.buffer = null;
+                entry.source = null;
+                this._release(entry);
+            } catch (_) { this._fail("browser_audio_cleanup_incomplete"); }
+        }
+        _release(entry) {
+            if (this.pending.get(entry.packet.timestampUs) !== entry || entry.source) return;
+            try {
+                this.media.released(entry.packet.callback);
+                this.pending.delete(entry.packet.timestampUs);
+                this._progress();
+            } catch (_) { this._fail("browser_audio_owner_invalid"); }
+        }
+        // Native close receipts, including a pending probe and failed disposal,
+        // stay with this original owner. Time is never a cleanup receipt.
+        close(retry) {
+            this.retired = true;
+            this.ready = false;
+            if (this.timer !== null) global.clearTimeout(this.timer);
+            this.timer = null;
+            if (this.closing || this.closed || (this.cleanupFailed && !retry)) return this.closed;
+            this.cleanupFailed = false;
+            this.closing = true;
+            try {
+                if (this.decoder && this.decoder.state !== "closed") this.decoder.close();
+                for (const frame of this.outputs) {
+                    if (!this._closeFrame(frame)) throw new Error("audio data retained");
+                }
+                for (const entry of this.pending.values()) {
+                    if (entry.source) {
+                        entry.source.onended = null;
+                        // A failed start is still owned by this graph. A node
+                        // failure must not prevent closing the whole context;
+                        // its positive close is the final native receipt.
+                        try { if (entry.started && !entry.ended) entry.source.stop(); } catch (_) {}
+                        try { entry.source.disconnect(); } catch (_) {}
+                    }
+                }
+                const operation = this.context && this.context.state !== "closed"
+                    ? this.context.close() : Promise.resolve();
+                Promise.resolve(operation).then(() => {
+                    if (this.context && this.context.state !== "closed") throw new Error("audio graph retained");
+                    if (this.configuring || this.outputs.size) return;
+                    if (this.media && !this.disposed) {
+                        this.media.disposed();
+                        this.disposed = true;
+                    }
+                    this.pending.clear();
+                    this.decoder = this.context = null;
+                    this.closed = true;
+                }).catch(() => {
+                    this.cleanupFailed = true;
+                    this.failure ||= "browser_audio_cleanup_incomplete";
+                }).finally(() => {
+                    this.closing = false;
+                    this._progress();
+                });
+            } catch (_) {
+                this.closing = false;
+                this.cleanupFailed = true;
+                this.failure ||= "browser_audio_cleanup_incomplete";
+                this._progress();
+            }
+            return this.closed;
+        }
+    }
+    global.FrankenAudio = Object.freeze({ Playback });
+})(window);

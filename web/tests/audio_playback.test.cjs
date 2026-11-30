@@ -1,0 +1,206 @@
+"use strict";
+const assert = require("node:assert/strict");
+const fs = require("node:fs"), path = require("node:path"), vm = require("node:vm");
+const { test } = require("node:test");
+const { deferred, nextTurn } = require("./browser_fixture.cjs");
+const script = fs.readFileSync(path.join(__dirname, "..", "audio_playback.js"), "utf8");
+
+function fixture(options = {}) {
+    const errors = [], contexts = [], decoders = [], sources = [], released = [], checks = [], configured = [];
+    let now = 100, timer, disposed = 0, closeCalls = 0;
+    const window = {
+        isSecureContext: true, performance: { now: () => now },
+        setTimeout(callback) { timer = callback; return 1; }, clearTimeout() { timer = null; },
+        EncodedAudioChunk: class { constructor(fields) { Object.assign(this, fields); } },
+        AudioDecoder: class {
+            static isConfigSupported() { return options.support || Promise.resolve({ supported: true }); }
+            constructor(callbacks) { this.callbacks = callbacks; this.state = "unconfigured"; this.decodeQueueSize = 0; this.chunks = []; decoders.push(this); }
+            configure(config) { this.config = config; this.state = "configured"; }
+            decode(chunk) { this.chunks.push(chunk); }
+            close() { options.decoderClose?.(); this.state = "closed"; }
+        },
+        AudioContext: class {
+            constructor() { this.state = "running"; this.currentTime = 1; contexts.push(this); }
+            resume() { this.resumed = true; return options.resume || Promise.resolve(); }
+            createBuffer(channels, frames, rate) {
+                assert.ok(channels === 1 || channels === 2);
+                assert.ok(frames === 480 || frames === 960);
+                assert.equal(rate, 48000);
+                const planes = Array.from({ length: channels }, () => new Float32Array(frames));
+                return { getChannelData: (channel) => planes[channel] };
+            }
+            createBufferSource() {
+                const source = {
+                    started: false, stopped: false, disconnected: false,
+                    connect() { options.connect?.(() => { now = 500; }); },
+                    start(at) { options.sourceStart?.(); this.started = true; this.at = at; },
+                    stop() { options.sourceStop?.(); this.stopped = true; },
+                    disconnect() { options.sourceDisconnect?.(); this.disconnected = true; },
+                };
+                sources.push(source);
+                return source;
+            }
+            async close() {
+                closeCalls++;
+                if (options.close) await options.close(closeCalls);
+                this.state = "closed";
+            }
+        },
+    };
+    vm.runInNewContext(script, { window, Uint8Array });
+    const player = new window.FrankenAudio.Playback({ onError: (code) => errors.push(code) });
+    const media = {
+        configured(generation, accepted) { configured.push({ generation, accepted }); },
+        canPlay(callback, horizon) {
+            checks.push({ callback, horizon, now });
+            return options.canPlay ? options.canPlay(callback, horizon, now) : true;
+        },
+        released(callback) { released.push(callback); }, disposed() { disposed++; },
+    };
+    const parameters = { generation: "1", channels: 2, sampleRate: 48000, frameDurationMs: 20 };
+    const packet = (id = 1) => ({ callback: id, generation: "1", timestampUs: id, durationUs: 20000, channels: 2, frames: 960, sampleRate: 48000, payload: [0xf8, 0xff, 0xfe] });
+    function output(id = 1, fields = {}) {
+        const frame = {
+            timestamp: id, numberOfFrames: 960, numberOfChannels: 2, sampleRate: 48000,
+            copyTo(data) { data.fill(0.25); }, close() { this.closes = (this.closes || 0) + 1; }, ...fields,
+        };
+        decoders[0].callbacks.output(frame);
+        return frame;
+    }
+    return {
+        window, player, media, contexts, decoders, sources, checks, errors, released, configured, parameters, packet, output,
+        time(value) { now = value; }, timeout() { timer?.(); }, get disposed() { return disposed; },
+        async ready() { player.start(); player.bind(media); await nextTurn(); player.configure(parameters); await nextTurn(); },
+    };
+}
+
+test("gesture resumes output; credit waits for native graph completion", async () => {
+    const f = fixture();
+    f.player.start();
+    assert.equal(f.contexts[0].resumed, true);
+    assert.equal(f.decoders.length, 0);
+    f.player.bind(f.media);
+    await nextTurn();
+    f.player.configure(f.parameters);
+    await nextTurn();
+    assert.deepEqual(f.configured, [{ generation: "1", accepted: true }]);
+    assert.equal(f.player.submit(f.packet()), true);
+    assert.equal(f.output().closes, 1);
+    assert.equal(f.sources[0].started, true);
+    assert.ok(f.checks.at(-1).horizon >= 20 && f.checks.at(-1).horizon <= 100);
+    assert.deepEqual(f.released, []);
+    f.sources[0].onended();
+    assert.deepEqual(f.released, [1]);
+    assert.equal(f.sources[0].disconnected, true);
+    assert.equal(f.sources[0].buffer, null);
+});
+test("native preparation cannot outlive the original packet authority", async () => {
+    const f = fixture({ connect: (advance) => advance(), canPlay: (_id, _horizon, now) => now < 200 });
+    await f.ready();
+    f.player.submit(f.packet()); f.output();
+    assert.equal(f.sources[0].started, false);
+    assert.equal(f.checks.at(-1).now, 500);
+    assert.deepEqual(f.released, [1]);
+});
+test("authorization covers the entire scheduled playback horizon", async () => {
+    const f = fixture({ canPlay: (_id, horizon) => horizon === 0 });
+    await f.ready(); f.player.submit(f.packet()); f.output();
+    assert.equal(f.sources[0].started, false);
+    assert.deepEqual(f.released, [1]);
+});
+test("expired packet is released without a native decode", async () => {
+    const f = fixture({ canPlay: () => false });
+    await f.ready();
+    assert.equal(f.player.submit(f.packet()), true);
+    assert.equal(f.decoders[0].chunks.length, 0);
+    assert.deepEqual(f.released, [1]);
+});
+test("a packet from another configuration never enters the native decoder", async () => {
+    const f = fixture(); await f.ready();
+    assert.equal(f.player.submit({ ...f.packet(), generation: "2" }), false);
+    assert.equal(f.decoders[0].chunks.length, 0);
+    await nextTurn(); assert.equal(f.disposed, 1);
+});
+test("finite float overshoot remains valid PCM", async () => {
+    const f = fixture(); await f.ready(); f.player.submit(f.packet());
+    f.output(1, { copyTo: (data) => data.fill(1.125) });
+    assert.equal(f.sources[0].started, true);
+    assert.deepEqual(f.errors, []);
+    f.sources[0].onended(); assert.deepEqual(f.released, [1]);
+});
+test("a failed native start still closes its original graph", async () => {
+    const f = fixture({ sourceStart: () => { throw Error("start rejected"); } });
+    await f.ready(); f.player.submit(f.packet()); f.output(); await nextTurn();
+    assert.equal(f.sources[0].started, false);
+    assert.equal(f.sources[0].stopped, false);
+    assert.equal(f.contexts[0].state, "closed");
+    assert.equal(f.disposed, 1);
+    assert.deepEqual(f.errors, ["browser_audio_output_failed"]);
+});
+test("node cleanup errors cannot suppress the authoritative graph close", async () => {
+    const f = fixture({
+        sourceStop: () => { throw Error("stop rejected"); },
+        sourceDisconnect: () => { throw Error("disconnect rejected"); },
+    });
+    await f.ready(); f.player.submit(f.packet()); f.output();
+    f.player.close(); await nextTurn();
+    assert.equal(f.contexts[0].state, "closed");
+    assert.equal(f.disposed, 1);
+});
+for (const [label, fields] of Object.entries({
+    rate: { sampleRate: 44100 }, channels: { numberOfChannels: 8 }, samples: { numberOfFrames: 5760 },
+    timestamp: { timestamp: 99 }, nonfinite: { copyTo: (data) => data.fill(Infinity) },
+})) {
+    test("unexpected native output cannot reach playback: " + label, async () => {
+        const f = fixture();
+        await f.ready(); f.player.submit(f.packet());
+        assert.equal(f.output(1, fields).closes, 1);
+        await nextTurn();
+        assert.equal(f.sources.length, 0);
+        assert.deepEqual(f.errors, ["browser_audio_output_invalid"]);
+        assert.equal(f.disposed, 1);
+    });
+}
+test("four pending packets bound native retention without early credit", async () => {
+    const f = fixture(); await f.ready();
+    for (let id = 1; id <= 4; id++) assert.equal(f.player.submit(f.packet(id)), true);
+    assert.equal(f.player.submit(f.packet(5)), false);
+    assert.equal(f.decoders[0].chunks.length, 4);
+    assert.deepEqual(f.released, []);
+    await nextTurn(); assert.equal(f.disposed, 1);
+});
+test("cancel fences callbacks and waits for the original graph to close", async () => {
+    const closed = deferred(), f = fixture({ close: () => closed.promise });
+    await f.ready(); f.player.submit(f.packet()); f.output();
+    const ended = f.sources[0].onended;
+    assert.equal(f.player.close(), false); ended();
+    assert.equal(f.output(2).closes, 1);
+    assert.equal(f.disposed, 0); assert.equal(f.sources[0].stopped, true);
+    assert.deepEqual(f.released, []);
+    closed.resolve(); await nextTurn();
+    assert.equal(f.player.closed, true); assert.equal(f.disposed, 1);
+    assert.equal(f.sources.length, 1);
+});
+test("retired support check cannot create a decoder later", async () => {
+    const support = deferred(), f = fixture({ support: support.promise });
+    f.player.start(); f.player.bind(f.media); await nextTurn();
+    f.player.configure(f.parameters); await nextTurn();
+    f.player.close(); await nextTurn(); assert.equal(f.player.closed, false);
+    support.resolve({ supported: true }); await nextTurn();
+    assert.equal(f.decoders.length, 0); assert.equal(f.disposed, 1);
+});
+test("failed graph disposal stays charged until an explicit retry succeeds", async () => {
+    const f = fixture({ close: (attempt) => { if (attempt === 1) throw Error("native failure"); } });
+    await f.ready(); f.player.close(); await nextTurn();
+    assert.equal(f.player.closed, false); assert.equal(f.disposed, 0);
+    f.player.close(); await nextTurn(); assert.equal(f.disposed, 0);
+    f.player.close(true); await nextTurn();
+    assert.equal(f.player.closed, true); assert.equal(f.disposed, 1);
+});
+test("unsupported and permission-stalled browsers never allocate a decoder", async () => {
+    const f = fixture(); f.window.AudioDecoder = undefined;
+    assert.equal(f.player.start(), false); assert.equal(f.contexts.length, 0);
+    const resume = deferred(), g = fixture({ resume: resume.promise });
+    g.player.start(); g.player.bind(g.media); g.timeout(); resume.resolve(); await nextTurn();
+    assert.equal(g.decoders.length, 0); assert.equal(g.player.closed, true);
+});
