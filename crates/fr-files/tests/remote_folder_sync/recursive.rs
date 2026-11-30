@@ -87,7 +87,7 @@ fn recursive_jobs_publish_atomic_subtrees_and_keep_each_changed_version_in_both_
 }
 
 #[test]
-fn changed_descendant_after_scan_refuses_before_any_tree_offer() {
+fn changed_descendant_after_preparation_cannot_publish_the_selected_tree_version() {
     for upload in [false, true] {
         runtime().block_on(async {
             let cx = Cx::current().unwrap();
@@ -112,24 +112,52 @@ fn changed_descendant_after_scan_refuses_before_any_tree_offer() {
                 source.unwrap();
                 destination.unwrap();
             }
-            assert_eq!(running.sender.stage(), Stage::Idle);
+            assert_eq!(running.sender.stage(), Stage::Preparing);
+            let selected = running.host.status().state;
+            assert_eq!((selected.entries_total, selected.bytes_total), (1, 6));
+            // The first real tree manifest has already matched this scan.
+            // Changing a descendant must never publish it under that version.
             fs::write(source.0.join("project/nested/file"), b"after!").unwrap();
             loop {
                 assert!(clock(&cx) < until);
                 let (result, _) = running.step(&cx).await;
                 if let Err(error) = result {
-                    assert_eq!(
+                    assert!(matches!(
                         error,
                         LiveError::Send(fr_files::sender::Error::SourceChanged)
-                    );
+                            | LiveError::Transfer(fr_files::sender::batch::Stop::Local(
+                                fr_files::sender::Error::SourceChanged
+                            ))
+                    ));
                     break;
                 }
             }
-            assert_eq!(running.host.status().confirmed_publications, 0);
-            assert!(running.receiver.last_result().is_none());
-            assert!(fs::read_dir(&destination.0).unwrap().next().is_none());
             running.retire();
+            assert_eq!(
+                running.host.status().state.manifest_revision,
+                selected.manifest_revision
+            );
+            assert_eq!(running.host.status().state.entries_completed, 0);
+            assert_eq!(running.host.status().state.bytes_completed, 0);
+            assert_eq!(running.host.status().rounds_settled, 0);
+            assert_eq!(running.host.status().confirmed_publications, 0);
+            assert_eq!(running.client.status().confirmed_publications, 0);
+            assert_eq!(running.client.status().rounds_settled, 0);
+            assert!(
+                running.host.status().cleanup_complete && running.client.status().cleanup_complete
+            );
+            assert!(
+                !running
+                    .receiver
+                    .last_result()
+                    .is_some_and(|receipt| matches!(
+                        receipt.outcome,
+                        Ok(fr_files::worker::Completion::Published(_))
+                    ))
+            );
+            assert!(fs::read_dir(&destination.0).unwrap().next().is_none());
             running.input_live(&cx);
+            running.link.control_progress(&cx).await;
         });
     }
 }

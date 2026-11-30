@@ -1,5 +1,30 @@
 # Implementation status
 
+## Retain every committed local folder-sync version (2026-11-30)
+
+The local reconciliation engine now retains a directional publication receipt
+for every committed source version, including durable publication under its
+original filename. Editing a received copy no longer makes an unchanged source
+reappear as another conflict copy. A later cancellation retains the same receipt
+for its committed prefix, so a fresh round sends only eligible new work. Changed
+source versions and explicit reverse-direction edits remain independent; the
+existing bounded receipt pruning, KeepBoth publication and authority gates stay
+in place.
+
+Three real-filesystem regressions cover both directions, recipient edits and
+deletions, repeated idle rounds, changed sources, cancellation prefixes and
+bidirectional conflicts. The live source-mutation regressions now target the
+actual post-preparation boundary and require zero publication, joined cleanup
+and surviving input/control. Earlier pre-offer mutation remains covered by the
+private source-preflight tests. The standing-upload/ordinary-download regression
+uses the original transport's next channel ID in either registration order.
+
+Validation at this source checkpoint: exact pinned formatting and independent
+source review pass. Native Cargo validation remains pending after executor
+restarts, memory limits and shared-volume exhaustion; no new filesystem/UDP/TLS
+pass or native desktop qualification is claimed here. The existing focused
+folder-sync workflow will run this source. Tracking: `fr-sync-publication-replay-h2mu`.
+
 ## Browser sender-pressure bitrate reduction (2026-11-30)
 
 The existing Linux browser `--adaptive-capture` path now uses the shared

@@ -60,6 +60,12 @@ fn standing_upload_and_download_keep_independent_authority_after_either_directio
             );
             let receive = ReceiveControl::new();
             for is_download in [download_first, !download_first] {
+                // Both registration orders use the original connection's
+                // monotonically consumed channel namespace, like native setup.
+                let mut channel_request = request(&state);
+                channel_request.binding.parent.id = state.host.next_channel_binding().unwrap();
+                channel_request.ticket =
+                    Ticket(800 + u128::from(channel_request.binding.parent.id));
                 if is_download {
                     state
                         .viewer
@@ -69,13 +75,10 @@ fn standing_upload_and_download_keep_independent_authority_after_either_directio
                             Duration::from_secs(2),
                         )
                         .unwrap();
-                    let mut download_request = request(&state);
-                    download_request.binding.parent.id = 15;
-                    download_request.ticket = Ticket(815);
                     state
                         .host
                         .offer_file_download(
-                            download_request,
+                            channel_request,
                             batch.take().unwrap(),
                             Permission::new(true),
                             fr_files::sender::Policy::default(),
@@ -93,7 +96,7 @@ fn standing_upload_and_download_keep_independent_authority_after_either_directio
                         .unwrap();
                     state
                         .host
-                        .offer_folder_upload(request(&state), destination(&host_dest), 41)
+                        .offer_folder_upload(channel_request, destination(&host_dest), 41)
                         .unwrap();
                 }
             }

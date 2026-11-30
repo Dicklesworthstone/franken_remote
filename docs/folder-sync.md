@@ -424,14 +424,15 @@ callers share a witness retained by the original directory owner, so creating
 another round or clone does not replace a known failed witness. Retained quota
 is not released by reporting cancellation.
 
-The returned baseline records each version delivered under a keep-both name
-or with unconfirmed publication durability.
-The next round neither generates another random copy of the same version nor
-echoes the conflict copy back to its original source. A new source revision
-still transfers once, and deleting or editing a received copy does not replay
-the previously acknowledged version. Baseline entries are pruned when their
-names disappear from both snapshots; kept-version history is bounded by the
-current source names. Callers retain a baseline per configured job.
+The returned baseline records every committed source version in its original
+direction, including a durable publication under an unchanged filename and a
+committed prefix from a later cancelled round. Editing or deleting the received
+copy does not request that version again. A new source version remains eligible,
+and the opposite direction stays independent. The actual published filename
+also remains in the baseline so a conflict copy cannot echo back to its source.
+Baseline entries are pruned when their names disappear from both snapshots;
+publication receipts are bounded by the current source names in each direction.
+Callers retain a baseline per configured job.
 
 ## Regression coverage
 

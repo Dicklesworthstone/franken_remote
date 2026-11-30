@@ -611,7 +611,7 @@ fn cancel_during_second_file_preserves_confirmed_prefix_and_cleans_private_stagi
 }
 
 #[test]
-fn mutation_after_scan_cannot_publish_different_bytes_under_the_confirmed_source_version() {
+fn mutation_after_preparation_cannot_publish_different_bytes_under_the_selected_source_version() {
     runtime().block_on(async {
         let cx = Cx::current().unwrap();
         let source = Directory::new();
@@ -625,27 +625,53 @@ fn mutation_after_scan_cannot_publish_different_bytes_under_the_confirmed_source
             host.unwrap();
             client.unwrap();
         }
-        assert_eq!(running.sender.stage(), Stage::Idle);
-        assert_eq!(running.host.status().state.entries_total, 1);
-        // The scan has pinned this descriptor and hashed version one; the
-        // ordinary ATP source has not prepared its own manifest yet.
+        assert_eq!(running.sender.stage(), Stage::Preparing);
+        let selected = running.host.status().state;
+        assert_eq!((selected.entries_total, selected.bytes_total), (1, 11));
+        // Transferring is announced only after the actual ATP manifest has
+        // matched the scan. A later edit must fail this version, not rescan it
+        // into the already announced round or publish different bytes.
         fs::write(source.0.join("selected"), b"version two").unwrap();
         loop {
             assert!(clock(&cx) < until);
             let (host, _) = running.step(&cx).await;
             if let Err(error) = host {
-                assert_eq!(
+                assert!(matches!(
                     error,
                     LiveError::Send(fr_files::sender::Error::SourceChanged)
-                );
+                        | LiveError::Transfer(fr_files::sender::batch::Stop::Local(
+                            fr_files::sender::Error::SourceChanged
+                        ))
+                ));
                 break;
             }
         }
-        assert_eq!(running.host.status().confirmed_publications, 0);
-        assert!(running.receiver.last_result().is_none());
-        assert!(destination.files().is_empty());
         running.retire();
+        assert_eq!(
+            running.host.status().state.manifest_revision,
+            selected.manifest_revision
+        );
+        assert_eq!(running.host.status().state.entries_completed, 0);
+        assert_eq!(running.host.status().state.bytes_completed, 0);
+        assert_eq!(running.host.status().rounds_settled, 0);
+        assert_eq!(running.host.status().confirmed_publications, 0);
+        assert_eq!(running.client.status().confirmed_publications, 0);
+        assert_eq!(running.client.status().rounds_settled, 0);
+        assert!(running.host.status().cleanup_complete && running.client.status().cleanup_complete);
+        // An offer may have begun private staging after the preflight. Its
+        // actual worker must be joined without a publication receipt or file.
+        assert!(
+            !running
+                .receiver
+                .last_result()
+                .is_some_and(|receipt| matches!(
+                    receipt.outcome,
+                    Ok(fr_files::worker::Completion::Published(_))
+                ))
+        );
+        assert!(destination.files().is_empty());
         running.input_live(&cx);
+        running.link.control_progress(&cx).await;
     });
 }
 
@@ -1238,7 +1264,7 @@ fn cancelling_an_upload_preserves_the_confirmed_prefix_and_kept_host_conflict() 
 }
 
 #[test]
-fn mutation_after_upload_scan_cannot_publish_a_different_source_version() {
+fn mutation_after_upload_preparation_cannot_publish_a_different_source_version() {
     runtime().block_on(async {
         let cx = Cx::current().unwrap();
         let source = Directory::new();
@@ -1252,23 +1278,49 @@ fn mutation_after_upload_scan_cannot_publish_a_different_source_version() {
             source.unwrap();
             destination.unwrap();
         }
-        assert_eq!(running.sender.stage(), Stage::Idle);
+        assert_eq!(running.sender.stage(), Stage::Preparing);
+        let selected = running.host.status().state;
+        assert_eq!((selected.entries_total, selected.bytes_total), (1, 11));
+        // The original ATP manifest already matched the selected source. A
+        // same-length edit cannot replace that version or earn delivery credit.
         fs::write(source.0.join("selected"), b"version two").unwrap();
         loop {
             assert!(clock(&cx) < until);
             if let (Err(error), _) = running.step(&cx).await {
-                assert_eq!(
+                assert!(matches!(
                     error,
                     LiveError::Send(fr_files::sender::Error::SourceChanged)
-                );
+                        | LiveError::Transfer(fr_files::sender::batch::Stop::Local(
+                            fr_files::sender::Error::SourceChanged
+                        ))
+                ));
                 break;
             }
         }
-        assert_eq!(running.host.status().confirmed_publications, 0);
-        assert!(running.receiver.last_result().is_none());
-        assert!(destination.files().is_empty());
         running.retire();
+        assert_eq!(
+            running.host.status().state.manifest_revision,
+            selected.manifest_revision
+        );
+        assert_eq!(running.host.status().state.entries_completed, 0);
+        assert_eq!(running.host.status().state.bytes_completed, 0);
+        assert_eq!(running.host.status().rounds_settled, 0);
+        assert_eq!(running.host.status().confirmed_publications, 0);
+        assert_eq!(running.client.status().confirmed_publications, 0);
+        assert_eq!(running.client.status().rounds_settled, 0);
+        assert!(running.host.status().cleanup_complete && running.client.status().cleanup_complete);
+        assert!(
+            !running
+                .receiver
+                .last_result()
+                .is_some_and(|receipt| matches!(
+                    receipt.outcome,
+                    Ok(fr_files::worker::Completion::Published(_))
+                ))
+        );
+        assert!(destination.files().is_empty());
         running.input_live(&cx);
+        running.link.control_progress(&cx).await;
     });
 }
 

@@ -3,6 +3,9 @@
 
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
+#[path = "folder_sync/publication_receipts.rs"]
+mod publication_receipts;
+
 use fr_core::{
     ids::{InputLeaseId, RemoteSessionId},
     limits::ProtocolLimits,

@@ -273,9 +273,9 @@ impl fmt::Debug for FolderManifest {
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct SyncBaseline {
     entries: BTreeMap<String, String>,
-    /// Versions with no-replay publication receipts. Conflict copies and
-    /// publications with unconfirmed durability remain delivered even when
-    /// the local destination is subsequently edited or removed.
+    /// Every committed version has a directional no-replay receipt, whether
+    /// its original name was free or a conflict copy was needed. Editing or
+    /// removing a received copy never asks to publish that source version again.
     kept: Vec<KeptVersion>,
 }
 
@@ -327,7 +327,7 @@ impl SyncBaseline {
 
     #[cfg(unix)]
     fn record_kept(&mut self, transfer: &PlannedTransfer, published_name: &str) {
-        // Keep the actual published name in the baseline so a conflict copy
+        // Keep the actual published name in the baseline so a received copy
         // cannot bounce back as a new file. The directional receipt separately
         // prevents replay even if that destination is later edited or removed.
         self.record(published_name.to_owned(), transfer.file.sha256_hex.clone());
@@ -1048,11 +1048,10 @@ where
         let conflict_copy = pub_file.was_renamed();
         // Advance custody at the commit, not only at a successful round's end.
         // A later cancellation or wire error must return this exact baseline.
-        if conflict_copy || pub_file.publication() == Publication::DurabilityUnknown {
-            next_baseline.record_kept(transfer, pub_file.name());
-        } else {
-            next_baseline.record(transfer.file.name.clone(), transfer.file.sha256_hex.clone());
-        }
+        // A durable plain-name publication consumes its source version too.
+        // The shared hash baseline alone cannot distinguish a later recipient
+        // edit from a new source version in a one-way job.
+        next_baseline.record_kept(transfer, pub_file.name());
         if conflict_copy {
             conflicts_kept = conflicts_kept.saturating_add(1);
         }
