@@ -581,20 +581,33 @@ async fn recover<W: AsyncWrite + Unpin>(
 }
 
 /// One native request remains alive while the pacing owner samples its work.
-/// Record completion before downstream credit or write waits can expire it.
+/// A rate-capable source uses the original controller's exact capture target,
+/// including an unchanged target or cancellation of a deferred native change.
+/// Record the worker's readback before downstream credit or write waits: those
+/// waits cannot undo an encoder change or turn a proposal into an applied rate.
 async fn capture(
     session: &Session,
     source: &mut CaptureSource,
     pacing: &mut Option<adaptive::CapturePacing>,
 ) -> io::Result<CaptureUpdate> {
-    if let Some(pacing) = pacing {
-        pacing.start_capture(session.check()?)?;
-    }
+    let bitrate = pacing
+        .as_mut()
+        .map(|pacing| pacing.start_capture(session.check()?))
+        .transpose()?
+        .flatten();
     let update = sampling::run(session, pacing, false, async {
-        source
-            .capture_if_changed(&session.control, false)
-            .await
-            .map_err(|_| failed())
+        // Both operations retain the same source, authority checks, native
+        // deadline and recovery coalescer. Do not force an independent IDR or
+        // replace the worker to apply an adaptive decision.
+        match bitrate {
+            Some(bitrate) => {
+                source
+                    .capture_at_rate(&session.control, false, bitrate)
+                    .await
+            }
+            None => source.capture_if_changed(&session.control, false).await,
+        }
+        .map_err(|_| failed())
     })
     .await?;
     if let Some(pacing) = pacing {

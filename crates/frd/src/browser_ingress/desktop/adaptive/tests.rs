@@ -20,7 +20,11 @@ fn pacing() -> CapturePacing {
     CapturePacing::new(configuration(50), WorkstationProfile::Auto).unwrap()
 }
 fn complete(owner: &mut CapturePacing, start: u64, completed: u64, changed: Option<bool>) {
-    owner.start_capture(start).unwrap();
+    let _ = owner.start_capture(start).unwrap();
+    let rate = owner
+        .bitrate
+        .as_ref()
+        .map(bitrate::Controller::applied_bitrate);
     owner
         .finish(
             completed,
@@ -28,6 +32,11 @@ fn complete(owner: &mut CapturePacing, start: u64, completed: u64, changed: Opti
                 at_us: start,
                 changed,
             }),
+            changed.and(rate),
+            changed
+                .is_none()
+                .then(|| rate.expect("rate-capable test source")),
+            false,
         )
         .unwrap();
 }
@@ -130,14 +139,16 @@ fn receiver_resource_pressure_is_not_sender_pressure_or_a_source_observation() {
 #[test]
 fn pending_capture_keeps_its_original_age_and_its_reservation_is_not_pressure() {
     let mut owner = pacing();
-    owner.start_capture(10_000).unwrap();
+    let _ = owner.start_capture(10_000).unwrap();
     for now in [60_000, 110_000, 160_000] {
         owner.sample(now, Availability::Blocked).unwrap();
         assert_eq!(report(&owner).sample.source_work_us, Some(now - 10_000));
         assert_eq!(report(&owner).sample.capture_credit, Availability::Unknown);
     }
     assert_eq!(report(&owner).reason, Reason::SourceWork);
-    owner.finish(210_000, None).unwrap();
+    owner
+        .finish(210_000, None, None, Some(8_000_000), false)
+        .unwrap();
     owner.sample(260_000, Availability::Ready).unwrap();
     assert_eq!(report(&owner).sample.source_work_us, Some(200_000));
     assert_eq!(report(&owner).sample.observation, None);
@@ -175,10 +186,12 @@ fn recovery_keeps_cadence_and_cannot_retire_an_original_pending_capture() {
         owner.sample(now, Availability::Ready).unwrap();
     }
     assert_eq!(owner.interval_us(), 80_000);
-    owner.start_capture(110_000).unwrap();
+    let _ = owner.start_capture(110_000).unwrap();
     assert!(owner.reset_recovery().is_err());
     assert!(owner.start_capture(115_000).is_err());
-    owner.finish(120_000, None).unwrap();
+    owner
+        .finish(120_000, None, None, Some(8_000_000), false)
+        .unwrap();
     owner.reset_recovery().unwrap();
     owner.sample(125_000, Availability::Ready).unwrap();
     let report = report(&owner);
@@ -194,15 +207,18 @@ fn recovery_keeps_cadence_and_cannot_retire_an_original_pending_capture() {
 fn invalid_source_times_and_clock_regression_fail_closed() {
     for observed in [99, 201] {
         let mut owner = pacing();
-        owner.start_capture(100).unwrap();
+        let _ = owner.start_capture(100).unwrap();
         assert!(
             owner
                 .finish(
                     200,
                     Some(Observation {
                         at_us: observed,
-                        changed: true
-                    })
+                        changed: true,
+                    }),
+                    Some(8_000_000),
+                    None,
+                    false,
                 )
                 .is_err()
         );
@@ -218,8 +234,8 @@ fn invalid_source_times_and_clock_regression_fail_closed() {
 #[test]
 fn completion_requires_one_unconsumed_capture() {
     let mut owner = pacing();
-    assert!(owner.finish(1, None).is_err());
-    owner.start_capture(2).unwrap();
-    owner.finish(3, None).unwrap();
-    assert!(owner.finish(4, None).is_err());
+    assert!(owner.finish(1, None, None, Some(8_000_000), false).is_err());
+    let _ = owner.start_capture(2).unwrap();
+    owner.finish(3, None, None, Some(8_000_000), false).unwrap();
+    assert!(owner.finish(4, None, None, Some(8_000_000), false).is_err());
 }

@@ -133,10 +133,32 @@ negotiated slots; capture does not wait for a maximum-sized picture's worth of
 credit before every small update. Each actual picture still reserves its full
 byte charge before transmission.
 
-Reference recovery retains this source's cadence and clears old measurements.
-Control/renewal and cursor traffic keep their existing independent ownership.
-The option is experimental; live browser/GPU, idle CPU and constrained-network
-performance qualification remain required.
+For a backend with the existing rate-capture transaction, the same option also
+lowers the encoder bitrate after sustained blocked video writes. On the current
+Linux browser host this applies to explicitly selected software encoding and
+NVENC; VAAPI retains cadence adaptation. Auto and Motion require 100 ms of
+continuous observed sender pressure, while Text gives cadence 250 ms to respond
+first. The shared controller keeps its original bitrate ceiling, bounded floor
+and two-second dwell between actual changes.
+
+Each target travels on the original capture request. A requested rate is not
+reported as applied until the worker confirms it with the required IDR. An
+unchanged screen may defer the same target, and a native capture that installs a
+setting without producing output does not establish source freshness or an
+applied output rate. No second encoder or replacement capture deadline is used.
+
+This WSS path has no qualified delivery-rate measurement. Successful local
+writes, free receiver credit and idle therefore never trigger a bitrate
+increase. A slow path that blocks only on receiver credit is not classified as
+sender pressure: decoder and resource delays remain separate. A new explicit
+connection starts from the host's configured ceiling again.
+
+Reference recovery retains the source's cadence, applied rate and any pending
+conservative cut justified by the same original writer, while clearing old
+measurements. Native readback and IDR requirements still apply to deferred
+changes. Control/renewal and cursor traffic keep their existing independent
+ownership. The option is experimental; live browser/GPU, idle CPU and
+constrained-network performance qualification remain required.
 
 ## Authority and lifecycle
 

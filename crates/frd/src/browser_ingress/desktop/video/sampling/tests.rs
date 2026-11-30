@@ -123,7 +123,7 @@ fn pending_native_poll_uses_the_clock_after_that_poll() {
         let now = Cell::new(start);
         let polls = Cell::new(0);
         let mut owner = pacing();
-        owner.start_capture(start).unwrap();
+        assert_eq!(owner.start_capture(start).unwrap(), Some(8_000_000));
         run_guarded(
             &mut owner,
             false,

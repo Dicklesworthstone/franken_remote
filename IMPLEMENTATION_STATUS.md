@@ -1,5 +1,53 @@
 # Implementation status
 
+## Browser sender-pressure bitrate reduction (2026-11-30)
+
+The existing Linux browser `--adaptive-capture` path now uses the shared
+encoder-rate controller as well as capture pacing. Sustained blocked WSS video
+writes can lower bitrate on backends supporting the original rate-capture
+transaction (software and NVENC for this host); VAAPI retains cadence-only
+behavior. Auto/Motion use the existing 100 ms pressure dwell and Text gives
+cadence 250 ms first. Rate floors, the original configured ceiling and the
+two-second native-change dwell are preserved.
+
+Every target uses the same source, worker request, immutable capture deadline
+and recovery coalescer. The exact capture token is retired from validated
+worker readback before egress admission. An unchanged screen can defer a
+target. A skipped native output can report an installed setting without
+claiming a new applied output rate or source freshness; changed output still
+requires an IDR. Invalid completion evidence fences the original adaptive owner.
+
+The new shared `reset_source_evidence` boundary preserves a conservative cut
+through in-place recovery of the same source and writer. Applied state,
+deferred/skipped native effects, capture tokens and dwell survive; old local
+measurements and optimistic probes do not. Broader receiver/cohort reset
+semantics remain unchanged.
+
+The browser has no qualified delivery-rate sample. Local write success, idle
+and returned receiver resources cannot justify upward bitrate probes. A slow
+path that blocks only on receiver credit is not classified as sender pressure,
+and this feature is not a general bandwidth estimator. An explicit new
+connection starts at the configured ceiling. Control, cursor, cumulative
+credit, four-picture capacity and original send/recovery deadlines are unchanged.
+
+Validation uses the exact pinned compiler and actual production core/wire/media
+sources, the browser adaptive module and the native capture-result protocol in
+an isolated component workspace. All **315 component tests** pass, including
+**13 new browser bitrate cases** and **3 new shared recovery cases**; all 278
+recorded inputs were unchanged through that run. After a final method-reference
+Clippy fix, all 40 affected adaptive/result-protocol cases passed again with
+all 275 recorded inputs unchanged. Strict component Clippy passes with warnings
+denied. Native capture/worker effects
+in these owner tests are explicit policy-boundary fixtures, not hardware
+execution. The seven changed Rust files pass pinned formatting. The unchanged
+browser JavaScript baseline passes 101 tests.
+
+Full native `frd` compilation, whole-workspace checks/tests, real encoder
+transactions and browser/WAN measurements remain unqualified for this slice.
+The local dependency checkout exhausted storage, followed by repeated executor
+restarts; the isolated component result does not replace those gates.
+Tracks `fr-browser-adaptive-capture-bnkn`, which remains in progress.
+
 ## Clear the original browser desktop when observation ends (2026-11-30)
 
 Terminal browser disconnect now fences the original Rust authority, stops
