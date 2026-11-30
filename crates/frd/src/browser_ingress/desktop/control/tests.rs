@@ -34,6 +34,7 @@ fn authorized(cx: &Cx) -> Authorized {
         cleanup: cx.clone(),
         supervise: Box::pin(std::future::pending()),
         adaptive_capture: None,
+        audio: None,
     }
 }
 

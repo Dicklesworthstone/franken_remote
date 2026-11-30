@@ -38,6 +38,11 @@
                 <button id="btn-cancel-probe" type="button" disabled>Cancel test</button>
             </div>
         </section>
+        <section class="audio-controls" aria-label="Host playback audio">
+            <label><input id="enable-host-audio" type="checkbox"> Play host audio when connecting</label>
+            <button id="btn-stop-audio" type="button" disabled>Stop audio</button>
+            <span id="host-audio-status" role="status" aria-live="polite">Host audio is off.</span>
+        </section>
         <p id="audio-probe-status" class="notice hidden" role="status" aria-live="polite"></p>
         <section id="display-picker" class="display-picker hidden" aria-labelledby="display-picker-title">
             <h2 id="display-picker-title">Choose a display</h2>
@@ -63,6 +68,7 @@
     <script src="/hevc_probe.js"></script>
     <script src="/wasm_client.js"></script>
     <script src="/cursor.js"></script>
+    <script src="/audio_playback.js"></script>
     <script src="/wss_client.js"></script>
     <script src="/hevc_probe_sample.js"></script>
     <script src="/hevc_qualification.js"></script>

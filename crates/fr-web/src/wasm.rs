@@ -7,6 +7,8 @@ use crate::adapter::{
 };
 use wasm_bindgen::prelude::{JsValue, wasm_bindgen};
 
+mod audio;
+
 #[wasm_bindgen(js_name = browserAbiVersion)]
 pub fn browser_abi_version() -> u32 {
     BROWSER_ABI_VERSION

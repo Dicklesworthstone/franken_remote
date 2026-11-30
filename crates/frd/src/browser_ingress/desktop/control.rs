@@ -191,6 +191,7 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
         cleanup,
         supervise,
         adaptive_capture,
+        audio,
     } = authorized;
     let mut authorization = AuthorizationGuard(Some(control.clone()));
     if control.claim_browser_renewal(id, &peer).is_err() {
@@ -204,10 +205,16 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     }
     let display = display::Choice::new(browser::display_selection_selected(&selection));
     let cursor = cursor::Lane::new(browser::cursor::selected(&selection));
+    let audio = if browser::audio::selected(&selection) {
+        Some(audio::Owner::new(audio.ok_or_else(failed)?))
+    } else {
+        None
+    };
     let session = Arc::new(Session {
         binding,
         selection,
         adaptive_capture,
+        audio,
         byte_allowance,
         picture_allowance,
         peer: peer.clone(),
@@ -235,8 +242,8 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
         closed: AtomicBool::new(false),
         startup_until_us,
         reaped: AtomicBool::new(false),
-        parked: Mutex::new([None, None]),
-        writing: [AtomicBool::new(false), AtomicBool::new(false)],
+        parked: Mutex::new([None, None, None]),
+        writing: [AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false)],
     });
     // Install original cleanup custody before the first native preparation poll.
     reservation.install(Arc::clone(&session))?;
@@ -334,7 +341,7 @@ async fn active<S: AsyncRead + AsyncWrite + Unpin>(
     let read = GuardedIo::session(read, peer.clone(), Arc::clone(&session), 0);
     let write = GuardedIo::session(write, peer, Arc::clone(&session), 0);
     let mut reader = pin!(read_control(ingress, read, Arc::clone(&session)));
-    let mut writer = pin!(write_control(write, Arc::clone(&session)));
+    let mut writer = pin!(write_control(ingress, write, Arc::clone(&session)));
     let mut prepare = pin!(prepare(&session, launch, select));
     // Declared after the owned futures so cancellation and ordinary return
     // fence observation BEFORE dropping their native discovery or partial I/O.
@@ -710,6 +717,7 @@ async fn read_control<R: AsyncRead + Unpin>(
 }
 
 async fn write_control<W: AsyncWrite + Unpin>(
+    ingress: &BrowserIngress,
     mut write: GuardedIo<W>,
     session: Arc<Session>,
 ) -> io::Result<()> {
@@ -749,6 +757,13 @@ async fn write_control<W: AsyncWrite + Unpin>(
                 state.next_challenge_us = now.checked_add(1_000_000).ok_or_else(expired)?;
             }
             session.enqueue(2, bytes)?;
+        }
+        // Audio's one-use offer has lower priority than observation renewal.
+        // Failed optional preparation cannot retire the desktop session.
+        if let Some(audio) = &session.audio
+            && audio.offer(ingress, &session).is_err()
+        {
+            audio.close();
         }
         let next = session
             .state

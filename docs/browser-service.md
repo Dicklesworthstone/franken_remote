@@ -60,8 +60,11 @@ login's selection or approval never authorizes a new desktop automatically.
 
 Only the Linux graphical **user** service is enabled for browser hosting.
 System/headless services and other host platforms are refused. The existing
-view-only browser restrictions still apply: unsupported input, audio,
-clipboard, files and directory flags fail during validation.
+view-only browser restrictions still apply: unsupported input, microphone,
+clipboard, files and directory flags fail during validation. Add `--audio`
+after `--` to enable the existing host playback monitor; a browser must also
+explicitly request it before connecting. Playback is included in local consent.
+See [playback setup and scope](browser-desktop.md#play-host-audio).
 The service preserves `--adaptive-capture` and its explicit
 `--quality auto|text|motion` choice for the original browser capture source.
 Local-approval mode can use the browser's explicitly selected indicator image;

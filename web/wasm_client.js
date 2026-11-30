@@ -2,7 +2,7 @@
 // Load the self-hosted Rust protocol owner. No protocol/session implementation
 // lives here: this boundary only initializes the matching generated WASM pair.
 (function (global) {
-    const ABI_VERSION = 6;
+    const ABI_VERSION = 7;
     const MAX_PENDING_ADAPTERS = 16;
     let readyModule = null;
     let pendingLoad = null;
@@ -38,18 +38,23 @@
             || typeof module.BrowserAdapter.prototype.cursorSnapshot !== "function"
             || typeof module.BrowserAdapter.prototype.cursorPixels !== "function"
             || typeof module.BrowserAdapter.prototype.desktopCanPresent !== "function"
+            || ["requestAudio","audioSnapshot","takeAudioAttach","receiveAudio","takeAudioControl","audioControlQueued","takeAudioConfiguration","audioConfigured","takeAudioPacket","audioCanPlay","audioReleased","stopAudio","audioDisposed"].some((name) =>
+                typeof module.BrowserAdapter.prototype[name] !== "function")
             || typeof module.maxBootstrapBytes !== "function"
             || typeof module.maxControlRecordBytes !== "function"
-            || typeof module.maxVideoRecordBytes !== "function") {
+            || typeof module.maxVideoRecordBytes !== "function"
+            || typeof module.maxAudioRecordBytes !== "function") {
             throw unavailable("browser_client_version_mismatch");
         }
         const maxBootstrapBytes = module.maxBootstrapBytes();
         const maxControlRecordBytes = module.maxControlRecordBytes();
         const maxVideoRecordBytes = module.maxVideoRecordBytes();
-        if (maxBootstrapBytes !== 4096 || maxControlRecordBytes !== 65536 || maxVideoRecordBytes !== 65536) {
+        const maxAudioRecordBytes = module.maxAudioRecordBytes();
+        if (maxBootstrapBytes !== 4096 || maxControlRecordBytes !== 65536 || maxVideoRecordBytes !== 65536
+            || maxAudioRecordBytes !== 2048) {
             throw unavailable("browser_client_version_mismatch");
         }
-        return { module, maxBootstrapBytes, maxControlRecordBytes, maxVideoRecordBytes };
+        return { module, maxBootstrapBytes, maxControlRecordBytes, maxVideoRecordBytes, maxAudioRecordBytes };
     }
 
     function makeAdapter(loaded, kind, limits, signal) {
@@ -72,6 +77,7 @@
             maxBootstrapBytes: loaded.maxBootstrapBytes,
             maxControlRecordBytes: loaded.maxControlRecordBytes,
             maxVideoRecordBytes: loaded.maxVideoRecordBytes,
+            maxAudioRecordBytes: loaded.maxAudioRecordBytes,
         };
     }
 

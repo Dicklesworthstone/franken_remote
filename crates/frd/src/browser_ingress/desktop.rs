@@ -1,6 +1,6 @@
-//! One approved, source-owned browser observation over two WSS connections.
+//! One approved, source-owned browser observation with separate media sockets.
 //!
-//! The listener retains the exact worker retirement independently of both
+//! The listener retains exact worker retirements independently of the
 //! connection futures. A socket, nonce or ticket never creates observation:
 //! the registered host factory supplies an already approved original authority.
 use super::{
@@ -48,6 +48,7 @@ use std::{
 };
 
 mod adaptive;
+mod audio;
 mod control;
 mod cursor;
 mod display;
@@ -78,6 +79,13 @@ pub struct Authorized {
     /// Explicit host-local capture policy. This never changes observation or
     /// grants the browser control over the encoder's configured ceilings.
     pub adaptive_capture: Option<fr_media::quality::WorkstationProfile>,
+    /// The operator's original playback choice and independent child receipt.
+    /// This does not start capture; only a positively attached audio socket can.
+    pub audio: Option<AudioPlayback>,
+}
+pub struct AudioPlayback {
+    pub profile: crate::media::shared_publisher::AudioProfile,
+    pub retirement: Arc<Mutex<Option<Retirement>>>,
 }
 pub type Factory = Arc<
     dyn Fn(Request) -> Pin<Box<dyn Future<Output = Result<Authorized, Reason>> + Send>>
@@ -88,6 +96,7 @@ pub type Factory = Arc<
 pub(super) struct Service {
     factory: Factory,
     require_approval: bool,
+    audio_enabled: bool,
     slot: Mutex<Slot>,
     closed: AtomicBool,
 }
@@ -106,6 +115,7 @@ impl Service {
         Self {
             factory,
             require_approval: false,
+            audio_enabled: false,
             slot: Mutex::new(Slot::default()),
             closed: AtomicBool::new(false),
         }
@@ -113,11 +123,17 @@ impl Service {
     pub(super) fn require_approval(&mut self) {
         self.require_approval = true;
     }
+    pub(super) fn enable_audio(&mut self) {
+        self.audio_enabled = true;
+    }
     fn offer(
         &self,
         limits: fr_core::limits::ProtocolLimits,
     ) -> Result<fr_wire::negotiation::Offer, Reason> {
         let mut offer = browser::offer(limits);
+        if self.audio_enabled {
+            offer = browser::audio::with_playback(offer).map_err(|_| Reason::RequiredCapability)?;
+        }
         if self.require_approval {
             let capability = offer
                 .capabilities
@@ -172,9 +188,10 @@ impl Service {
     }
     pub(super) fn has_closed(&self) -> bool {
         self.session().is_ok_and(|session| {
-            session.closed.load(Ordering::Acquire)
+            (session.closed.load(Ordering::Acquire)
                 && !session.reaped.load(Ordering::Acquire)
-                && session.retirement.lock().is_ok_and(|owner| owner.is_some())
+                && session.retirement.lock().is_ok_and(|owner| owner.is_some()))
+                || session.audio.as_ref().is_some_and(audio::Owner::has_cleanup)
         })
     }
     pub(super) async fn retire_closed(&self, cleanup: &Cx) -> io::Result<()> {
@@ -183,6 +200,14 @@ impl Service {
             return Ok(());
         };
         if !session.closed.load(Ordering::Acquire) {
+            if let Some(audio) = &session.audio
+                && audio.has_cleanup()
+            {
+                // An optional child cleanup failure retains its exact receipt
+                // for a later maintenance turn. The live video/session owner
+                // cannot be revoked by an audio-only failure.
+                let _ = audio.retire(cleanup).await;
+            }
             return Ok(());
         }
         match self.retire_session(&session, cleanup).await {
@@ -210,6 +235,9 @@ impl Service {
             return Ok(());
         }
         session.close();
+        if let Some(audio) = &session.audio {
+            audio.retire(cleanup).await?;
+        }
         session.prepared.lock().map_err(|_| failed())?.take();
         let retirement = session.retirement.lock().map_err(|_| failed())?.take();
         let Some(retirement) = retirement else {
@@ -272,7 +300,7 @@ impl Service {
             role: BrowserSessionRole::Observer,
             video_generation: ChannelGeneration(1),
             video_attached: state.video_attached,
-            audio_attached: false,
+            audio_attached: session.audio.as_ref().is_some_and(audio::Owner::attached),
             outstanding_video_bytes: state.credit.outstanding_bytes(),
             outstanding_video_frames: state.credit.outstanding_frames(),
             credit_epoch: 1,
@@ -345,6 +373,7 @@ struct Session {
     binding: ControlBinding,
     selection: Selection,
     adaptive_capture: Option<fr_media::quality::WorkstationProfile>,
+    audio: Option<audio::Owner>,
     byte_allowance: u64,
     picture_allowance: u32,
     peer: Lease,
@@ -357,13 +386,16 @@ struct Session {
     closed: AtomicBool,
     startup_until_us: u64,
     reaped: AtomicBool,
-    parked: Mutex<[Option<Waker>; 2]>,
-    writing: [AtomicBool; 2],
+    parked: Mutex<[Option<Waker>; 3]>,
+    writing: [AtomicBool; 3],
 }
 impl Session {
     fn close(&self) {
         if !self.closed.swap(true, Ordering::AcqRel) {
             self.control.revoke();
+            if let Some(audio) = &self.audio {
+                audio.close();
+            }
             let parked = std::mem::take(
                 &mut *self
                     .parked
@@ -389,7 +421,7 @@ impl Session {
         Ok(now)
     }
     fn poll_check(&self, task: &mut Context<'_>, lane: usize) -> io::Result<u64> {
-        // Exactly two original connection owners. Revocation wakes BOTH even
+        // The original control, video and optional audio owners all wake even
         // when TLS/worker I/O would otherwise remain parked indefinitely.
         let replacement = task.waker().clone();
         let previous = {
@@ -485,7 +517,13 @@ impl WriteCustody<'_> {
 impl Drop for WriteCustody<'_> {
     fn drop(&mut self) {
         if !self.flushed {
-            self.session.close();
+            if self.lane == audio::SOCKET_LANE {
+                if let Some(audio) = &self.session.audio {
+                    audio.close();
+                }
+            } else {
+                self.session.close();
+            }
         }
         self.session.writing[self.lane].store(false, Ordering::Release);
         let parked = self
@@ -530,6 +568,7 @@ pub(super) struct GuardedIo<S> {
     session: Option<Arc<Session>>,
     until_us: Option<u64>,
     lane: usize,
+    read_budget_us: Option<u64>,
     alarm: Option<(u64, Pin<Box<dyn Future<Output = ()> + Send>>)>,
 }
 impl<S> GuardedIo<S> {
@@ -541,6 +580,7 @@ impl<S> GuardedIo<S> {
             session: None,
             until_us: None,
             lane: 0,
+            read_budget_us: None,
             alarm: None,
         }
     }
@@ -552,6 +592,7 @@ impl<S> GuardedIo<S> {
             session: Some(session),
             until_us: None,
             lane,
+            read_budget_us: None,
             alarm: None,
         }
     }
@@ -560,10 +601,20 @@ impl<S> GuardedIo<S> {
         self.peer.observe().map_err(|_| failed())?;
         let now = if let Some(session) = &self.session {
             if !self.peer.same_peer(&session.peer).map_err(|_| failed())? {
-                session.close();
+                if self.lane == audio::SOCKET_LANE {
+                    if let Some(audio) = &session.audio {
+                        audio.close();
+                    }
+                } else {
+                    session.close();
+                }
                 return Err(failed());
             }
-            session.poll_check(task, self.lane)?
+            let now = session.poll_check(task, self.lane)?;
+            if self.lane == audio::SOCKET_LANE {
+                session.audio.as_ref().ok_or_else(failed)?.check()?;
+            }
+            now
         } else {
             host_now(&self.cx).map_err(|_| failed())?.as_micros()
         };
@@ -634,7 +685,19 @@ impl<S: AsyncRead + Unpin> AsyncRead for GuardedIo<S> {
             // writer's packet/deadline gate until that exact frame is flushed.
             return Poll::Pending;
         }
-        Pin::new(&mut this.stream).poll_read(task, bytes)
+        let before = bytes.filled().len();
+        let read_started = if this.read_budget_us.is_some() && this.until_us.is_none() {
+            Some(host_now(&this.cx).map_err(|_| failed())?.as_micros())
+        } else {
+            None
+        };
+        let result = Pin::new(&mut this.stream).poll_read(task, bytes);
+        if matches!(result, Poll::Ready(Ok(()))) && bytes.filled().len() > before
+            && let (Some(started), Some(budget)) = (read_started, this.read_budget_us)
+        {
+            this.until_us = Some(started.checked_add(budget).ok_or_else(expired)?);
+        }
+        result
     }
 }
 impl<S: AsyncWrite + Unpin> AsyncWrite for GuardedIo<S> {
@@ -763,6 +826,17 @@ pub(super) async fn serve_video<S: AsyncRead + AsyncWrite + Unpin>(
     sni: Option<&str>,
 ) -> io::Result<()> {
     video::serve(ingress, stream, req, metadata, peer, sni).await
+}
+
+pub(super) async fn serve_audio<S: AsyncRead + AsyncWrite + Unpin>(
+    ingress: &BrowserIngress,
+    stream: &mut S,
+    req: &http::HttpRequest,
+    metadata: &FetchMetadata<'_>,
+    peer: Lease,
+    sni: Option<&str>,
+) -> io::Result<()> {
+    audio::serve(ingress, stream, req, metadata, peer, sni).await
 }
 
 #[cfg(test)]

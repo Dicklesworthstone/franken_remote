@@ -2,11 +2,11 @@
 
 The installed Linux host has an opt-in, view-only browser desktop. It serves the local web application and its compiled Rust/WASM connection owner over the host's Tailscale HTTPS origin, then captures the selected X11 display through the existing supervised HEVC worker.
 
-This is the explicitly degraded WSS profile. Session control and video use separate TCP connections. Configuration, recovery and encoded pictures share the video connection, so video remains subject to TCP head-of-line blocking. The profile does not advertise WebTransport or datagrams.
+This is the explicitly degraded WSS profile. Session control and video use separate TCP connections; explicitly selected playback audio has its own third connection. Configuration, recovery and encoded pictures share the video connection, so video remains subject to TCP head-of-line blocking. The profile does not advertise WebTransport or datagrams.
 
 ## Build and start
 
-Build the browser package with the repository's pinned nightly (`nightly-2026-08-31`) and the matching `wasm-bindgen` generator (`0.2.128`). The existing `scripts/build-web.cjs` recipe generates the self-hosted bundle. Its `fr_web.js` and `fr_web_bg.wasm` must come from the same build. The connection ABI is **6**; the local media-probe ABI remains **1**.
+Build the browser package with the repository's pinned nightly (`nightly-2026-08-31`) and the matching `wasm-bindgen` generator (`0.2.128`). The existing `scripts/build-web.cjs` recipe generates the self-hosted bundle. Its `fr_web.js` and `fr_web_bg.wasm` must come from the same build. The connection ABI is **7**; the local media-probe ABI remains **1**.
 
 Use a new output directory; the build recipe preserves existing bundles. It builds the actual WASM module and runs the generated-WASM integration suites:
 
@@ -15,7 +15,7 @@ node scripts/build-web.cjs /absolute/new/browser-bundle
 FR_WEB_ASSET_DIR=/absolute/new/browser-bundle cargo build --locked -p frd
 ```
 
-The second command embeds the generated pair. A build without the pair refuses `--browser-port` before listening or capturing. Older connection-ABI-1 through ABI-5 packages are refused by the browser loader before bootstrap; build a matching ABI-6 pair for this shell.
+The second command embeds the generated pair. A build without the pair refuses `--browser-port` before listening or capturing. Older connection-ABI-1 through ABI-6 packages are refused by the browser loader before bootstrap; build a matching ABI-7 pair for this shell.
 
 Install the existing capture worker, logind monitor and observation indicator beside `frd`, or name their absolute paths. The Linux native build needs the existing `linux-displays`, `linux-session-monitor` and `linux-input` platform features. The installed Tailscale daemon must have HTTPS certificate issuance available, and the TCP port must be permitted by the configured ingress helper or protected directly with the required host capability.
 
@@ -112,6 +112,43 @@ Disconnecting retires the original fullscreen request, including a request
 that completes late. Repeated clicks cannot accumulate native requests, and
 an old request cannot authorize fullscreen for a replacement connection.
 
+## Play host audio
+
+Host playback is an optional, separately negotiated part of the same approved
+viewing session. Add `--audio` to the host command, then select **Play host
+audio when connecting** before pressing **Connect**. Both choices default to
+off. The host's existing `--audio-server SOCKET` and `--audio-sink NAME`
+options select the PulseAudio/PipeWire playback monitor; the capture scope is
+the selected sink's complete playback, not only the viewed application.
+
+The Connect gesture opens the browser's local output context. Actual host
+capture starts only after the approved desktop is running and the browser
+consumes its one-use audio ticket. The host uses its existing supervised Opus
+worker at 48 kHz, stereo, 20 ms. Local consent includes playback when selected.
+A host without its local audio option never advertises playback, and a browser
+request cannot enable it globally.
+
+Audio uses a third dedicated HTTPS/WSS connection at `/ws/audio-down`.
+Configuration must be acknowledged before packets are admitted. Rust retains
+the original observation and capture-derived deadline through native decoding
+and the entire scheduled output. The four-packet credit window covers encoded
+data, boundary copies, decoded PCM and scheduled sources; credit returns only
+when the original resources are released. Stale packets are discarded rather
+than played as a backlog. This profile does not promise synchronized A/V or
+remove TCP head-of-line blocking within the audio socket.
+
+**Stop audio** retires playback while desktop viewing continues. An unavailable
+monitor, unsupported Opus decoder, malformed audio record or failed audio
+socket also stops that lane. Re-enabling requires a new explicit connection.
+Disconnect, hiding the page, observation expiry and host Stop sharing fence
+both media paths. Reconnect waits for the original decoder, output graph and
+all sockets to finish cleanup; merely requesting close does not free them.
+
+This is playback only. Browser microphone capture and remote input remain
+unavailable. The separate **Play test tone** action exercises a local sample and
+does not prove that host audio reached the browser. Actual browser speakers,
+device changes and live tailnet audio still require qualification.
+
 ## Adaptive capture
 
 Add `--adaptive-capture` to the host command to use the same deterministic
@@ -182,11 +219,11 @@ animation cannot use an earlier output callback's permission after expiry.
 
 Capture cleanup is retained outside both socket futures. Shutdown fences authority and closes the original sockets, then explicitly retires the original worker and removes the protected listener's rules. A failed cleanup remains an error; it is not reported as a successful stop or used to authorize a replacement source.
 
-The browser also retains its original control and video WebSockets until each
+The browser also retains its original control, video and selected audio WebSockets until each
 reports native `CLOSED` state. Requesting `close()`, an error event, or elapsed
 time does not release that socket's capacity. Reconnecting during this interval
 returns `browser_transport_cleanup_incomplete`; wait for closure before trying
-again. This bounds the page to one original socket pair, including sockets that
+again. This bounds the page to one original set of at most three sockets, including sockets that
 were still connecting when stopped. Decoder and cursor disposal are independent:
 confirmed decoder cleanup can free its Rust owner while transport cleanup is
 pending, and confirmed socket closure cannot bypass outstanding media cleanup.
@@ -251,11 +288,19 @@ head-of-line stall or a capture that has already exceeded its original bound.
 ## Current scope and evidence
 
 The implemented profile is **one active, view-only Linux-hosted desktop**, with
-optional device-attributed local approval. Remote input, clipboard, audio,
-microphone, file transfer, browser channel replacement, shared multi-viewer
+optional device-attributed local approval and explicit host playback audio.
+Remote input, clipboard, microphone, file transfer, browser channel replacement, shared multi-viewer
 hosting, and HTTP/3 WebTransport are not provided by this profile. Requested
 incompatible host flags receive explicit refusals before startup. Other host
 operating systems are refused by the browser entry point.
+
+The ABI-7 playback integration adds the host's real supervised Opus source and
+the browser's bounded native output path. Its 18 playback and five transport
+tests passed under Node; later loader/startup regressions, the new Rust and
+actual-WASM suites, and the native host integration are awaiting execution
+after executor outages. This source integration does not establish live
+audio output. See [current integration evidence](../IMPLEMENTATION_STATUS.md)
+for the exact verification scope.
 
 The last compiled release-WASM qualification on 2026-11-28 used the exact
 pinned package and matching generated glue and passed **166 package tests**,

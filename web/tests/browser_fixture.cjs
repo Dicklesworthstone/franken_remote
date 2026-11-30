@@ -157,7 +157,7 @@ function ioFixture(response = available(), options = {}) {
     const context = { window, ArrayBuffer, Uint8Array, DataView, TextDecoder };
     vm.runInNewContext(source, context);
     return {
-        window, context, requests, sockets, cores, timers,
+        window, context, requests, sockets, cores, timers, AdapterStub,
         makeClient: (callbacks) => new window.FrankenWss.FrankenWssClient(callbacks),
         tick(now) { time = now; for (const callback of Array.from(timers.values())) callback(); },
     };

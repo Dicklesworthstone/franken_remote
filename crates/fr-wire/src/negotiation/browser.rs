@@ -8,6 +8,7 @@ use super::{Capability, Error, Message, Offer, Role, Selection};
 use fr_core::limits::{LimitOverrides, ProtocolLimits};
 
 pub mod attachment;
+pub mod audio;
 pub mod cursor;
 pub mod recovery;
 use crate::{Kind, Record, record::Writer};

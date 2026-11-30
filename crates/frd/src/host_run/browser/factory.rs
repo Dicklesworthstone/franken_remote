@@ -1,7 +1,7 @@
 //! Convert one verified browser negotiation into the actual capture owner.
 use super::{Gate, context};
 use crate::{
-    browser_ingress::desktop::{Authorized, Factory, Request},
+    browser_ingress::desktop::{AudioPlayback, Authorized, Factory, Request},
     host_run::{Encoder, Options, approval, capture_launch, choose, random_nonzero_u128},
     media::{ObservationControl, host_now},
 };
@@ -17,7 +17,7 @@ use fr_wire::{
     negotiation::{Role, browser},
     refusal::Reason,
 };
-use std::{sync::Arc, time::Duration};
+use std::{sync::{Arc, Mutex}, time::Duration};
 
 pub(super) fn make(
     options: &Options,
@@ -34,6 +34,7 @@ pub(super) fn make(
     );
     let (fps, bitrate, once) = (options.fps, options.bitrate, options.once);
     let adaptive_capture = options.adaptive_capture.then_some(quality);
+    let audio_options = options.clone();
     let runtime = runtime.clone();
     let gate = gate.clone();
     Arc::new(move |mut request: Request| {
@@ -41,8 +42,18 @@ pub(super) fn make(
         let runtime = runtime.clone();
         let gate = gate.clone();
         let consent = consent.clone();
+        let audio_options = audio_options.clone();
         Box::pin(async move {
             let authority = approved_authority(&mut request, &gate, &consent).await?;
+            let audio = if browser::audio::selected(&request.selection) {
+                let chosen = audio_options.audio.as_ref().ok_or(Reason::RequiredCapability)?;
+                let retirement = Arc::new(Mutex::new(None));
+                let profile = crate::host_run::audio::profile(&audio_options, chosen, retirement.clone())
+                    .map_err(|_| Reason::HostUnavailable)?;
+                Some(AudioPlayback { profile, retirement })
+            } else {
+                None
+            };
             let control = ObservationControl::new_admitted(request.cx, authority, request.peer)
                 .map_err(|_| Reason::PermissionDenied)?;
             let launch = capture_launch(
@@ -67,6 +78,7 @@ pub(super) fn make(
                 launch,
                 cleanup,
                 adaptive_capture,
+                audio,
                 select: Box::new(move |catalog, requested| {
                     let (selected, mut codec) =
                         choose_source(catalog, requested, fps, bitrate, encoder)?;

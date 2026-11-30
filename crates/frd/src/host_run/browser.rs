@@ -41,7 +41,6 @@ fn check_profile(options: &Options, port: u16) -> Result<(), Error> {
         || options.session_monitor.is_none()
         || options.input_agent.is_some()
         || options.clipboard
-        || options.audio.is_some()
         || options.microphone.is_some()
         || options.files.is_some()
         || options.file_send.is_some()
@@ -233,10 +232,15 @@ fn serve(
                 let factory =
                     factory::make(options, encoder, &handle, &gate, consent.notify(), quality);
                 let ingress = BrowserIngress::new(config);
-                let ingress = Arc::new(if required {
+                let ingress = if required {
                     ingress.with_desktop_approval(factory)
                 } else {
                     ingress.with_desktop(factory)
+                };
+                let ingress = Arc::new(if options.audio.is_some() {
+                    ingress.with_desktop_audio()
+                } else {
+                    ingress
                 });
                 let renew = identity.serve_renewal(&renewal).map_err(Error::Tailnet)?;
                 // The supervisor fences the original service Cx on credential/local

@@ -97,6 +97,11 @@ impl BrowserAssets {
                 "application/javascript; charset=utf-8",
                 APP_JS.as_bytes(),
             ),
+            "/audio_playback.js" => (
+                200,
+                "application/javascript; charset=utf-8",
+                AUDIO_PLAYBACK_JS.as_bytes(),
+            ),
             "/opus_probe.js" => (
                 200,
                 "application/javascript; charset=utf-8",
@@ -165,6 +170,7 @@ impl BrowserAssets {
 
 const INDEX_HTML: &str = include_str!("../../../../web/index.html");
 const STYLES_CSS: &str = include_str!("../../../../web/styles.css");
+const AUDIO_PLAYBACK_JS: &str = include_str!("../../../../web/audio_playback.js");
 const OPUS_PROBE_JS: &str = include_str!("../../../../web/opus_probe.js");
 const HEVC_PROBE_JS: &str = include_str!("../../../../web/hevc_probe.js");
 const HEVC_PROBE_SAMPLE_JS: &str = include_str!("../../../../web/hevc_probe_sample.js");
@@ -208,6 +214,7 @@ mod tests {
         for (path, expected_ct) in [
             ("/fr.js", "application/javascript; charset=utf-8"),
             ("/app.js", "application/javascript; charset=utf-8"),
+            ("/audio_playback.js", "application/javascript; charset=utf-8"),
             ("/opus_probe.js", "application/javascript; charset=utf-8"),
             ("/hevc_probe.js", "application/javascript; charset=utf-8"),
             (
@@ -240,6 +247,7 @@ mod tests {
         }
         let html = String::from_utf8(BrowserAssets::serve("/").unwrap().body).unwrap();
         assert!(!html.contains("http://") && !html.contains("https://"));
+        assert!(html.contains("/audio_playback.js"));
         assert!(html.contains("/opus_probe.js"));
         assert!(html.contains("/hevc_probe.js"));
         assert!(html.contains("/hevc_probe_sample.js"));

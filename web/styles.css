@@ -254,3 +254,7 @@ button:disabled {
 .hidden {
     display: none;
 }
+
+.audio-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; padding: 0.5rem 1rem; }
+.audio-controls label { display: flex; align-items: center; gap: 0.4rem; }
+#host-audio-status { font-size: 0.875rem; }

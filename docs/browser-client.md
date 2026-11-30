@@ -69,7 +69,7 @@ restart Rust's ten-second negotiation deadline. Bootstrap expiry independently
 bounds the one-use ClientHello; it is never renewed. A silent body or socket
 is retired when its original phase deadline expires.
 
-Connection ABI 6 also checks the original observation immediately before native
+Connection ABI 7 also checks the original observation immediately before native
 configuration, decoder output and canvas presentation. Rust converts the host's
 confirmed observation deadline through the existing conservative clock
 correlation; unrelated host and browser timestamps are never compared directly.
@@ -120,6 +120,29 @@ into WASM. The reader enforces the cumulative body limit even without a
 Content-Length header. Malformed UTF-8, oversized records, wrong protocol
 messages, unavailable desktop capability, and typed host refusals terminate
 startup. Diagnostics are static and do not include peer text or credentials.
+
+## Optional playback ownership
+
+Connection ABI 7 adds the explicit `browser-audio-wss` v1 downlink. The
+browser requests it before its original ClientHello; an old host that does
+not select it leaves viewing available and closes the unused local output.
+All audio attachment, canonical configuration/packet validation, cumulative
+credit, generation and conservative deadline decisions stay in Rust.
+
+The JavaScript `audio_playback.js` boundary owns only its original
+`AudioDecoder`, `AudioData`, copied PCM and `AudioContext` graph. It checks
+Rust admission before decoding and again immediately before scheduling the
+entire output duration. Four original packet reservations remain charged
+through decode and scheduled playback. A late decoder callback cannot acquire
+another connection's authority. Decoder and output graph disposal are separate
+receipts; reconnect remains blocked until both are complete. Failed node
+cleanup still attempts the original graph's native close.
+
+The local audio context is resumed synchronously in the user's Connect gesture,
+before package/network awaits. The host's real capture source remains gated
+by its local audio choice, any required approval, original observation and
+one-use attachment. Audio-only failure or explicit Stop audio leaves video
+available. See [playback setup and limits](browser-desktop.md#play-host-audio).
 
 ## Native HTTPS/WSS startup boundary
 

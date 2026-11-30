@@ -35,7 +35,9 @@ use std::{
 };
 
 mod exclusive;
+mod browser;
 mod pull;
+pub use browser::BrowserAudioRecord;
 
 /// Pull cadence: half of the 20 ms packet duration.
 const PULL_US: u64 = 10_000;
@@ -494,6 +496,7 @@ pub struct AudioFeed {
 enum FeedTarget {
     Shared(Weak<Mutex<Members>>),
     Exclusive(Arc<Mutex<exclusive::State>>),
+    Browser(Arc<Mutex<browser::State>>),
 }
 impl std::fmt::Debug for AudioFeed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -523,6 +526,13 @@ impl AudioFeed {
                 }
                 Ok(action(&mut state.ring))
             }
+            FeedTarget::Browser(shared) => {
+                let mut state = shared.lock().map_err(|_| Error::Poisoned)?;
+                if state.closed {
+                    return Err(Error::Closed);
+                }
+                Ok(action(&mut state.ring))
+            }
         }
     }
     fn owner(&self) -> Result<ObservationControl, Error> {
@@ -542,6 +552,13 @@ impl AudioFeed {
                 }
                 Ok(state.owner.clone())
             }
+            FeedTarget::Browser(shared) => {
+                let state = shared.lock().map_err(|_| Error::Poisoned)?;
+                if state.closed {
+                    return Err(Error::Closed);
+                }
+                Ok(state.owner.clone())
+            }
         }
     }
     fn demand(&self) -> Result<bool, Error> {
@@ -554,6 +571,10 @@ impl AudioFeed {
             FeedTarget::Exclusive(shared) => {
                 let state = shared.lock().map_err(|_| Error::Poisoned)?;
                 Ok(!state.closed && state.audio.lane.wants_audio())
+            }
+            FeedTarget::Browser(shared) => {
+                let state = shared.lock().map_err(|_| Error::Poisoned)?;
+                Ok(!state.closed && state.lane.wants_audio())
             }
         }
     }

@@ -61,7 +61,8 @@ function main() {
         "web/tests/cursor.test.cjs", "web/tests/socket_custody.test.cjs",
         "web/tests/viewport.test.cjs", "web/tests/display_disposal.test.cjs",
         "web/tests/hevc_configuration.test.cjs", "web/tests/wasm_media_configuration.cjs",
-        "web/tests/opus_probe.test.cjs",
+        "web/tests/opus_probe.test.cjs", "web/tests/audio_playback.test.cjs",
+        "web/tests/audio_transport.test.cjs", "web/tests/wasm_audio.cjs",
         "web/tests/wasm_media.cjs", "web/tests/wasm_playback_probe.cjs",
     ], { env: { ...process.env, FR_WEB_WASM_PACKAGE: output } });
     console.log(`Browser package: ${output}`);

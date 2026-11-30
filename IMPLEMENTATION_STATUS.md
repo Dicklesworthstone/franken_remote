@@ -1,5 +1,45 @@
 # Implementation status
 
+## Connect browser host playback through the real Opus source (2026-11-30)
+
+The installed Linux browser host accepts explicit `--audio` and the browser
+offers a separate **Play host audio when connecting** choice. Both defaults
+remain off. Selected playback is disclosed in local consent. The approved
+desktop's original observation owns an independently ticketed
+`/ws/audio-down` connection; only its consumed attachment creates demand on the
+existing supervised AudioSource, AudioRing and AudioLane. No alternate capture
+implementation or microphone path is introduced.
+
+Connection ABI 7 keeps audio negotiation, canonical validation, packet age,
+configuration acknowledgment and receiver credit in Rust/WASM. The browser
+boundary resumes output in the Connect gesture, then uses native WebCodecs
+Opus and Web Audio. Four packet reservations include encoded representations,
+decoded PCM and scheduled sources. An allocation-free Opus TOC check bounds
+actual decoded duration before native admission. Both the packet's original
+capture-derived deadline and the original confirmed observation must cover the
+entire scheduled output; late data is dropped without catch-up playback.
+
+Explicit Stop audio and ordinary audio-only source, transport and decoder
+failure preserve desktop viewing. Closed optional worker cleanup remains
+owned and retryable without ending the live desktop. Full session retirement
+still requires the original worker's exit receipt. Browser reconnect likewise
+waits for the original decoder, AudioData, output graph and sockets, including
+failed native closes. No old callback, new clock sample or fresh socket revives
+a retired audio generation.
+
+Validation at the integration commit: **18 playback tests and five transport
+tests passed under actual Node**, and the then-current **147 source/loader
+tests passed**. The subsequent loader checks and a sixth transport startup-race
+regression have been syntax-checked but not rerun. **21 new wire/owner Rust
+tests, host source/real-TCP/worker-IPC regressions and nine actual-WASM integration
+tests are authored but not executed.** Native handles and the worker payload
+in these component fixtures are explicitly simulated. Repeated executor
+outages and exhausted shared disks prevented the pinned Rust/native/WASM
+verification; automatic hosted checks are pending. No compiler, live tailnet,
+physical output, Chrome/Safari compatibility or latency result is inferred
+from source review. Tracking: `fr-browser-host-audio-q7mv`; the broader playback,
+microphone and live-browser bead `fr-p3-browser-audio-ebf` remains open.
+
 ## Retain the original macOS observation through final Metal submission (2026-11-30)
 
 The macOS renderer factory now binds its exact `StreamingViewerControl` to the

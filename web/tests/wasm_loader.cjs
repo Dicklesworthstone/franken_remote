@@ -40,6 +40,19 @@ function fixture(options = {}) {
                     cursorSnapshot() {}
                     cursorPixels() {}
                     desktopCanPresent() {}
+                    requestAudio() {}
+                    audioSnapshot() {}
+                    takeAudioAttach() {}
+                    receiveAudio() {}
+                    takeAudioControl() {}
+                    audioControlQueued() {}
+                    takeAudioConfiguration() {}
+                    audioConfigured() {}
+                    takeAudioPacket() {}
+                    audioCanPlay() {}
+                    audioReleased() {}
+                    stopAudio() {}
+                    audioDisposed() {}
                 },
                 BrowserMediaAdapter: class {
                     constructor(frames, bytes) {
@@ -51,11 +64,13 @@ function fixture(options = {}) {
                     free() { this.freed++; assert.equal(this.freed, 1); }
                 },
                 browserMediaAbiVersion: () => options.mediaAbi === undefined ? 1 : options.mediaAbi,
-                browserAbiVersion: () => options.abi === undefined ? 6 : options.abi,
+                browserAbiVersion: () => options.abi === undefined ? 7 : options.abi,
                 maxBootstrapBytes: () => options.bootstrapLimit === undefined ? 4096 : options.bootstrapLimit,
                 maxControlRecordBytes: () => options.controlLimit === undefined ? 65536 : options.controlLimit,
                 maxVideoRecordBytes: () => options.videoLimit === undefined ? 65536 : options.videoLimit,
+                maxAudioRecordBytes: () => options.audioLimit === undefined ? 2048 : options.audioLimit,
             };
+            if (options.missingAudioMethod) delete exports.BrowserAdapter.prototype[options.missingAudioMethod];
             if (options.missingDisplaySelection) delete exports.BrowserAdapter.prototype.selectDisplay;
             if (options.missingCursor) delete exports.BrowserAdapter.prototype.cursorPixels;
             if (options.missingPresentationCheck) delete exports.BrowserAdapter.prototype.desktopCanPresent;
@@ -189,7 +204,7 @@ test("failed shared loading retires before retry subscribers are notified", { ti
 });
 
 test("ABI or byte-limit mismatches refuse without constructing adapters and allow retry", async () => {
-    for (const key of ["abi", "bootstrapLimit", "controlLimit", "videoLimit"]) {
+    for (const key of ["abi", "bootstrapLimit", "controlLimit", "videoLimit", "audioLimit"]) {
         const options = { [key]: 99 };
         const f = fixture(options);
         await assert.rejects(f.api.createAdapter(), { code: "browser_client_version_mismatch" });
@@ -209,7 +224,7 @@ test("cached ABI2 packages refuse before constructing a display-selection adapte
     assert.equal(f.imports.length, 1);
 });
 
-test("an ABI6 package missing the required display-selection export refuses before adapter allocation", async () => {
+test("an ABI7 package missing the required display-selection export refuses before adapter allocation", async () => {
     const f = fixture({ missingDisplaySelection: true });
     await assert.rejects(f.api.createAdapter(), { code: "browser_client_version_mismatch" });
     assert.equal(f.adapters.length, 0);
@@ -304,7 +319,7 @@ test("cached media creation checks cancellation before allocation and refuses in
     assert.equal(wrong.media.length, 0);
 });
 
-test("cached ABI3 or incomplete ABI6 cursor packages refuse before adapter allocation", async () => {
+test("cached ABI3 or incomplete ABI7 cursor packages refuse before adapter allocation", async () => {
     for (const options of [{ abi: 3 }, { missingCursor: true }, { controlLimit: 4096 }]) {
         const f = fixture(options);
         await assert.rejects(f.api.createAdapter(), { code: "browser_client_version_mismatch" });
@@ -321,6 +336,23 @@ test("cached ABI4 packages refuse before allocating an adapter with obsolete rec
 
 test("cached ABI5 and missing presentation checks refuse before allocating an observation owner", async () => {
     for (const options of [{ abi: 5 }, { missingPresentationCheck: true }]) {
+        const f = fixture(options);
+        await assert.rejects(f.api.createAdapter(), { code: "browser_client_version_mismatch" });
+        assert.equal(f.adapters.length, 0);
+    }
+});
+
+
+test("ABI7 requires every audio ownership export before adapter allocation", async () => {
+    for (const method of ["requestAudio","audioSnapshot","takeAudioAttach","receiveAudio","takeAudioControl","audioControlQueued","takeAudioConfiguration","audioConfigured","takeAudioPacket","audioCanPlay","audioReleased","stopAudio","audioDisposed"]) {
+        const f = fixture({ missingAudioMethod: method });
+        await assert.rejects(f.api.createAdapter(), { code: "browser_client_version_mismatch" });
+        assert.equal(f.adapters.length, 0);
+    }
+});
+
+test("ABI6 and enlarged audio limits refuse before adapter allocation", async () => {
+    for (const options of [{ abi: 6 }, { audioLimit: 4096 }]) {
         const f = fixture(options);
         await assert.rejects(f.api.createAdapter(), { code: "browser_client_version_mismatch" });
         assert.equal(f.adapters.length, 0);

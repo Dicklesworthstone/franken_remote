@@ -941,7 +941,7 @@ mod path_rate;
 mod pending;
 mod service;
 mod session;
-pub use audio::{AudioFeed, AudioProfile, AudioSource};
+pub use audio::{AudioFeed, AudioProfile, AudioSource, BrowserAudioRecord};
 pub use join::JoinQueue;
 
 pub(crate) mod consent;

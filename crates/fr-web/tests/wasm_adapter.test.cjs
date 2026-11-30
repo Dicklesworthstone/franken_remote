@@ -692,7 +692,7 @@ test("superseded receive allocations release full credit without a decoder callb
 test("the actual module exposes versioned Rust bindings and linear memory", () => {
     assert.ok(rawExports.memory instanceof WebAssembly.Memory);
     assert.equal(typeof rawExports.browseradapter_new, "function");
-    assert.equal(bindings.browserAbiVersion(), 6);
+    assert.equal(bindings.browserAbiVersion(), 7);
     assert.equal(bindings.maxBootstrapBytes(), 4096);
     assert.equal(bindings.maxControlRecordBytes(), 65536);
     withAdapter((adapter) => {

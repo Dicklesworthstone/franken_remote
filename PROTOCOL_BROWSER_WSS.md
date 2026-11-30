@@ -1,4 +1,4 @@
-# Browser video over dedicated WSS (v1)
+# Browser desktop media over dedicated WSS (v1)
 
 This is the positively negotiated `browser-video-wss` version **1** capability
 within WSS transport profile **3**, profile version **0**, application version
@@ -15,7 +15,7 @@ The host must enforce the selected local approval policy before SessionOpened
 or capture. A host without a browser approval backend refuses local approval;
 it cannot silently turn that policy into unattended observation.
 
-There are two physical TLS/WebSocket connections. Connection control carries
+The base video profile has two physical TLS/WebSocket connections. Connection control carries
 negotiation, observation challenges/renewals, clock exchange and cumulative
 ReceiverPressure, and an optional confirmed remote cursor. A separately attached video socket carries configuration,
 recovery and encoded video records under a full decoder binding. Each installed
@@ -24,7 +24,7 @@ next recovery generation on that same attached socket.
 It does not invent separate QUIC stream IDs. Video retains TCP head-of-line
 blocking; the diagnostic profile is `wss_degraded_tcp_hol_dedicated`.
 
-Both sockets require their actual original installed-Tailscale admissions and
+All selected sockets require their actual original installed-Tailscale admissions and
 the existing exact-Origin/Host/SNI checks. Auxiliary attachment must compare
 the complete authenticated node/peer identity, original LocalAPI provenance,
 daemon, admission profile, policy, permissions, exact local endpoint and peer
@@ -219,6 +219,112 @@ closed decoder as receipt of unseen in-flight data. Control renewal and clock
 exchange continue independently throughout the bounded recovery. Cursor output
 is hidden while the view is not usable, and subsequent cursor observations must
 belong to the successor view rather than reviving a failed-chain observation.
+
+## Optional host playback audio
+
+`browser-audio-wss` version **1** is an optional downlink extension selected
+only for Observe sessions. Both peers must select the existing browser-video,
+clock-correlation and HEVC startup capabilities. The host offers audio only
+after an explicit local playback choice; the viewer offers it only after an
+explicit choice before its original ClientHello. Any required local approval
+discloses playback. Negotiation alone never launches capture, creates
+observation authority or enables a microphone.
+
+A third physical TLS/WebSocket connection at `/ws/audio-down` carries only
+audio attachment, configuration, packet, stop and receiver-credit records.
+It retains its own installed-Tailscale admission and the same exact Origin,
+Host/SNI and full authenticated-peer comparison as video. Audio's independent
+TCP stream isolates its backlog from video/control but remains subject to
+head-of-line blocking. Native QUIC audio wire encoding remains unchanged.
+
+### Audio attachment
+
+After the original video enters its running state, the host may send one
+ChannelTicket on control with this complete payload:
+
+| Field | Encoding |
+|---|---|
+| Original control binding ID | u32 |
+| Original host boot, OS session, remote session | Three 16-byte IDs |
+| Audio binding ID | u32; nonzero and distinct from control and video |
+| Role and direction | u8 7 (AudioDown); u8 1, host to viewer |
+| One-use ticket | 32 opaque bytes |
+| Attachment deadline | u64 host-monotonic microseconds |
+| Outstanding byte allowance | u64 |
+| Outstanding packet allowance | u32; one through four |
+| Credit epoch | u64; nonzero |
+
+The payload is 118 bytes; the complete FRD0 record is 142 bytes.
+ChannelTicket uses the original control header binding. ChannelAttach, the
+first audio socket record, and ChannelAttached repeat the exact entire grant
+under the audio header binding. The role uses the canonical AudioDown
+assignment. Tickets are unpredictable, role/peer/session-bound, short-lived
+and consumed once. Changed parent identities, a video binding reused for
+audio, changed limits, replay or an expired grant cannot attach. Audio has no
+replacement socket or renewed ticket within this connection.
+
+The host creates demand on its existing supervised AudioSource only after
+consuming that ticket. Its original worker-retirement receipt survives socket
+cancellation. Audio source failure stops audio; it does not create a new source
+or revoke otherwise live video observation.
+
+### Configuration, packet age and output
+
+AudioConfiguration, AudioConfigured and AudioStop retain the canonical
+downlink schemas. The initial profile accepts 48 kHz mono/stereo Opus with
+10 ms or 20 ms packets, at most 960 decoded frames per channel and 1,275
+encoded bytes. The installed host emits stereo 20 ms packets. One exact
+configuration generation is supported per attachment. A changed source or
+output device retires this audio lane; a fresh explicit connection is needed.
+
+A positive AudioConfigured must actually enter the original audio socket
+before the client admits packets. The host also waits for its matching
+acknowledgment and sends only audio captured afterward.
+
+Each positively negotiated browser AudioPacket is one outer FRD0 AudioPacket
+record containing `captured_host_us:u64`, `playout_deadline_us:u64`, and
+one complete canonical AudioPacket record under the same audio binding.
+Its total record ceiling is 2,048 bytes. The nested packet retains its original
+direction, generation, increasing sequence, sample position, duration and Opus
+payload. The host-clock fields are separate from the sample timeline.
+The capture anchor is the original supervised capture request, not a claimed
+physical device timestamp. The end-of-output deadline must be later than that
+anchor and at most 140,000 microseconds after it.
+
+The receiver converts that deadline through its existing conservative clock
+correlation and retains the chosen local bound. Receipt, decoding, later clock
+refinement and scheduling cannot renew a packet. Rust checks both that bound
+and the confirmed observation before decoding and immediately before native
+output, including the **entire** scheduled output horizon. Native preparation
+cannot reuse an earlier permission. The JavaScript boundary limits that horizon
+to 100 ms and validates the actual decoded rate, channels, frame count and
+finite PCM before scheduling. Expired output is discarded, never queued for
+catch-up. The profile makes no synchronized-A/V or physical audibility claim.
+
+### Original resource credit and retirement
+
+Every admitted packet reserves 72,544 bytes and one slot. The byte charge
+covers four stereo float-PCM copies, bounded encoded/JSON/JavaScript
+representations and bookkeeping. The maximum is four packets and 290,176
+bytes, additionally bounded by the selected protocol limits. Native decoder
+work, escaped AudioData, copied PCM and scheduled sources retain their original
+reservation. Decode completion alone does not release it.
+
+Cumulative ReceiverPressure travels on the original audio socket with its
+original control parent, audio binding, AudioDown role and credit epoch.
+Released bytes must equal released packets multiplied by the fixed charge;
+queued bytes and items must agree in the same way. Over-release, foreign
+epochs and mismatched byte/count receipts are terminal for audio. Credit
+starvation retains only the production source's existing count/byte/age-bounded
+ring; it cannot accumulate another sender backlog.
+
+Explicit mute, audio failure, disconnect, hidden-page retirement and original
+observation expiry stop new native output. Local AudioContext creation happens
+only in the user's explicit Connect gesture; it does not imply a microphone
+permission request. Reconnect cannot replace a decoder, output graph or socket
+whose original disposal remains incomplete. A positive native graph close is
+required even after node-level start/stop failures. Late native callbacks
+dispose only their original resources and never acquire fresh authority.
 
 ## Confirmed remote cursor
 

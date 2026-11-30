@@ -34,6 +34,7 @@
             browser_bootstrap_unreadable: "The host bootstrap response could not be read.",
             browser_control_too_large: "The host control record exceeded the browser limit.",
             browser_media_record_invalid: "The desktop media stream was refused. Reconnect to start a fresh session.",
+            browser_audio_cleanup_incomplete: "The previous audio output is still closing. Wait for its native cleanup before connecting again.",
             browser_media_cleanup_incomplete: "The browser has not confirmed decoder cleanup. Reload this page before reconnecting.",
             browser_recovery_expired: "The desktop could not recover its video before the recovery deadline. Connect again.",
             browser_recovery_limit: "The browser decoder has failed repeatedly. Connect again after checking HEVC support.",
@@ -59,6 +60,7 @@
             this.nowMs = config.nowMs || (() => global.performance.now());
             this.controlSocket = null;
             this.videoSocket = null;
+            this.audioSocket = null;
             this.retiredAttempt = null;
             this.canvas = config.canvas || null;
             this.cursorAvailable = typeof config.createCursor === "function" || Boolean(global.FrankenCursor);
@@ -66,6 +68,8 @@
                 global.FrankenCursor ? new global.FrankenCursor.ConfirmedCursor(canvas, changed) : null);
             this.createPlayer = config.createPlayer || ((canvas, callbacks, media) =>
                 new global.FrankenHevc.WebCodecsHevcPlayer(canvas, callbacks, media, { nowMs: this.nowMs }));
+            this.createAudio = config.createAudio || ((callbacks) => global.FrankenAudio
+                ? new global.FrankenAudio.Playback(callbacks, { nowMs: this.nowMs }) : null);
             this.closed = true;
             this.connectionAttempt = null;
             this.visible = true;
@@ -113,6 +117,7 @@
             // retired token cannot authorize another cursor read. Otherwise
             // cancellation from that read masks the original host refusal.
             if (snapshot.attempt === attempt.token) this._paintCursor(attempt);
+            this._audioState(attempt);
         }
 
         _paintCursor(attempt) {
@@ -189,13 +194,14 @@
             }
         }
 
-        async connect(role) {
+        async connect(role, preferences) {
             this.disconnect();
             if (this.retiredAttempt) {
                 throw failure(this.retiredAttempt.sockets.size
                     ? "browser_transport_cleanup_incomplete"
                     : !this.retiredAttempt.canvasCleared ? "browser_canvas_cleanup_incomplete"
-                        : "browser_media_cleanup_incomplete");
+                        : this.retiredAttempt.audio && !this.retiredAttempt.audio.closed
+                            ? "browser_audio_cleanup_incomplete" : "browser_media_cleanup_incomplete");
             }
             const attempt = {
                 abort: new global.AbortController(),
@@ -212,11 +218,15 @@
                 sockets: new Set(), retiring: false,
                 canvas: this.canvas, canvasCleared: !this.canvas,
                 canvasHidden: false, canvasVisibility: "",
+                audio: null, audioRequested: preferences?.audio === true,
+                audioFailure: null, audioStarted: false, audioStopped: false,
+                audioSocket: null, audioPumping: false,
             };
             this.connectionAttempt = attempt;
             this.closed = false;
             try {
                 if (global.location.protocol !== "https:") throw failure("browser_https_required");
+                if (attempt.audioRequested) this._startAudio(attempt);
                 attempt.loadingTimer = global.setTimeout(() => {
                     this._end(attempt, failure("browser_client_load_timeout"), true);
                 }, CLIENT_LOAD_TIMEOUT_MS);
@@ -231,6 +241,10 @@
                 global.clearTimeout(attempt.loadingTimer);
                 attempt.loadingTimer = null;
                 attempt.token = binding.core.begin(role || "observer", attempt.startedMs);
+                if (attempt.audioRequested) {
+                    binding.core.requestAudio(attempt.token, !attempt.audioFailure, this.nowMs());
+                    if (attempt.audio) this._bindAudio(attempt);
+                }
                 binding.core.lifecycle(attempt.token, this.visible ? "visible" : "hidden", this.nowMs());
                 binding.core.lifecycle(attempt.token, this.focused ? "focus_gained" : "focus_lost", this.nowMs());
                 this._state(attempt);
@@ -320,8 +334,8 @@
         }
 
         _trackSocket(attempt, socket) {
-            // Exactly two native handles can belong to an attempt: control
-            // and its one video attachment. Retirement keeps the same custody.
+            // One control, one video and an explicitly selected audio handle.
+            // Retirement keeps their original, independent native custody.
             attempt.sockets.add(socket);
             socket.onclose = () => this._socketClosed(attempt, socket);
             return socket;
@@ -333,7 +347,8 @@
             if (socket.readyState !== 3 || !attempt.sockets.delete(socket)) return;
             socket.onopen = socket.onmessage = socket.onerror = socket.onclose = null;
             if (this._owns(attempt)) {
-                this._end(attempt, failure("browser_transport_closed"), false);
+                if (attempt.audioSocket === socket) this._stopAudio(attempt, "browser_audio_transport_closed");
+                else this._end(attempt, failure("browser_transport_closed"), false);
             } else this._cleanupAttempt(attempt);
         }
 
@@ -363,6 +378,7 @@
                     }
                 }
                 if (!this._owns(attempt)) return;
+                this._pumpAudio(attempt);
                 if (core.needsVideo() && !attempt.videoStarted) this._openVideo(attempt);
                 if (this.videoSocket && this.videoSocket.readyState === 1) {
                     for (let i = 0; i < 2 && this._owns(attempt); ++i) {
@@ -414,6 +430,145 @@
             } finally {
                 attempt.pumping = false;
             }
+        }
+
+
+        _startAudio(attempt) {
+            const progress = () => {
+                if (this._owns(attempt)) {
+                    this._pumpAudio(attempt);
+                    this._audioState(attempt);
+                } else this._cleanupAttempt(attempt);
+            };
+            attempt.audio = this.createAudio({
+                onProgress: progress,
+                onError: (code) => this._stopAudio(attempt, code),
+            });
+            if (!attempt.audio || !attempt.audio.start()) {
+                this._stopAudio(attempt, attempt.audioFailure || "browser_audio_unavailable");
+            }
+        }
+
+        _bindAudio(attempt) {
+            const core = attempt.binding.core;
+            attempt.audio.bind({
+                configured: (generation, accepted) => {
+                    core.audioConfigured(attempt.token, generation, accepted, this.nowMs());
+                    this._pumpAudio(attempt);
+                },
+                canPlay: (callback, horizon) => this._owns(attempt) && !attempt.audioStopped
+                    && core.audioCanPlay(attempt.token, callback, this.nowMs(), horizon),
+                released: (callback) => core.audioReleased(attempt.token, callback, this.nowMs()),
+                disposed: () => core.audioDisposed(attempt.token, this.nowMs()),
+            });
+        }
+
+        _audioState(attempt) {
+            if (!this._owns(attempt) || typeof this.callbacks.onAudioState !== "function") return;
+            let state = { requested: attempt.audioRequested, selected: false, state_label: "disabled" };
+            if (attempt.binding && attempt.token !== null && attempt.audioRequested) {
+                try { state = JSON.parse(attempt.binding.core.audioSnapshot(attempt.token, this.nowMs())); }
+                catch (_) {}
+            }
+            if (attempt.audioFailure) state = { ...state, state_label: "stopped", refusal_code: attempt.audioFailure };
+            this.callbacks.onAudioState(state);
+        }
+
+        _stopAudio(attempt, code) {
+            if (!attempt) return;
+            attempt.audioFailure ||= code || "browser_audio_stopped";
+            const wasStopped = attempt.audioStopped;
+            attempt.audioStopped = true;
+            if (!wasStopped && attempt.binding && attempt.token !== null) {
+                try { attempt.binding.core.stopAudio(attempt.token, this.nowMs()); } catch (_) {}
+            }
+            if (attempt.audio && !attempt.audio.closed) attempt.audio.close();
+            const socket = attempt.audioSocket;
+            if (socket) {
+                socket.onopen = socket.onmessage = socket.onerror = null;
+                try {
+                    if (socket.readyState === 0 || socket.readyState === 1) socket.close(1000, "audio_retired");
+                    this._socketClosed(attempt, socket);
+                } catch (_) {}
+            }
+            this._audioState(attempt);
+        }
+
+        stopAudio() {
+            if (this._owns(this.connectionAttempt)) this._stopAudio(this.connectionAttempt, "browser_audio_user_stopped");
+        }
+
+        _pumpAudio(attempt) {
+            if (!this._owns(attempt) || !attempt.binding || attempt.token === null || !attempt.audioRequested
+                || attempt.audioStopped || attempt.audioPumping) return;
+            attempt.audioPumping = true;
+            try {
+                const core = attempt.binding.core;
+                const state = JSON.parse(core.audioSnapshot(attempt.token, this.nowMs()));
+                if (state.refusal_code || state.state_label === "stopped") {
+                    this._stopAudio(attempt, state.refusal_code || "browser_audio_stopped");
+                    return;
+                }
+                if (!attempt.audioStarted) {
+                    const attach = core.takeAudioAttach(attempt.token, this.nowMs());
+                    if (attach) this._openAudio(attempt, attach);
+                }
+                if (attempt.audioSocket?.readyState === 1) {
+                    for (let i = 0; i < 4 && this._owns(attempt) && !attempt.audioStopped; i++) {
+                        const bytes = core.takeAudioControl(attempt.token, this.nowMs());
+                        if (!bytes) break;
+                        this._send(attempt.audioSocket, bytes);
+                        core.audioControlQueued(attempt.token, this.nowMs());
+                    }
+                }
+                if (attempt.audio?.ready && !attempt.audio.configuring && !attempt.audio.configuration) {
+                    const config = core.takeAudioConfiguration(attempt.token, this.nowMs());
+                    if (config) attempt.audio.configure(JSON.parse(config));
+                }
+                if (attempt.audio?.configured) {
+                    for (let i = 0; i < 4 && !attempt.audioStopped; i++) {
+                        const packet = core.takeAudioPacket(attempt.token, this.nowMs());
+                        if (!packet) break;
+                        if (!attempt.audio.submit(JSON.parse(packet))) break;
+                    }
+                }
+            } catch (error) {
+                this._stopAudio(attempt, failure(error, "browser_audio_record_invalid").code);
+            } finally { attempt.audioPumping = false; }
+        }
+
+        _openAudio(attempt, attach) {
+            if (!this._owns(attempt) || attempt.audioStarted || attempt.audioStopped) return;
+            attempt.audioStarted = true;
+            const socket = this._trackSocket(attempt,
+                new global.WebSocket("wss://" + global.location.host + "/ws/audio-down"));
+            socket.binaryType = "arraybuffer";
+            attempt.audioSocket = this.audioSocket = socket;
+            const owns = () => this._owns(attempt) && attempt.audioSocket === socket && !attempt.audioStopped;
+            socket.onopen = () => {
+                if (!owns()) return;
+                try {
+                    // Rust consumed the original one-use attachment. A delayed
+                    // native open cannot manufacture another deadline or ticket.
+                    const state = JSON.parse(attempt.binding.core.audioSnapshot(attempt.token, this.nowMs()));
+                    if (state.refusal_code) throw state.refusal_code;
+                    this._send(socket, attach);
+                } catch (error) { this._stopAudio(attempt, failure(error, "browser_audio_transport_failed").code); }
+            };
+            socket.onmessage = (event) => {
+                if (!owns()) return;
+                if (!(event.data instanceof ArrayBuffer)
+                    || event.data.byteLength > attempt.binding.maxAudioRecordBytes) {
+                    this._stopAudio(attempt, "browser_audio_record_too_large");
+                    return;
+                }
+                try {
+                    attempt.binding.core.receiveAudio(attempt.token, new Uint8Array(event.data), this.nowMs());
+                    this._pumpAudio(attempt);
+                    this._audioState(attempt);
+                } catch (error) { this._stopAudio(attempt, failure(error, "browser_audio_record_invalid").code); }
+            };
+            socket.onerror = () => { if (owns()) this._stopAudio(attempt, "browser_audio_transport_failed"); };
         }
 
         _openVideo(attempt) {
@@ -547,7 +702,7 @@
             }
         }
 
-        _cleanupAttempt(attempt) {
+        _cleanupAttempt(attempt, retryAudio) {
             if (!attempt || attempt.cleaning || attempt.retiring || this._owns(attempt)
                 || this.retiredAttempt !== attempt) return;
             attempt.cleaning = true;
@@ -573,11 +728,13 @@
                         attempt.cursor = null;
                     } catch (_) {}
                 }
+                if (attempt.audio && !attempt.audio.closed) attempt.audio.close(retryAudio);
                 if (attempt.binding) {
                     try {
                         const nativeClosed = !attempt.player || attempt.player.reset();
                         const snapshot = JSON.parse(attempt.binding.core.desktopSnapshot());
-                        if (nativeClosed && !attempt.configuring && !snapshot.quarantined
+                        if (nativeClosed && (!attempt.audio || attempt.audio.closed)
+                            && !attempt.configuring && !snapshot.quarantined
                             && snapshot.retainedDecoders === 0 && snapshot.inflightFrames === 0) {
                             attempt.binding.core.free();
                             attempt.binding = null;
@@ -588,7 +745,8 @@
             } finally { attempt.cleaning = false; }
             // Native decoder and transport disposal are independent receipts.
             // Free the WASM owner promptly, but never forget closing sockets.
-            if (!attempt.binding && !attempt.cursor && !attempt.configuring && attempt.canvasCleared
+            if (!attempt.binding && !attempt.cursor && !attempt.configuring
+                && (!attempt.audio || attempt.audio.closed) && attempt.canvasCleared
                 && attempt.sockets.size === 0 && this.retiredAttempt === attempt) {
                 this.retiredAttempt = null;
             }
@@ -633,9 +791,10 @@
             this.connectionAttempt = null;
             this.controlSocket = null;
             this.videoSocket = null;
+            this.audioSocket = null;
             this.closed = true;
             if (!attempt) {
-                this._cleanupAttempt(this.retiredAttempt);
+                this._cleanupAttempt(this.retiredAttempt, true);
                 return;
             }
             // Publish the original cleanup owner before any native or abort
@@ -648,6 +807,7 @@
                     if (attempt.token !== null) attempt.binding.core.disconnect(attempt.token);
                 } catch (_) {}
             }
+            if (attempt.audio) attempt.audio.close();
             // Stop pending presentation before touching the bitmap. Native
             // decoder disposal may remain pending independently of this clear.
             if (attempt.player) {

@@ -13,6 +13,10 @@ impl Observation {
             .map_err(browser_error)
     }
 
+    pub(super) const fn local_deadline_us(&self) -> Option<u64> {
+        self.0.local_deadline_us()
+    }
+
     pub(super) fn check(&mut self, clock: Option<ClockCorrelation>, now: u64) -> Result<(), Error> {
         self.0.check(clock, now).map_err(browser_error)
     }

@@ -68,7 +68,8 @@ impl Attribution {
 fn features(selected: &Selection) -> Features {
     [
         (
-            fr_wire::audio_control::downlink_selected(selected),
+            fr_wire::audio_control::downlink_selected(selected)
+                || fr_wire::negotiation::browser::audio::selected(selected),
             Features::PLAYBACK,
         ),
         (
@@ -221,4 +222,23 @@ mod tests {
             Features::CLIPBOARD.with(Features::MICROPHONE)
         );
     }
+
+    #[test]
+    fn browser_playback_is_disclosed_only_after_both_peers_select_it() {
+        use fr_wire::negotiation::browser;
+        let plain = browser::offer(browser::limits());
+        let playback = browser::audio::with_playback(plain.clone()).unwrap();
+        let choose = |host: &Offer, viewer: &Offer| {
+            let intersection = browser::intersect(host, viewer).unwrap();
+            browser::check_host(viewer, &intersection).unwrap();
+            let selected = browser::select(&intersection).unwrap();
+            browser::check_selection(&selected, viewer).unwrap();
+            selected
+        };
+        assert_eq!(features(&choose(&playback, &plain)), Features::NONE);
+        assert_eq!(features(&choose(&plain, &playback)), Features::NONE);
+        assert_eq!(features(&choose(&playback, &playback)), Features::PLAYBACK);
+        assert!(!features(&choose(&playback, &playback)).contains(Features::MICROPHONE));
+    }
+
 }

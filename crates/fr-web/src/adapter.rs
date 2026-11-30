@@ -19,7 +19,9 @@ use fr_wire::{
 };
 use serde::{Deserialize, Serialize};
 
-pub const BROWSER_ABI_VERSION: u32 = 6;
+mod audio;
+
+pub const BROWSER_ABI_VERSION: u32 = 7;
 pub const MAX_BOOTSTRAP_BYTES: usize = 4096;
 /// Incoming cursor shapes share the bounded control WSS under their own
 /// selected capability. Handshake and outgoing authority records stay small.
@@ -66,6 +68,7 @@ pub enum BrowserAdapterError {
     RecoveryExpired,
     RecoveryLimit,
     MediaCleanup,
+    AudioCleanup,
     QueueFull,
 }
 
@@ -95,6 +98,7 @@ impl BrowserAdapterError {
             Self::RecoveryExpired => "browser_recovery_expired",
             Self::RecoveryLimit => "browser_recovery_limit",
             Self::MediaCleanup => "browser_media_cleanup_incomplete",
+            Self::AudioCleanup => "browser_audio_cleanup_incomplete",
             Self::QueueFull => "browser_media_capacity",
         }
     }
@@ -202,6 +206,8 @@ pub struct BrowserAdapterSnapshot {
 pub struct BrowserConnectionAdapter {
     core: BrowserSessionCore,
     desktop: Option<crate::desktop::DesktopSession>,
+    audio: crate::audio::AudioOwner,
+    audio_attempt: Option<BrowserAttempt>,
     last_attempt: u32,
     attempt: Option<BrowserAttempt>,
     phase: Phase,
@@ -224,6 +230,8 @@ impl BrowserConnectionAdapter {
         Self {
             core: BrowserSessionCore::new(TRANSPORT, ProtocolLimits::ABSOLUTE),
             desktop: None,
+            audio: crate::audio::AudioOwner::default(),
+            audio_attempt: None,
             last_attempt: 0,
             attempt: None,
             phase: Phase::Disconnected,
@@ -255,6 +263,9 @@ impl BrowserConnectionAdapter {
             return self.fail(BrowserAdapterError::InvalidClock);
         };
         self.retire(Phase::Closed, None);
+        if !self.audio.cleanup_complete() {
+            return self.fail(BrowserAdapterError::AudioCleanup);
+        }
         if self.core.begin_connect(now_us).is_err() {
             return self.fail(BrowserAdapterError::InvalidState);
         }
@@ -262,6 +273,8 @@ impl BrowserConnectionAdapter {
         let attempt = BrowserAttempt(serial);
         self.last_attempt = serial;
         self.attempt = Some(attempt);
+        self.audio = crate::audio::AudioOwner::default();
+        self.audio_attempt = Some(attempt);
         self.phase = Phase::Bootstrapping;
         self.role = role;
         self.started_us = now_us;
@@ -348,6 +361,10 @@ impl BrowserConnectionAdapter {
         };
         let mut offer = browser::offer(ProtocolLimits::ABSOLUTE);
         offer.role = self.role.wire();
+        if self.audio.requested() {
+            offer = browser::audio::with_playback(offer)
+                .map_err(|_| BrowserAdapterError::InvalidRole)?;
+        }
         self.desktop = Some(crate::desktop::DesktopSession::new(offer.clone()));
         let Ok(hello) = browser::Hello::new(offer, nonce) else {
             return self.fail(BrowserAdapterError::Encoding);
@@ -414,6 +431,14 @@ impl BrowserConnectionAdapter {
             self.retire(Phase::Refused, Some(code));
             return Ok(code);
         }
+        if kind == Kind::ChannelTicket && bytes.len() == browser::audio::GRANT_RECORD_BYTES {
+            // Optional audio has its own complete role-specific schema. A bad
+            // audio grant retires only that direction and never creates media.
+            let result = self.audio_authority(attempt, now_us)
+                .and_then(|auth| self.audio.grant(bytes, &auth, now_us));
+            if let Err(error) = result { self.audio.stop(error); }
+            return Ok("");
+        }
         let result = self
             .desktop
             .as_mut()
@@ -421,6 +446,11 @@ impl BrowserConnectionAdapter {
             .receive_control(&mut self.core, bytes, now_us);
         match result {
             Ok(()) => {
+                if kind == Kind::HostCapabilities
+                    && let Some(selection) = self.desktop.as_ref().and_then(crate::desktop::DesktopSession::selection)
+                {
+                    self.audio.negotiate(selection);
+                }
                 if kind == Kind::ApprovalRequired {
                     // check_current above enforced the original negotiation
                     // deadline before this single positively negotiated notice.
@@ -913,6 +943,7 @@ impl BrowserConnectionAdapter {
     fn retire(&mut self, phase: Phase, refusal_code: Option<&'static str>) {
         self.attempt = None;
         self.nonce = None;
+        self.audio.stop(crate::audio::AudioError::Session);
         self.core.close();
         if let Some(desktop) = self.desktop.as_mut() {
             desktop.close(&mut self.core);

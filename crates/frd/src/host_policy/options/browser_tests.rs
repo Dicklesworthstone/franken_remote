@@ -99,11 +99,10 @@ fn login_and_visible_stop_are_required_independently() {
 
 #[test]
 fn every_unimplemented_effect_is_refused_instead_of_silently_ignored() {
-    let changes: [fn(&mut RunOptions); 11] = [
+    let changes: [fn(&mut RunOptions); 10] = [
         |o| o.input_agent = Some(PathBuf::from("/usr/libexec/fr-input-agent")),
         |o| o.control = true,
         |o| o.clipboard = true,
-        |o| o.audio = true,
         |o| o.microphone = true,
         |o| o.files = Some(PathBuf::from("/private/drop")),
         |o| o.send.push(PathBuf::from("/private/file")),
@@ -139,4 +138,16 @@ fn native_profile_keeps_its_existing_approval_and_feature_owners() {
     options.control = true;
     options.audio = true;
     assert_eq!(code(&options, Approval::Local, false), None);
+}
+
+#[test]
+fn browser_playback_requires_explicit_local_enable_and_keeps_approval() {
+    let mut options = selected();
+    assert!(!options.audio);
+    options.audio = true;
+    assert_eq!(code(&options, Approval::None, true), None);
+    assert_eq!(code(&options, Approval::Local, true), None);
+    assert_eq!(code(&options, Approval::Local, false), Some("browser_client_unavailable"));
+    options.microphone = true;
+    assert_eq!(code(&options, Approval::Local, true), Some("browser_feature_unsupported"));
 }

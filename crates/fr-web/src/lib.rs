@@ -22,6 +22,7 @@
 //!   and require fresh usable-view evidence before control may be requested again.
 
 pub mod adapter;
+pub mod audio;
 pub mod credit;
 mod desktop;
 pub mod hevc;

@@ -19,6 +19,9 @@
     const viewNotice = element("view-notice");
     let viewState = { ready: false, mode: "fit" };
     const btnDisconnect = element("btn-disconnect");
+    const wantAudio = element("enable-host-audio");
+    const stopAudio = element("btn-stop-audio");
+    const hostAudioStatus = element("host-audio-status");
     const elDisplayPicker = element("display-picker");
     const elDisplayOptions = element("display-options");
     let connectionAttempt = null;
@@ -119,7 +122,8 @@
     }
 
     function buttons() {
-        btnConnect.disabled = connecting;
+        btnConnect.disabled = connecting || !!audioProbe?.busy;
+        wantAudio.disabled = connecting;
         btnProbe.disabled = connecting || !probe || probe.busy || !!audioProbe?.busy;
         btnAudioProbe.disabled = connecting || !audioProbe || !!probe?.busy;
         btnDisconnect.disabled = !connecting;
@@ -217,6 +221,22 @@
 
     const client = new global.FrankenWss.FrankenWssClient({
         onState: project,
+        onAudioState: (state) => {
+            const messages = {
+                browser_audio_unavailable: "This browser has no supported Opus playback path.",
+                browser_audio_not_offered: "Host audio is disabled. Enable audio on the host before connecting.",
+                browser_audio_gesture_required: "The browser did not allow audio playback.",
+                browser_audio_decoder_unsupported: "This browser cannot decode the host's Opus audio.",
+                browser_audio_user_stopped: "Host audio stopped. Connect again to enable it for a new session.",
+                browser_audio_cleanup_incomplete: "Audio cleanup is pending. Reconnect stays blocked until it completes.",
+            };
+            hostAudioStatus.textContent = !state.requested ? "Host audio is off."
+                : state.refusal_code ? messages[state.refusal_code] || "Host audio stopped (" + state.refusal_code + "). Desktop viewing can continue."
+                    : state.state_label === "ready" || state.state_label === "playing" || state.state_label === "streaming"
+                        ? "Host audio is enabled."
+                        : "Preparing host audio…";
+            stopAudio.disabled = !state.requested || state.state_label === "stopped" || state.state_label === "disabled";
+        },
         onClosed: (reason) => closeConnection(reason),
         onRefused: (error) => {
             closeConnection(error.code, "Refused");
@@ -230,6 +250,8 @@
         if (original) viewport.end(original);
         connecting = false;
         viewing = false;
+        stopAudio.disabled = true;
+        hostAudioStatus.textContent = "Host audio is off.";
         client.disconnect(reason);
         clearRefusal();
         clearDisplayPicker();
@@ -251,7 +273,7 @@
         badge(elConnection, "Connecting...", "badge-neutral");
         buttons();
         try {
-            await client.connect("observer");
+            await client.connect("observer", { audio: wantAudio.checked });
             if (connectionAttempt !== attempt || client.closed) return;
             // Only the Rust owner's subsequent state can authorize observation.
             badge(elConnection, "Awaiting session authorization", "badge-neutral");
@@ -263,6 +285,7 @@
     });
 
     btnDisconnect.addEventListener("click", () => closeConnection("user_requested"));
+    stopAudio.addEventListener("click", () => client.stopAudio());
     btnFit.addEventListener("click", () => viewport.setMode("fit"));
     btnPixels.addEventListener("click", () => viewport.setMode("pixels"));
     btnFullscreen.addEventListener("click", () => viewport.toggleFullscreen());

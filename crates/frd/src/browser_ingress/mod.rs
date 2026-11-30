@@ -187,6 +187,16 @@ impl BrowserIngress {
         self
     }
 
+    /// Advertise playback only for the operator's explicit original audio
+    /// profile. The factory must retain that profile for the selected session.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn with_desktop_audio(mut self) -> Self {
+        if let Some(desktop) = self.desktop.as_mut() {
+            desktop.enable_audio();
+        }
+        self
+    }
+
     /// The installed run's original policy requires device-attributed consent.
     /// No peer/bootstrap field can select or weaken this requirement.
     #[cfg(target_os = "linux")]
@@ -534,6 +544,19 @@ impl BrowserIngress {
                     ),
                 )
                 .await
+            }
+            "/ws/audio-down" => {
+                #[cfg(target_os = "linux")]
+                if self.desktop.is_some()
+                    && let Some((peer, _)) = verified
+                {
+                    return desktop::serve_audio(self, &mut stream, &req, &metadata, peer, sni)
+                        .await;
+                }
+                bounded_startup(
+                    first_message_auth_duration().min(self.startup_budget()),
+                    self.handle_ws_auxiliary(&mut stream, &req, &metadata, sni, WssChannelRole::Audio),
+                ).await
             }
             "/ws/audio" => {
                 bounded_startup(

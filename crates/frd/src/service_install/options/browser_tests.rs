@@ -199,13 +199,13 @@ fn browser_service_refuses_missing_lifecycle_and_unsupported_effects() {
     missing_indicator.observation_indicator = None;
     let mut input = emitted(&options);
     input.input_agent = Some(PathBuf::from("/usr/libexec/fr-input-agent"));
-    let mut audio = emitted(&options);
-    audio.audio = true;
+    let mut microphone = emitted(&options);
+    microphone.microphone = true;
     for (profile, expected) in [
         (missing_session, "browser_session_monitor_required"),
         (missing_indicator, "browser_indicator_required"),
         (input, "browser_feature_unsupported"),
-        (audio, "browser_feature_unsupported"),
+        (microphone, "browser_feature_unsupported"),
     ] {
         assert!(matches!(
             options.validate_browser_run(&profile, true),
@@ -257,4 +257,16 @@ fn port_preflight_checks_tcp_for_browser_and_udp_for_native() {
         drop(tcp);
         assert!(probe_port(ServiceListener::Browser, udp_port).is_ok());
     }
+}
+
+#[test]
+fn browser_service_retains_explicit_playback_without_enabling_microphone() {
+    let mut options = options();
+    options.approval_mode = "local".into();
+    options.run_args.push("--audio".into());
+    let run = emitted(&options);
+    assert!(run.audio);
+    assert!(!run.microphone);
+    assert_eq!(run.approval, Some(Approval::Local));
+    assert_eq!(options.validate_browser_run(&run, true), Ok(()));
 }

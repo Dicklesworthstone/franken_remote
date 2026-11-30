@@ -202,6 +202,24 @@ impl DesktopSession {
             terminal_error: None,
         }
     }
+    pub(crate) fn selection(&self) -> Option<&Selection> {
+        self.selected.as_ref()
+    }
+    pub(crate) fn audio_authority(
+        &mut self, core: &mut BrowserSessionCore, now: u64,
+    ) -> Result<crate::audio::Authority, Error> {
+        self.check_observation(core, now)?;
+        let clock = core.correlation(now).ok_or(Error::InvalidClock)?;
+        let observation_until = self.observation.as_ref()
+            .and_then(Observation::local_deadline_us).ok_or(Error::InvalidClock)?;
+        Ok(crate::audio::Authority {
+            parent: self.parent()?,
+            limits: self.limits(),
+            clock,
+            observation_until,
+            video_binding: self.descriptor.map(|d| d.binding.parent.id),
+        })
+    }
     pub fn control_binding(&self) -> u32 {
         self.binding.map_or(0, |b| b.id)
     }

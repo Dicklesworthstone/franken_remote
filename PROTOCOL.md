@@ -69,7 +69,10 @@ The implemented view-only `browser-video-wss` v1 subset uses separate control
 and video WSS sockets with canonical media records and original receiver credit;
 its exact attachment and bounds are in
 [PROTOCOL_BROWSER_WSS.md](PROTOCOL_BROWSER_WSS.md). It does not select or qualify
-HTTP/3 WebTransport, browser input, or audio.
+HTTP/3 WebTransport or browser input. The independent optional
+`browser-audio-wss` v1 extension in that document adds explicit host playback
+on its own ticketed, credited WSS connection; it does not enable microphone
+capture.
 
 ## 2. Framing and primitive representation
 

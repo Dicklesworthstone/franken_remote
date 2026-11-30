@@ -429,7 +429,6 @@ impl RunOptions {
                 self.input_agent.is_some()
                     || self.control
                     || self.clipboard
-                    || self.audio
                     || self.microphone
                     || self.files.is_some()
                     || !self.send.is_empty()
@@ -438,7 +437,7 @@ impl RunOptions {
                     || self.sync_destination.is_some()
                     || self.directory,
                 "browser_feature_unsupported",
-                "The browser desktop is view-only; control, clipboard, audio, files and directory options are unavailable in this profile.",
+                "The browser desktop supports viewing and explicitly enabled playback audio; control, clipboard, microphone, files and directory options are unavailable in this profile.",
             ),
             (
                 self.headless || self.logind_session.is_none(),
