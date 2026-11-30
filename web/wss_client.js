@@ -39,6 +39,7 @@
             browser_video_too_large: "The host media record exceeded the negotiated limit.",
             browser_transport_congested: "The browser control connection could not remain responsive.",
             browser_canvas_unavailable: "The desktop canvas is unavailable.",
+            browser_canvas_cleanup_incomplete: "The browser has not cleared the previous desktop. Reload this page before reconnecting.",
         };
         const error = new Error(descriptions[code] || "Browser session refused (" + code + ").");
         error.code = code;
@@ -188,7 +189,9 @@
             this.disconnect();
             if (this.retiredAttempt) {
                 throw failure(this.retiredAttempt.sockets.size
-                    ? "browser_transport_cleanup_incomplete" : "browser_media_cleanup_incomplete");
+                    ? "browser_transport_cleanup_incomplete"
+                    : !this.retiredAttempt.canvasCleared ? "browser_canvas_cleanup_incomplete"
+                        : "browser_media_cleanup_incomplete");
             }
             const attempt = {
                 abort: new global.AbortController(),
@@ -203,6 +206,8 @@
                 player: null, configuring: false, pumping: false, cleaning: false, videoStarted: false,
                 cursor: null, cursorUnavailable: false,
                 sockets: new Set(), retiring: false,
+                canvas: this.canvas, canvasCleared: !this.canvas,
+                canvasHidden: false, canvasVisibility: "",
             };
             this.connectionAttempt = attempt;
             this.closed = false;
@@ -433,7 +438,7 @@
         }
 
         _configurePlayer(attempt) {
-            if (!this._owns(attempt) || attempt.configuring || attempt.player || !this.canvas) {
+            if (!this._owns(attempt) || attempt.configuring || attempt.player || !attempt.canvas) {
                 throw failure("browser_canvas_unavailable");
             }
             const core = attempt.binding.core;
@@ -458,7 +463,7 @@
                     this._state(attempt);
                 } else this._cleanupAttempt(attempt);
             };
-            attempt.player = this.createPlayer(this.canvas, {
+            attempt.player = this.createPlayer(attempt.canvas, {
                 onConfigured: progress,
                 onFirstFrameDecoded: progress,
                 onFramePresented: progress,
@@ -497,11 +502,43 @@
             });
         }
 
+        _clearCanvas(attempt) {
+            if (!attempt || attempt.canvasCleared) return true;
+            if (this.retiredAttempt !== attempt || this._owns(attempt)) return false;
+            const canvas = attempt.canvas;
+            try {
+                // Reassigning the original width clears the complete backing
+                // bitmap, including transformed/clipped or lost 2D contexts.
+                // Keep geometry unchanged; this is no native-frame receipt.
+                const width = canvas.width;
+                if (!Number.isSafeInteger(width) || width < 0) throw new Error("invalid canvas");
+                canvas.width = width;
+                if (canvas.width !== width) throw new Error("canvas reset failed");
+                if (attempt.canvasHidden) canvas.style.visibility = attempt.canvasVisibility;
+                attempt.canvasHidden = false;
+                attempt.canvasCleared = true;
+                return true;
+            } catch (_) {
+                // Hide a failed reset and retain this original cleanup slot.
+                // Neither a hide nor its failure proves bitmap disposal, even
+                // if the decoder, sockets and WASM owner are already disposed.
+                try {
+                    if (!attempt.canvasHidden) {
+                        attempt.canvasVisibility = canvas.style.visibility || "";
+                        attempt.canvasHidden = true;
+                    }
+                    canvas.style.visibility = "hidden";
+                } catch (_) {}
+                return false;
+            }
+        }
+
         _cleanupAttempt(attempt) {
             if (!attempt || attempt.cleaning || attempt.retiring || this._owns(attempt)
                 || this.retiredAttempt !== attempt) return;
             attempt.cleaning = true;
             try {
+                this._clearCanvas(attempt);
                 for (const socket of attempt.sockets) {
                     // Retire all data callbacks immediately; the sole remaining
                     // callback only acknowledges this exact native socket close.
@@ -537,7 +574,7 @@
             } finally { attempt.cleaning = false; }
             // Native decoder and transport disposal are independent receipts.
             // Free the WASM owner promptly, but never forget closing sockets.
-            if (!attempt.binding && !attempt.cursor && !attempt.configuring
+            if (!attempt.binding && !attempt.cursor && !attempt.configuring && attempt.canvasCleared
                 && attempt.sockets.size === 0 && this.retiredAttempt === attempt) {
                 this.retiredAttempt = null;
             }
@@ -597,6 +634,12 @@
                     if (attempt.token !== null) attempt.binding.core.disconnect(attempt.token);
                 } catch (_) {}
             }
+            // Stop pending presentation before touching the bitmap. Native
+            // decoder disposal may remain pending independently of this clear.
+            if (attempt.player) {
+                try { attempt.player.setVisible(false); } catch (_) {}
+            }
+            this._clearCanvas(attempt);
             attempt.abort.abort();
             if (attempt.timer !== null) global.clearInterval(attempt.timer);
             if (attempt.loadingTimer !== null) global.clearTimeout(attempt.loadingTimer);

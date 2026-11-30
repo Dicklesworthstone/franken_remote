@@ -91,7 +91,7 @@ function harness() {
         reset() { return !pending; },
     };
     const client = new global.FrankenWss.FrankenWssClient({}, {
-        canvas: {}, nowMs: () => 10,
+        canvas: { width: 300, height: 150, style: {} }, nowMs: () => 10,
         createAdapter: async () => { allocated += 1; return {
             core, maxBootstrapBytes: 4096, maxControlRecordBytes: 4096, maxVideoRecordBytes: 65536,
         }; },

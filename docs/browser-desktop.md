@@ -160,6 +160,15 @@ confirmed decoder cleanup can free its Rust owner while transport cleanup is
 pending, and confirmed socket closure cannot bypass outstanding media cleanup.
 Late callbacks acknowledge only their own original resources.
 
+When the original observation ends, the browser also clears its original
+desktop canvas before waiting for native socket or decoder cleanup. This
+applies to explicit disconnect and terminal host/lifecycle/refusal paths.
+Clearing the bitmap preserves its dimensions and is independent of decoder,
+frame and socket disposal receipts. If native clearing fails, the canvas is
+hidden and its cleanup owner remains retained; reconnect cannot reuse it until
+clearing is positively completed. A late callback from an old connection
+cannot clear a replacement connection's display.
+
 ## Video bounds
 
 The negotiated `browser-video-wss` version 1 capability defines this layout. The video lane admits canonical records no larger than 64 KiB. Its outstanding budget is at most 2 MiB and four pictures. Before the first fragment, the host charges the entire access unit plus the shared bounded bookkeeping reserve; the charge is `3 * encoded_bytes + 4096`, limiting a single encoded access unit to 697,685 bytes. The charge covers the overlapping compressed copies during receive, WASM conversion and WebCodecs submission.
@@ -216,8 +225,9 @@ hosting, and HTTP/3 WebTransport are not provided by this profile. Requested
 incompatible host flags receive explicit refusals before startup. Other host
 operating systems are refused by the browser entry point.
 
-The exact pinned release WASM package and matching generated glue pass all
-**166 package tests**, including desktop handshake, real HEVC admission,
+The last compiled release-WASM qualification on 2026-11-28 used the exact
+pinned package and matching generated glue and passed **166 package tests**,
+including desktop handshake, real HEVC admission,
 delayed decode/presentation, original resource credit, local approval,
 display selection, confirmed cursors and 13 recovery regressions. Recovery
 coverage includes positive original disposal, late callbacks, deadline expiry,
@@ -229,5 +239,16 @@ The wire suite passes 375 tests, and strict all-target wire and media Clippy
 also pass. Native WebCodecs handles and browser I/O in the package tests are
 explicitly simulated; these results do not establish real browser/OS/GPU,
 physical consent UI or live tailnet qualification.
+
+The 2026-11-30 browser JavaScript changes add bounded socket disposal,
+Fit/Actual pixels with local pan and shared fullscreen, retryable cursor
+cleanup, and terminal desktop-bitmap disposal. All **101 affected source tests**
+pass in an explicitly adapted V8 runner, including 42 new cases. The original
+socket slice also passed its then-current 71-test suite under actual Node.
+The adapted runner simulates Node/DOM/native boundaries; it does not establish
+real browser behavior. The generated-WASM package has not been rebuilt or
+rerun for these later JavaScript changes because the executor became
+unavailable. Chrome/Safari pixel mapping, native fullscreen, canvas disposal
+and live socket timing remain separate qualification work.
 
 The new real TLS/admission tests and host session regressions remain unexecuted: native compilation was killed inside the pinned Asupersync dependency before project diagnostics, including a single-threaded metadata-only attempt. Chrome/Safari rows and a real second-machine tailnet session remain unqualified until their actual runs and evidence are recorded.

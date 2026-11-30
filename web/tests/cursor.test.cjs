@@ -23,6 +23,8 @@ function dom(window = {}) {
     const parent = node();
     parent.getBoundingClientRect = () => ({ left: 100, top: 200, width: 1000, height: 800 });
     const viewport = node();
+    viewport.width = 320;
+    viewport.height = 240;
     let rect = { left: 150, top: 250, width: 640, height: 480 };
     viewport.getBoundingClientRect = () => rect;
     parent.appendChild(viewport);

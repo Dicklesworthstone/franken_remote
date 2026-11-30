@@ -1,5 +1,35 @@
 # Implementation status
 
+## Clear the original browser desktop when observation ends (2026-11-30)
+
+Terminal browser disconnect now fences the original Rust authority, stops
+pending presentation and clears that connection's exact desktop bitmap before
+waiting for native decoder or socket disposal. Host refusal/revocation, expiry,
+transport loss, explicit disconnect and terminal page lifecycle use the same
+path. The clear preserves canvas dimensions and does not manufacture decoder,
+frame, cursor or socket disposal receipts. Mere freshness loss and local
+Fit/pan changes do not erase the display.
+
+A failed native reset attempts to hide the original canvas and keeps its
+cleanup slot even after the Rust owner and sockets have been disposed.
+`browser_canvas_cleanup_incomplete` blocks reconnect until clearing and
+visibility restoration succeed. Failed hiding cannot skip the other cleanup.
+Original owner checks keep delayed configuration, VideoFrames, animation
+callbacks and old close receipts from repainting the retired desktop or
+erasing a replacement's view.
+
+Validation: **101/101 affected exact-source JavaScript tests** pass in the
+explicitly adapted V8 runner, including twelve new pixel-bearing disposal
+regressions and the prior bootstrap, transport, desktop, socket, cursor,
+viewport, HEVC-configuration and Opus suites. Actual production player
+callbacks are exercised with simulated native boundaries. Independent source
+review found no blocker; JavaScript syntax and whitespace checks pass. The
+package recipe includes the new suite. Native Node, generated-WASM,
+Rust/Clippy/UBS, browser/GPU and live host qualification remain unexecuted for
+this slice after the executor outage. The preceding socket slice's actual
+71-test Node run remains separately recorded below.
+Tracking: `fr-browser-terminal-canvas-g4t8`.
+
 ## Browser native-pixel viewing and shared fullscreen (2026-11-30)
 
 The installed browser desktop now offers Fit and Actual pixels after the
