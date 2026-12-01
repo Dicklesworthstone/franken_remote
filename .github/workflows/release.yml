@@ -98,6 +98,8 @@ jobs:
     continue-on-error: ${{ matrix.optional }}
     # Fat LTO with one codegen unit, on 4-core hosted runners.
     timeout-minutes: 240
+    env:
+      FR_WEB_ASSET_DIR: ${{ github.workspace }}/target/browser-bundle
     steps:
       - name: Check out the release commit
         uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11
@@ -108,9 +110,9 @@ jobs:
       - name: Install build packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libpipewire-0.3-dev libavcodec-dev libavutil-dev libswscale-dev libx11-dev libxcb-render0-dev libxcb1-dev libx11-xcb1 libxtst6 libxi6 libxdamage1 libxrandr2 libxfixes3 libxcursor1 libopus0 libpulse0
-      - name: Build frd
-        run: cargo build --release --locked -p frd --bin frd
+          sudo apt-get install -y build-essential pkg-config nodejs libpipewire-0.3-dev libavcodec-dev libavutil-dev libswscale-dev libx11-dev libxcb-render0-dev libxcb1-dev libx11-xcb1 libxtst6 libxi6 libxdamage1 libxrandr2 libxfixes3 libxcursor1 libopus0 libpulse0
+      - name: Build frd with the tested browser package
+        run: node scripts/build-browser-host.cjs --install-tools "$FR_WEB_ASSET_DIR"
       - name: Build the client and helpers
         run: |
           cargo build --release --locked -p fr-native \

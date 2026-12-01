@@ -1,5 +1,29 @@
 # Implementation status
 
+## Include the browser client in ordinary Linux host builds (2026-12-01)
+
+The Linux release recipe and full Linux source installer now share a browser
+host build command. It builds the pinned Rust/WASM package, runs the existing
+generated-WASM suites, then embeds that exact pair in `frd`. Later native-helper
+builds retain the same asset directory, so rebuilding their `frd` dependency
+cannot replace the browser-enabled binary with an asset-free one.
+
+The exact Cargo.lock `wasm-bindgen` generator is reused or, with explicit build
+tool installation enabled, built in a versioned build cache. A global generator
+is never replaced. `--no-deps` refuses missing tools; client-only builds remain
+independent. Explicit historical refs without the recipe retain their original
+behavior. Package generation/test failure stops installation without a fallback.
+This changes future builds, not existing published release archives or the
+host's opt-in browser-listener configuration.
+
+Validation: all nine production-recipe orchestration cases and six actual
+installer-function cases pass. Compiler/generator subprocesses in those tests
+are recorded substitutes: they prove invocation, version selection, embedding
+environment, and failure propagation, not compilation. Node/Bash syntax and
+release YAML parsing pass. A complete generated-WASM/native package build and
+live browser/tailnet acceptance remain separate pending gates. Tracking:
+`fr-browser-install-bundle-v3rp`.
+
 ## Negotiate a smaller browser video picture from the original display (2026-11-30)
 
 The browser now offers Native resolution (default), up to 1920 × 1080 and up

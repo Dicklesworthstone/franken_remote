@@ -6,6 +6,29 @@ This is the explicitly degraded WSS profile. Session control and video use separ
 
 ## Build and start
 
+Linux release archives built from this revision embed the browser client. A full
+Linux `install.sh --from-source` build follows the same recipe, including when
+`--host` is selected. Client-only installs do not build the browser package or
+need its Node.js/generator tools. Existing published archives are unchanged;
+rebuild or use a release containing this change.
+
+For a direct Linux source build, use Node.js 18 or later and a new output path:
+
+```sh
+node scripts/build-browser-host.cjs --install-tools /absolute/new/browser-bundle
+```
+
+This runs the existing generated-WASM test suites before building the release
+`frd` with its matching bundle. `--install-tools` permits building only the exact
+`wasm-bindgen` CLI pinned in `Cargo.lock`, cached below `CARGO_TARGET_DIR`; it does
+not replace a global generator. Omit it to require an already available matching
+generator. The installer's `--no-deps` likewise forbids installing that tool.
+A package, generator or test failure stops the host build; it never silently
+falls back to a browser-disabled host. Hosting remains explicitly enabled with
+`--browser-port` and the existing Tailscale/session permissions.
+
+The lower-level two-command build remains available:
+
 Build the browser package with the repository's pinned nightly (`nightly-2026-08-31`) and the matching `wasm-bindgen` generator (`0.2.128`). The existing `scripts/build-web.cjs` recipe generates the self-hosted bundle. Its `fr_web.js` and `fr_web_bg.wasm` must come from the same build. The connection ABI is **8**; the local media-probe ABI remains **1**.
 
 Use a new output directory; the build recipe preserves existing bundles. It builds the actual WASM module and runs the generated-WASM integration suites:

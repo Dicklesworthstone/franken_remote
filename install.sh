@@ -263,6 +263,8 @@ Selection:
 
   Linux source builds include playback and microphone helpers. Microphone
   forwarding still needs an explicit source, local Allow/Talk and host enable.
+  Linux host source builds also embed the tested browser client. Node.js and
+  the pinned wasm-bindgen CLI are build tools, not installed runtime services.
 
 Host setup:
   --host              Register this machine as a host: a per-user LaunchAgent on
@@ -641,6 +643,7 @@ linux_packages() {
     zypper:build) echo "gcc gcc-c++ make pkg-config git curl python3 pipewire-devel ffmpeg-devel libX11-devel libxcb-devel libXtst6 libXi6 libXdamage1 libXrandr2 libXfixes3 libXcursor1 libopus0 libpulse0" ;;
     zypper:runtime) echo "pipewire libX11-6 libX11-xcb1 libxcb1 libXtst6 libXi6 libXdamage1 libXrandr2 libXfixes3 libXcursor1 libopus0 libpulse0" ;;
     zypper:host) echo "nftables xorg-x11-server-Xvfb xauth python3" ;;
+    apt:browser|dnf:browser|pacman:browser|zypper:browser) echo "nodejs" ;;
     *) echo "" ;;
   esac
 }
@@ -1094,6 +1097,28 @@ run_cargo() {
   fi
 }
 
+build_browser_host() {
+  local output="$1" args=("$SRC_DIR/scripts/build-browser-host.cjs")
+  if ! command -v node >/dev/null 2>&1 || ! node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 18 ? 0 : 1)'; then
+    install_linux_packages browser || die "Linux browser hosting needs Node.js 18 or later to build and test its client"
+  fi
+  command -v node >/dev/null 2>&1 || die "Node.js is required for the browser client build"
+  node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 18 ? 0 : 1)' ||
+    die "Linux browser hosting needs Node.js 18 or later"
+  # --no-deps may reuse an exact installed/cached generator, but never installs
+  # one. The recipe keeps any new CLI under the build cache, not ~/.cargo/bin.
+  if [ "$NO_DEPS" -eq 0 ]; then args+=(--install-tools); fi
+  args+=("$output")
+  if [ "$QUIET" -eq 1 ]; then
+    (cd "$SRC_DIR" && node "${args[@]}") >>"$CACHE_DIR/build.log" 2>&1 || {
+      err "Browser host build failed; see $CACHE_DIR/build.log"
+      return 1
+    }
+  else
+    (cd "$SRC_DIR" && node "${args[@]}")
+  fi
+}
+
 build_from_source() {
   local ref
   ref=$(source_ref)
@@ -1135,12 +1160,25 @@ build_from_source() {
   else
     local features="linux-desktop,linux-displays,linux-input-monitors,linux-input-agent,linux-clipboard,linux-audio,linux-microphone,linux-session-monitor"
     local bins=(--bin fr --bin fr-media-worker --bin fr-opus-worker --bin fr-audio-worker)
+    local browser_bundle=""
     if [ "$CLIENT_ONLY" -eq 0 ]; then
       features+=",linux-microphone-playout"
       bins+=(--bin fr-input-agent --bin fr-session-monitor --bin fr-microphone-worker --bin fr-observation-indicator)
-      run_cargo build --release --locked -p frd --bin frd
+      if [ -f "$SRC_DIR/scripts/build-browser-host.cjs" ]; then
+        # This installation owns a new output directory. Never reuse an older
+        # commit's pair, or fall back to a host without assets after a failure.
+        browser_bundle="$TMP/browser-bundle"
+        build_browser_host "$browser_bundle" || return 1
+      else
+        # An explicitly selected historical ref keeps its original build path.
+        run_cargo build --release --locked -p frd --bin frd
+      fi
     fi
-    run_cargo build --release --locked -p fr-native --features "$features" "${bins[@]}"
+    if [ -n "$browser_bundle" ]; then
+      FR_WEB_ASSET_DIR="$browser_bundle" run_cargo build --release --locked -p fr-native --features "$features" "${bins[@]}"
+    else
+      run_cargo build --release --locked -p fr-native --features "$features" "${bins[@]}"
+    fi
     # Source builds requested these helpers explicitly; require them at install.
     # A failed release-library check may already have added them to the list.
     local helpers=(fr-audio-worker) helper
