@@ -8,6 +8,7 @@ struct MachinePickerView: View {
     @EnvironmentObject private var settings: AppSettings
     @State private var editing: HostEditor.Target?
     @State private var showSettings = false
+    @State private var showSetup = false
     @State private var showReceivedFiles = false
     @State private var confirmReceiving = false
     @State private var receiveHost: SavedHost?
@@ -117,6 +118,16 @@ struct MachinePickerView: View {
             .sheet(isPresented: $showSettings) {
                 SettingsView().environmentObject(settings)
             }
+            .sheet(isPresented: $showSetup) {
+                NavigationStack {
+                    HostSetupView()
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("Done") { showSetup = false }
+                            }
+                        }
+                }
+            }
             .sheet(isPresented: $showReceivedFiles) { ReceivedFilesView() }
             .confirmationDialog("Allow files from \(receiveHost?.title ?? receiveMachine?.machine ?? "this host")?", isPresented: $confirmReceiving,
                                 titleVisibility: .visible) {
@@ -138,10 +149,11 @@ struct MachinePickerView: View {
                     ContentUnavailableView {
                         Label("No machines yet", systemImage: "desktopcomputer")
                     } description: {
-                        Text("Add a machine by its MagicDNS name to view and control it.")
+                        Text("Set up the free host on your computer, then add its full Tailscale name here.")
                     } actions: {
                         Button("Add a machine") { editing = .add }
                             .buttonStyle(.borderedProminent)
+                        Button("Set up my computer") { showSetup = true }
                     }
                 }
             }
@@ -163,6 +175,7 @@ struct MachinePickerView: View {
             Section {
                 Text(verbatim: "\(link.name):\(link.port)")
                     .textSelection(.enabled)
+                if let address = link.address { LabeledContent("Tailscale address", value: address) }
                 if let saved, saved.port != link.port {
                     Text(verbatim: "This machine is saved on port \(saved.port). To change its port, edit the saved machine.")
                 } else {
@@ -175,7 +188,7 @@ struct MachinePickerView: View {
                         if let host = store.accept(link) {
                             model.connect(host, control: false)
                         } else {
-                            linkError = "The saved machine changed. Open the link again to review it."
+                            linkError = "This link conflicts with the saved machine. Check the name, port and saved address in Edit machine."
                         }
                     }
                 }
@@ -485,9 +498,13 @@ struct HostEditor: View {
             host.name = endpoint.name
             host.nickname = label.isEmpty ? nil : label
             host.port = port
+            if let route = endpoint.linkAddress, host.name == existing?.name,
+               host.pin.map({ HostStore.pinAddresses($0, name: host.name)?.contains(route) == true }) ?? true {
+                host.linkAddress = route
+            }
             store.update(host)
         } else {
-            store.add(endpoint.name, port: port, nickname: label)
+            store.add(endpoint.name, port: port, nickname: label, linkAddress: endpoint.linkAddress)
         }
         dismiss()
     }

@@ -17,14 +17,28 @@ struct SavedHost: Codable, Identifiable, Equatable, Hashable {
     /// directory existed).
     var direct: Bool?
 
-    /// Only the name and service port are shared.
+    /// User-reviewed route for a single-family host. A saved identity pin has priority.
+    var linkAddress: String?
+
+    var connectionPin: String? {
+        if let pin { return pin }
+        return linkAddress.flatMap(MachineRoute.address).map { "fr-pin-v1 "+name+" "+$0 }
+    }
+
+    /// Forward only the route originally supplied for this host.
     var shareURL: URL? {
         guard port != 0 else { return nil }
-        return URL(string: "fr://\(name):\(port)")
+        return URL(string: "fr://\(name):\(port)" + (usableLinkAddress.map { "?via="+$0 } ?? ""))
     }
 
     /// A direct dial needs the pin it dials.
-    var dialsDirectly: Bool { direct == true && pin != nil }
+    private var usableLinkAddress: String? {
+        guard let address = linkAddress.flatMap(MachineRoute.address) else { return nil }
+        if let pin, HostStore.pinAddresses(pin, name: name)?.contains(address) != true { return nil }
+        return address
+    }
+
+    var dialsDirectly: Bool { (direct == true && pin != nil) || usableLinkAddress != nil }
 
     /// The machine label of the name (`mac-studio` in
     /// `mac-studio.tail1234.ts.net`).
@@ -41,19 +55,27 @@ struct SavedHost: Codable, Identifiable, Equatable, Hashable {
 struct MachineLink: Equatable {
     let name: String
     let port: UInt16
+    let address: String?
 
     init?(_ url: URL) {
         self.init(text: url.absoluteString)
     }
 
     init?(text raw: String) {
-        guard raw.utf8.count <= 265,
+        guard raw.utf8.count <= 309,
               raw.hasPrefix("fr://") || raw.hasPrefix("frs://"),
               !raw.utf8.contains(0) else { return nil }
+        let parts = raw.components(separatedBy: "?")
+        guard parts.count <= 2 else { return nil }
+        if parts.count == 2 {
+            guard parts[1].hasPrefix("via="),
+                  let route = MachineRoute.address(String(parts[1].dropFirst(4))) else { return nil }
+            address = route
+        } else { address = nil }
         var buffer = [CChar](repeating: 0, count: 254)
         var servicePort: UInt16 = 0
         let valid = buffer.withUnsafeMutableBufferPointer { output in
-            raw.withCString { fr_host_link_parse($0, output.baseAddress, output.count, &servicePort) }
+            parts[0].withCString { fr_host_link_parse($0, output.baseAddress, output.count, &servicePort) }
         }
         guard valid else { return nil }
         name = buffer.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
@@ -67,6 +89,7 @@ struct MachineAddressInput {
     let name: String
     let port: UInt16?
     let portFromLink: Bool
+    let linkAddress: String?
 
     init(_ text: String, portField: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -74,6 +97,7 @@ struct MachineAddressInput {
         name = link?.name ?? HostStore.normalize(trimmed)
         port = link?.port ?? UInt16(portField).flatMap { $0 == 0 ? nil : $0 }
         portFromLink = link != nil
+        linkAddress = link?.address
     }
 }
 
@@ -127,10 +151,10 @@ final class HostStore: ObservableObject {
     }
 
     @discardableResult
-    func add(_ typed: String, port: UInt16, nickname: String? = nil) -> SavedHost? {
+    func add(_ typed: String, port: UInt16, nickname: String? = nil, linkAddress: String? = nil) -> SavedHost? {
         guard problem(with: typed) == nil, port != 0 else { return nil }
         let host = SavedHost(id: UUID(), name: Self.normalize(typed), port: port,
-                             nickname: nickname?.isEmpty == true ? nil : nickname)
+                             nickname: nickname?.isEmpty == true ? nil : nickname, linkAddress: linkAddress.flatMap(MachineRoute.address))
         hosts.append(host)
         save()
         return host
@@ -143,10 +167,16 @@ final class HostStore: ObservableObject {
     /// Resolve again when the user accepts. An existing name keeps its port,
     /// address pin and dialing policy even if the store changed during review.
     func accept(_ link: MachineLink) -> SavedHost? {
-        if let saved = savedHost(for: link) {
-            return saved.port == link.port ? saved : nil
+        if var saved = savedHost(for: link) {
+            guard saved.port == link.port else { return nil }
+            if let address = link.address {
+                if let pin = saved.pin, Self.pinAddresses(pin, name: saved.name)?.contains(address) != true { return nil }
+                saved.linkAddress = address
+                update(saved)
+            }
+            return saved
         }
-        return add(link.name, port: link.port)
+        return add(link.name, port: link.port, linkAddress: link.address)
     }
 
     func update(_ host: SavedHost) {
@@ -154,7 +184,11 @@ final class HostStore: ObservableObject {
               isValidName(host.name), host.port != 0 else { return }
         var updated = host
         // A changed name is a different machine: its old pin does not apply.
-        if hosts[index].name != host.name { updated.pin = nil }
+        if hosts[index].name != host.name {
+            updated.pin = nil
+            updated.direct = nil
+            updated.linkAddress = nil
+        }
         hosts[index] = updated
         save()
     }
@@ -201,6 +235,8 @@ final class HostStore: ObservableObject {
     func forgetPin(_ id: UUID) {
         guard let index = hosts.firstIndex(where: { $0.id == id }) else { return }
         hosts[index].pin = nil
+        hosts[index].direct = nil
+        hosts[index].linkAddress = nil
         save()
     }
 

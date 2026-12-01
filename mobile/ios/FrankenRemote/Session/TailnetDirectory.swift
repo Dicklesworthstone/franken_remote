@@ -21,7 +21,7 @@ struct TailnetDirectory: HostDirectory {
                         pending.finish(String(cString: json))
                     })
                 }
-                if let pin = host.pin {
+                if let pin = host.connectionPin {
                     return pin.withCString { start($0) }
                 }
                 return start(nil)

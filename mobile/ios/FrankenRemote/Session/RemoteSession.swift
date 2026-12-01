@@ -182,7 +182,7 @@ final class RemoteSession: ObservableObject, InputSink {
                     ? fr_session_start_with_upload(&config, UInt32(FR_DISPLAY_CHOOSE), &out)
                     : fr_session_start_with_display(&config, UInt32(FR_DISPLAY_CHOOSE), &out)
             }
-            if let pin = host.pin {
+            if let pin = host.connectionPin {
                 return pin.withCString { start($0) }
             }
             return start(nil)

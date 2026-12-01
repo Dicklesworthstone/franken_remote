@@ -45,6 +45,9 @@ struct SettingsView: View {
                 Section {
                     Toggle("Show session statistics", isOn: $settings.showStats)
                 }
+                Section {
+                    NavigationLink("Set up a computer") { HostSetupView() }
+                }
             }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
