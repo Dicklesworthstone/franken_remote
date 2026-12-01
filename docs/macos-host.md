@@ -13,8 +13,8 @@ On an Apple silicon Mac running macOS 14 or later, use **Set up my computer** in
 
 1. Install the standalone Tailscale app from [Tailscale for Mac](https://tailscale.com/download/mac). Connect the Mac and iPhone or iPad using the same Tailscale account. The network needs [MagicDNS and HTTPS certificates](https://tailscale.com/docs/how-to/set-up-https-certificates).
 2. Open **FrankenRemote Host**. Allow Screen Recording when macOS asks. To use the pointer and keyboard from iOS, select **Allow pointer and keyboard control** and grant Accessibility. Clipboard sharing is a separate choice.
-3. Choose **Start host**, then **Send machine link to iPhone or iPad**. Open that link on iOS and choose **Save and view only**. You can also enter the full machine name shown on the Mac using **Add a machine** on iOS.
-4. Choose **Control** in the iOS app when you want to interact. Use **Stop host** or quit the Mac app to end sharing.
+3. Choose **Start host**, wait for **Listening on port**, then choose **Send machine link to iPhone or iPad**. Open that link on iOS and choose **Save and view only**. You can also enter the full machine name shown on the Mac using **Add a machine** on iOS. Use the port shown on the Mac. If another host already uses 8443, the app selects the next available port; the machine link includes it.
+4. Choose **Control** in the iOS app when you want to interact. Use **Stop host** or quit the Mac app to end this app’s sharing session. An independently installed login service keeps its own settings.
 
 The command-line installation below also supports a host that starts automatically when you log in.
 

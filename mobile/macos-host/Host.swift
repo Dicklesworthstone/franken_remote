@@ -1,16 +1,50 @@
 import AppKit
+import Darwin
 import SwiftUI
 
 private func helper(_ name: String) -> URL {
     Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers").appendingPathComponent(name)
 }
 
+// Probe IPv4 and IPv6 without enabling reuse or listening for packets. Only an
+// actual address-in-use error selects another port. frd still checks the
+// Tailscale interface, admission policy and bind result on the selected port.
+private func portOccupied(_ port: UInt16) -> Bool {
+    var hints = addrinfo()
+    hints.ai_flags = AI_PASSIVE | AI_NUMERICSERV
+    hints.ai_socktype = SOCK_DGRAM
+    hints.ai_protocol = IPPROTO_UDP
+    var addresses: UnsafeMutablePointer<addrinfo>?
+    guard getaddrinfo(nil, String(port), &hints, &addresses) == 0 else { return false }
+    defer { freeaddrinfo(addresses) }
+    var item = addresses
+    while let entry = item {
+        let address = entry.pointee
+        item = address.ai_next
+        let fd = socket(address.ai_family, SOCK_DGRAM, IPPROTO_UDP)
+        guard fd >= 0 else { continue }
+        let result = Darwin.bind(fd, address.ai_addr, address.ai_addrlen)
+        let occupied = result < 0 && errno == EADDRINUSE
+        Darwin.close(fd)
+        if occupied { return true }
+    }
+    return false
+}
+
+private func refusalMessage(_ code: String, port: UInt16) -> String {
+    if code == "listener_failed" {
+        if portOccupied(port) { return "Another service took port "+String(port)+". Choose Start host to try the next available port." }
+        return "The host could not open its listener. Check that Tailscale is connected and try again."
+    }
+    return "Sharing stopped ("+code+"). Check Tailscale and the Mac permissions shown above."
+}
+
 // The window owns one end of a pipe. Closing it (including on a crash) stops
 // only the foreground host this companion launched. No login item is installed.
-private func supervise(control: Bool, clipboard: Bool) -> Int32 {
+private func supervise(control: Bool, clipboard: Bool, port: UInt16) -> Int32 {
     let host = Process()
     host.executableURL = helper("frd")
-    host.arguments = ["run", "--sharing", "own-user", "--approval", "none", "--directory",
+    host.arguments = ["run", "--json", "--port", String(port), "--sharing", "own-user", "--approval", "none", "--directory",
                       "--encoder", "videotoolbox", "--fps", "30", "--bitrate", "8000000"]
     if !clipboard { host.arguments! += ["--no-clipboard"] }
     if control { host.arguments! += ["--input-agent", helper("fr-input-agent").path] }
@@ -33,6 +67,7 @@ private final class HostModel: ObservableObject {
     @Published var shareClipboard = false
     @Published var running = false
     @Published var stopping = false
+    @Published var listeningPort: UInt16?
     @Published var detail = ""
     @Published var machineName = ""
     private var child: Process?
@@ -62,40 +97,64 @@ private final class HostModel: ObservableObject {
 
     func start() {
         guard child == nil, let executable = Bundle.main.executableURL else { return }
+        guard let port = (UInt16(8443)...8452).first(where: { !portOccupied($0) }) else {
+            detail = "Ports 8443 through 8452 are all in use. Close an unused host and try again."
+            return
+        }
         let proc = Process(), pipe = Pipe(), output = Pipe()
         proc.executableURL = executable
-        proc.arguments = [allowControl ? (shareClipboard ? "--supervise-control-clipboard" : "--supervise-control") : "--supervise-view"]
+        proc.arguments = [allowControl ? (shareClipboard ? "--supervise-control-clipboard" : "--supervise-control") : "--supervise-view", String(port)]
         proc.standardInput = pipe
         proc.standardOutput = output
         proc.standardError = output
-        output.fileHandleForReading.readabilityHandler = { [weak self] reader in
-            let bytes = reader.availableData
-            if bytes.isEmpty { reader.readabilityHandler = nil; return }
-            let line = String(decoding: bytes.suffix(1024), as: UTF8.self)
-                .split(whereSeparator: \.isNewline).last.map(String.init) ?? ""
-            Task { @MainActor in
-                guard let self, self.child === proc, !self.stopping, !line.isEmpty else { return }
-                self.detail = line
-            }
-        }
-        proc.terminationHandler = { [weak self] finished in
-            Task { @MainActor in
-                guard let self, self.child === finished else { return }
-                if self.stopping { self.detail = "Sharing stopped." }
-                else if self.detail.isEmpty { self.detail = "Host exited (\(finished.terminationStatus)). Check Tailscale and Mac permissions." }
-                self.child = nil; self.lifeline = nil; self.running = false; self.stopping = false
-            }
-        }
         detail = ""
         do {
             try proc.run()
-            child = proc; lifeline = pipe; running = true
-        } catch { detail = error.localizedDescription }
+        } catch { detail = error.localizedDescription; return }
+        child = proc; lifeline = pipe; running = true
+        // A single reader delivers complete JSON lines before reporting exit.
+        // A short-lived refusal cannot race the process termination callback.
+        Task.detached { [weak self] in
+            do {
+                for try await line in output.fileHandleForReading.bytes.lines {
+                    guard let entry = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else { continue }
+                    let event = entry["event"] as? String
+                    let address = entry["address"] as? String
+                    let refusal = entry["outcome"] as? String == "refusal" ? entry["code"] as? String : nil
+                    await self?.receive(event: event, address: address, refusal: refusal, port: port, from: proc)
+                }
+            } catch { /* The exit status below also covers a closed output pipe. */ }
+            proc.waitUntilExit()
+            await self?.ended(proc)
+        }
+    }
+
+    private func receive(event: String?, address: String?, refusal: String?, port: UInt16, from proc: Process) {
+        guard child === proc, !stopping else { return }
+        if event == "listening", address?.split(separator: ":").last == Substring(String(port)) {
+            listeningPort = port
+            detail = port == 8443 ? "" : "Port 8443 was in use. Send the link below to connect on port "+String(port)+"."
+        } else if let refusal {
+            listeningPort = nil
+            detail = refusalMessage(refusal, port: port)
+        } else if event == "obtaining_certificate" {
+            detail = "Getting this Mac’s Tailscale certificate…"
+        }
+    }
+
+    private func ended(_ proc: Process) {
+        guard child === proc else { return }
+        if stopping || proc.terminationStatus == 0 { detail = "Sharing stopped." }
+        else if detail.isEmpty || listeningPort != nil || detail.hasPrefix("Getting this Mac") {
+            detail = "The host stopped. Check Tailscale and the Mac permissions shown above, then try again."
+        }
+        listeningPort = nil; child = nil; lifeline = nil; running = false; stopping = false
     }
 
     func stop() {
         guard child != nil, !stopping else { return }
         stopping = true
+        listeningPort = nil
         try? lifeline?.fileHandleForWriting.close()
     }
 }
@@ -125,9 +184,7 @@ private struct HostWindow: View {
             }
             if !host.machineName.isEmpty {
                 LabeledContent("Machine name") { Text(host.machineName).textSelection(.enabled) }
-                if let url = URL(string: "fr://" + host.machineName + ":8443") {
-                    ShareLink(item: url.absoluteString) { Label("Send machine link to iPhone or iPad", systemImage: "square.and.arrow.up") }
-                }
+
             } else {
                 Text("In the iOS app, add the full .ts.net name shown in Tailscale for this Mac.").foregroundStyle(.secondary)
             }
@@ -144,9 +201,13 @@ private struct HostWindow: View {
             HStack {
                 Button(host.running ? "Stop host" : "Start host") { if host.running { host.stop() } else { host.start() } }
                     .buttonStyle(.borderedProminent).disabled(host.stopping)
-                Text(host.stopping ? "Stopping…" : host.running ? "Host process is running" : "Host is off")
+                Text(host.stopping ? "Stopping…" : host.listeningPort.map { "Listening on port "+String($0) } ?? (host.running ? "Starting host…" : "This host is off"))
             }
             if !host.detail.isEmpty { Text(host.detail).font(.caption).textSelection(.enabled).lineLimit(4) }
+            if let port = host.listeningPort, !host.machineName.isEmpty,
+               let url = URL(string: "fr://"+host.machineName+":"+String(port)) {
+                ShareLink(item: url.absoluteString) { Label("Send machine link to iPhone or iPad", systemImage: "square.and.arrow.up") }
+            }
         }
         .padding(24).frame(width: 490).fixedSize(horizontal: false, vertical: true)
         .task { await host.refreshName() }
@@ -157,11 +218,14 @@ private struct HostWindow: View {
 private struct FrankenRemoteHostApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     init() {
-        switch CommandLine.arguments.dropFirst().first {
-        case "--supervise-control-clipboard": exit(supervise(control: true, clipboard: true))
-        case "--supervise-control": exit(supervise(control: true, clipboard: false))
-        case "--supervise-view": exit(supervise(control: false, clipboard: false))
-        default: break
+        let arguments = Array(CommandLine.arguments.dropFirst())
+        guard let mode = arguments.first, mode.hasPrefix("--supervise-") else { return }
+        guard arguments.count == 2, let port = UInt16(arguments[1]), (8443...8452).contains(port) else { exit(2) }
+        switch mode {
+        case "--supervise-control-clipboard": exit(supervise(control: true, clipboard: true, port: port))
+        case "--supervise-control": exit(supervise(control: true, clipboard: false, port: port))
+        case "--supervise-view": exit(supervise(control: false, clipboard: false, port: port))
+        default: exit(2)
         }
     }
     var body: some Scene {
