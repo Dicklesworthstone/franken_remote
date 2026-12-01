@@ -8,6 +8,7 @@ struct MachinePickerView: View {
     @EnvironmentObject private var settings: AppSettings
     @State private var editing: HostEditor.Target?
     @State private var showSettings = false
+    @State private var showSetup = false
     @State private var showReceivedFiles = false
     @State private var confirmReceiving = false
     @State private var receiveHost: SavedHost?
@@ -117,6 +118,16 @@ struct MachinePickerView: View {
             .sheet(isPresented: $showSettings) {
                 SettingsView().environmentObject(settings)
             }
+            .sheet(isPresented: $showSetup) {
+                NavigationStack {
+                    HostSetupView()
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("Done") { showSetup = false }
+                            }
+                        }
+                }
+            }
             .sheet(isPresented: $showReceivedFiles) { ReceivedFilesView() }
             .confirmationDialog("Allow files from \(receiveHost?.title ?? receiveMachine?.machine ?? "this host")?", isPresented: $confirmReceiving,
                                 titleVisibility: .visible) {
@@ -138,10 +149,11 @@ struct MachinePickerView: View {
                     ContentUnavailableView {
                         Label("No machines yet", systemImage: "desktopcomputer")
                     } description: {
-                        Text("Add a machine by its MagicDNS name to view and control it.")
+                        Text("Set up the free host on your computer, then add its full Tailscale name here.")
                     } actions: {
                         Button("Add a machine") { editing = .add }
                             .buttonStyle(.borderedProminent)
+                        Button("Set up my computer") { showSetup = true }
                     }
                 }
             }

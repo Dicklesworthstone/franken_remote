@@ -7,7 +7,18 @@ plain-text clipboard sharing with its own local Off panel. It runs as a
 per-user LaunchAgent in your login session: macOS allows screen capture and
 input only there, so there is no system-wide daemon.
 
-## Install
+## Set up the included Mac app
+
+On an Apple silicon Mac running macOS 14 or later, use **Set up my computer** in the iPhone or iPad app to send the Mac installer to yourself. Open the disk image and drag **FrankenRemote Host** into **Applications**. The one-time iOS purchase includes the host.
+
+1. Install the standalone Tailscale app from [Tailscale for Mac](https://tailscale.com/download/mac). Connect the Mac and iPhone or iPad using the same Tailscale account. The network needs [MagicDNS and HTTPS certificates](https://tailscale.com/docs/how-to/set-up-https-certificates).
+2. Open **FrankenRemote Host**. Allow Screen Recording when macOS asks. To use the pointer and keyboard from iOS, select **Allow pointer and keyboard control** and grant Accessibility. Clipboard sharing is a separate choice.
+3. Choose **Start host**, then **Send machine link to iPhone or iPad**. Open that link on iOS and choose **Save and view only**. You can also enter the full machine name shown on the Mac using **Add a machine** on iOS.
+4. Choose **Control** in the iOS app when you want to interact. Use **Stop host** or quit the Mac app to end sharing.
+
+The command-line installation below also supports a host that starts automatically when you log in.
+
+## Install the command-line host
 
 Without a checkout, the one-line installer builds (or, once releases exist,
 downloads) everything on this Mac and registers the same LaunchAgent:
