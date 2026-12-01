@@ -61,8 +61,12 @@ The app is built on exactly those two, plus checks of its own:
 choose **Share machine link**. A link such as `fr://studio.tail1234.ts.net:9443`
 contains the full MagicDNS name and service port. The iPhone and iPad app accepts
 `fr://` and `frs://` and uses the same certificate-checked connection for both.
-Omitting the port selects 8443. Credentials, IP literals, paths, query parameters
-and fragments are refused. The recipient reviews the name and port, then chooses
+Omitting the port selects 8443. A Mac serving a single address family can add
+`?via=` followed by its listening Tailscale address. The receiving app displays
+the address and uses it to reach the named machine after the user accepts.
+TLS still verifies the full machine name, and the host checks the peer through
+Tailscale. A link cannot replace an existing pin. Credentials, IP literals
+as hostnames, paths, other query parameters and fragments are refused. The recipient reviews the name and port, then chooses
 **Save and view only** for a new machine or **View only** for a saved one.
 An existing machine keeps its address pin and dialing policy. A link naming a
 different port requires the user to edit that saved machine separately.

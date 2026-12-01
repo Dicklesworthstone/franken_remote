@@ -59,6 +59,38 @@ final class HostStoreTests: XCTestCase {
         XCTAssertEqual(store().hosts, [host])
     }
 
+    func testFirstLinkUsesTheListeningFamilyWithoutTrustingAnUnverifiedPin() throws {
+        let s = store()
+        let route = "fd7a:115c:a1e0::cafe"
+        let text = "fr://mac.tailtest.ts.net:8444?via="+route
+        let link = try XCTUnwrap(MachineLink(text: text))
+        XCTAssertTrue(s.hosts.isEmpty)
+        XCTAssertEqual(MachineAddressInput(text, portField: "8443").linkAddress, route)
+        let host = try XCTUnwrap(s.accept(link))
+        XCTAssertNil(host.pin)
+        XCTAssertTrue(host.dialsDirectly)
+        XCTAssertEqual(host.connectionPin, "fr-pin-v1 mac.tailtest.ts.net "+route)
+        XCTAssertEqual(host.shareURL.flatMap(MachineLink.init), link)
+        s.recordPin(try XCTUnwrap(host.connectionPin), for: host.id)
+        let other = try XCTUnwrap(MachineLink(text: "fr://mac.tailtest.ts.net:8444?via=100.65.1.2"))
+        XCTAssertNil(s.accept(other))
+        XCTAssertEqual(store().host(host.id)?.pin, host.connectionPin)
+        s.forgetPin(host.id)
+        XCTAssertNil(s.host(host.id)?.connectionPin)
+        XCTAssertEqual(s.host(host.id)?.dialsDirectly, false)
+    }
+
+    func testLinkRouteIsOneCanonicalTailnetNodeAddress() throws {
+        XCTAssertEqual(MachineLink(text: "fr://mac.tailtest.ts.net?via=100.65.1.2")?.address, "100.65.1.2")
+        XCTAssertEqual(MachineLink(text: "fr://mac.tailtest.ts.net?via=FD7A:115C:A1E0:0:0:0:0:F")?.address, "fd7a:115c:a1e0::f")
+        for value in ["", "8.8.8.8", "127.0.0.1", "100.100.100.100", "100.115.92.3",
+                      "::1", "::ffff:100.65.2.3", "fd7a:115c:a1e0:b1a::1", "fd7a:115c:a1e0::53",
+                      "fd7a:115c:a1e0::1%25en0", "100.65.1.2&control=1", "100.65.1.2?via=100.65.1.3",
+                      "100.65.1.2#anything", "100.65.1.2,100.65.1.3"] {
+            XCTAssertNil(MachineLink(text: "fr://mac.tailtest.ts.net?via="+value), value)
+        }
+    }
+
     func testPastingALinkIntoTheEditorUsesItsOwnPortAndDoesNotConnect() {
         let s = store()
         let input = MachineAddressInput("  fr://MAC.tailtest.ts.net:18443\n", portField: "9443")

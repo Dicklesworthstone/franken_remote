@@ -68,6 +68,13 @@ private final class HostModel: ObservableObject {
     @Published var running = false
     @Published var stopping = false
     @Published var listeningPort: UInt16?
+    @Published private var listeningAddresses: Set<String> = []
+
+    var machineLink: URL? {
+        guard let port = listeningPort, !machineName.isEmpty else { return nil }
+        let route = listeningAddresses.count == 1 ? listeningAddresses.first : nil
+        return URL(string: "fr://"+machineName+":"+String(port)+(route.map { "?via="+$0 } ?? ""))
+    }
     @Published var detail = ""
     @Published var machineName = ""
     private var child: Process?
@@ -108,6 +115,7 @@ private final class HostModel: ObservableObject {
         proc.standardOutput = output
         proc.standardError = output
         detail = ""
+        listeningAddresses.removeAll()
         do {
             try proc.run()
         } catch { detail = error.localizedDescription; return }
@@ -131,13 +139,17 @@ private final class HostModel: ObservableObject {
 
     private func receive(event: String?, address: String?, refusal: String?, port: UInt16, from proc: Process) {
         guard child === proc, !stopping else { return }
-        if event == "listening", address?.split(separator: ":").last == Substring(String(port)) {
+        if event == "listening", let address, address.hasSuffix(":"+String(port)) {
+            let ip = String(address.dropLast(String(port).count + 1)).trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+            if let route = MachineRoute.address(ip) { listeningAddresses.insert(route) }
             listeningPort = port
             detail = port == 8443 ? "" : "Port 8443 was in use. Send the link below to connect on port "+String(port)+"."
         } else if let refusal {
             listeningPort = nil
             detail = refusalMessage(refusal, port: port)
         } else if event == "obtaining_certificate" {
+            listeningPort = nil
+            listeningAddresses.removeAll()
             detail = "Getting this Mac’s Tailscale certificate…"
         }
     }
@@ -204,9 +216,8 @@ private struct HostWindow: View {
                 Text(host.stopping ? "Stopping…" : host.listeningPort.map { "Listening on port "+String($0) } ?? (host.running ? "Starting host…" : "This host is off"))
             }
             if !host.detail.isEmpty { Text(host.detail).font(.caption).textSelection(.enabled).lineLimit(4) }
-            if let port = host.listeningPort, !host.machineName.isEmpty,
-               let url = URL(string: "fr://"+host.machineName+":"+String(port)) {
-                ShareLink(item: url.absoluteString) { Label("Send machine link to iPhone or iPad", systemImage: "square.and.arrow.up") }
+            if let url = host.machineLink {
+                ShareLink(item: url) { Label("Send machine link to iPhone or iPad", systemImage: "square.and.arrow.up") }
             }
         }
         .padding(24).frame(width: 490).fixedSize(horizontal: false, vertical: true)

@@ -175,6 +175,7 @@ struct MachinePickerView: View {
             Section {
                 Text(verbatim: "\(link.name):\(link.port)")
                     .textSelection(.enabled)
+                if let address = link.address { LabeledContent("Tailscale address", value: address) }
                 if let saved, saved.port != link.port {
                     Text(verbatim: "This machine is saved on port \(saved.port). To change its port, edit the saved machine.")
                 } else {
@@ -187,7 +188,7 @@ struct MachinePickerView: View {
                         if let host = store.accept(link) {
                             model.connect(host, control: false)
                         } else {
-                            linkError = "The saved machine changed. Open the link again to review it."
+                            linkError = "This link conflicts with the saved machine. Check the name, port and saved address in Edit machine."
                         }
                     }
                 }
@@ -497,9 +498,13 @@ struct HostEditor: View {
             host.name = endpoint.name
             host.nickname = label.isEmpty ? nil : label
             host.port = port
+            if let route = endpoint.linkAddress, host.name == existing?.name,
+               host.pin.map({ HostStore.pinAddresses($0, name: host.name)?.contains(route) == true }) ?? true {
+                host.linkAddress = route
+            }
             store.update(host)
         } else {
-            store.add(endpoint.name, port: port, nickname: label)
+            store.add(endpoint.name, port: port, nickname: label, linkAddress: endpoint.linkAddress)
         }
         dismiss()
     }

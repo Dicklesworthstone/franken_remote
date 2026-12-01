@@ -319,6 +319,7 @@ final class AppModel: ObservableObject {
                     // The offered destination can outlive edits to its saved row.
                     guard let store = self?.store, let saved = store.host(host.id),
                           saved.name == host.name, saved.port == host.port,
+                          saved.linkAddress == host.linkAddress,
                           saved.dialsDirectly == host.dialsDirectly,
                           saved.pin == host.pin || saved.pin == pin else { return }
                     store.recordPin(pin, for: host.id)
