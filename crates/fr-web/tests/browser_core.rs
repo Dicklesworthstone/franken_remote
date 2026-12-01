@@ -708,13 +708,19 @@ fn stale_decoder_error_cannot_fence_replacement_or_advance_its_clock() {
 fn reconnect_waits_for_native_shutdown_and_never_reuses_decoder_callback_identity() {
     let (mut core, old) = correlated_browser();
     present_idr(&mut core, old, 0, REGRESSION_HOST_US, REGRESSION_CLIENT_US);
-    core.on_video_frame_closed(old, 0).unwrap();
     core.close();
     assert_eq!(
         core.begin_connect(400),
         Err(fr_client::SessionError::InvalidState)
     );
     core.on_decoder_closed(old).unwrap();
+    // A positive decoder close cannot release the already escaped VideoFrame.
+    assert_eq!(core.snapshot().inflight_frames, 1);
+    assert_eq!(
+        core.begin_connect(400),
+        Err(fr_client::SessionError::InvalidState)
+    );
+    core.on_video_frame_closed(old, 0).unwrap();
     core.begin_connect(400).unwrap();
     let new_binding = ControlBinding {
         remote_session: RemoteSessionId::from_raw(31),
@@ -726,6 +732,16 @@ fn reconnect_waits_for_native_shutdown_and_never_reuses_decoder_callback_identit
         .unwrap()
         .decoder;
     assert_ne!(old, new);
+    assert_eq!(old.generation, new.generation);
+    assert!(new.serial > old.serial);
+    assert_eq!(
+        core.on_decoder_configured(old),
+        Err(BrowserHevcError::StaleGeneration)
+    );
+    assert_eq!(
+        core.snapshot().decoder_stage,
+        BrowserDecoderStage::AwaitingConfig
+    );
     core.on_decoder_configured(new).unwrap();
     core.admit_video_chunk(
         core.active_video_generation(),
@@ -737,6 +753,14 @@ fn reconnect_waits_for_native_shutdown_and_never_reuses_decoder_callback_identit
     )
     .unwrap();
     assert_eq!(
+        core.on_frame_decoded(old, 0),
+        Err(BrowserHevcError::StaleGeneration)
+    );
+    assert_eq!(
+        core.on_decoder_closed(old),
+        Err(BrowserHevcError::StaleGeneration)
+    );
+    assert_eq!(
         core.on_video_frame_closed(old, 0),
         Err(BrowserHevcError::UnknownFrameId)
     );
@@ -745,7 +769,18 @@ fn reconnect_waits_for_native_shutdown_and_never_reuses_decoder_callback_identit
         core.on_decoder_reclaimed(old, 0),
         Err(BrowserHevcError::StaleGeneration)
     );
+    assert_eq!(
+        core.on_frame_presented(old, 0, u64::MAX),
+        Err(BrowserHevcError::StaleGeneration)
+    );
+    assert_eq!(
+        core.snapshot().decoder_stage,
+        BrowserDecoderStage::Configured { generation: 0 }
+    );
+    assert_eq!(core.snapshot().released_frames, 0);
     core.on_frame_decoded(new, 0).unwrap();
+    core.on_video_frame_closed(new, 0).unwrap();
+    assert_eq!(core.snapshot().released_frames, 1);
 }
 
 #[test]

@@ -216,7 +216,7 @@ impl BrowserHevcPipeline {
     /// escaped output has closed. Keep local callback serials non-reusable even
     /// when the new host session starts again at wire codec generation zero.
     pub fn reset_session(&mut self) -> Result<(), BrowserHevcError> {
-        if !self.decoders.is_empty() || !self.inflight.is_empty() {
+        if !self.decoders.is_empty() || !self.inflight.is_empty() || self.inflight_bytes != 0 {
             return Err(BrowserHevcError::InvalidDecoderState);
         }
         self.guard = None;
@@ -226,6 +226,30 @@ impl BrowserHevcPipeline {
         self.awaiting_idr = true;
         self.last_admitted_frame = None;
         self.last_presented_frame = None;
+        Ok(())
+    }
+
+    /// Install a newly admitted session's bounds on the same callback owner.
+    /// Only a reset, empty pipeline may change limits; old native objects and
+    /// escaped outputs must retain their original custody until positively closed.
+    /// The lifetime decoder serial is deliberately unchanged, including at exhaustion.
+    pub(crate) fn configure_session_limits(
+        &mut self,
+        max_inflight_frames: usize,
+        max_inflight_bytes: u64,
+    ) -> Result<(), BrowserHevcError> {
+        if self.guard.is_some()
+            || self.configuration.is_some()
+            || self.active_decoder.is_some()
+            || self.stage != BrowserDecoderStage::AwaitingConfig
+            || !self.decoders.is_empty()
+            || !self.inflight.is_empty()
+            || self.inflight_bytes != 0
+        {
+            return Err(BrowserHevcError::InvalidDecoderState);
+        }
+        self.max_inflight_frames = max_inflight_frames.min(MAX_BROWSER_INFLIGHT_FRAMES);
+        self.max_inflight_bytes = max_inflight_bytes;
         Ok(())
     }
 
@@ -620,5 +644,108 @@ impl BrowserHevcPipeline {
                     .iter()
                     .any(|frame| frame.decoder == owner.instance)
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fr_media::config::{CodedGeometry, ColorInfo, GopPolicy};
+
+    fn configuration() -> CodecConfiguration {
+        CodecConfiguration::new_baseline(
+            CodecConfigurationGeneration::INITIAL,
+            CodedGeometry::new(&ProtocolLimits::ABSOLUTE, 320, 240, 320, 240, 2).unwrap(),
+            ColorInfo::sdr_bt709(),
+            GopPolicy::baseline_for_frame_rate(30).unwrap(),
+        )
+        .unwrap()
+    }
+
+    // The real x265 baseline access unit used by the browser ownership tests.
+    fn fixture() -> (Vec<u8>, Vec<u8>) {
+        let mut au = Vec::new();
+        for nal in [
+            "40010c01ffff01600000030090000003000003003cba0240",
+            "42010101600000030090000003000003003ca00a080f165ba4a4c2f016a020202080000003008000000f04",
+            "4401c0718112",
+            "2801ade06702f86753c11ead2f1f6a69",
+        ] {
+            au.extend_from_slice(&u32::try_from(nal.len() / 2).unwrap().to_be_bytes());
+            for pair in nal.as_bytes().as_chunks::<2>().0 {
+                au.push(u8::from_str_radix(core::str::from_utf8(pair).unwrap(), 16).unwrap());
+            }
+        }
+        let mut guard = HevcGuard::new(configuration(), ProtocolLimits::ABSOLUTE, 4).unwrap();
+        guard.validate_length_prefixed(&au, true).unwrap();
+        (guard.decoder_record().unwrap().bytes().to_vec(), au)
+    }
+
+    #[test]
+    fn session_limits_wait_for_original_outputs_and_preserve_callback_identity() {
+        let (hvcc, au) = fixture();
+        let mut pipeline = BrowserHevcPipeline::new(4, 4096);
+        let old = pipeline
+            .admit_decoder_configuration(configuration(), ProtocolLimits::ABSOLUTE, 4, &hvcc)
+            .unwrap()
+            .decoder;
+        pipeline.on_decoder_configured(old).unwrap();
+        pipeline.admit_access_unit(old, 0, 1, true, &au).unwrap();
+        pipeline.on_frame_decoded(old, 0).unwrap();
+        assert_eq!(
+            pipeline.configure_session_limits(4, au.len() as u64),
+            Err(BrowserHevcError::InvalidDecoderState)
+        );
+        pipeline.on_decoder_closed(old).unwrap();
+        assert_eq!(
+            pipeline.configure_session_limits(4, au.len() as u64),
+            Err(BrowserHevcError::InvalidDecoderState)
+        );
+        assert_eq!(pipeline.inflight_frames(), 1);
+        pipeline.on_video_frame_closed(old, 0).unwrap();
+        // Positive cleanup does not itself reset the previous codec session.
+        assert_eq!(
+            pipeline.configure_session_limits(4, au.len() as u64),
+            Err(BrowserHevcError::InvalidDecoderState)
+        );
+        pipeline.reset_session().unwrap();
+        pipeline.configure_session_limits(4, au.len() as u64).unwrap();
+        let new = pipeline
+            .admit_decoder_configuration(configuration(), ProtocolLimits::ABSOLUTE, 4, &hvcc)
+            .unwrap()
+            .decoder;
+        assert_eq!(new.generation, old.generation);
+        assert!(new.serial > old.serial);
+        pipeline.on_decoder_configured(new).unwrap();
+        pipeline.admit_access_unit(new, 0, 2, true, &au).unwrap();
+        // The reduced byte ceiling applies even though three count slots remain.
+        assert_eq!(
+            pipeline.admit_access_unit(new, 1, 3, true, &au),
+            Err(BrowserHevcError::DecodeQueueFull)
+        );
+        assert_eq!(pipeline.inflight_bytes(), au.len() as u64);
+        assert_eq!(
+            pipeline.on_decoder_closed(old),
+            Err(BrowserHevcError::StaleGeneration)
+        );
+        assert_eq!(pipeline.inflight_frames(), 1);
+        assert_eq!(pipeline.on_decoder_closed(new).unwrap().len(), 1);
+        assert_eq!(pipeline.inflight_bytes(), 0);
+    }
+
+    #[test]
+    fn session_reset_and_new_limits_cannot_reuse_an_exhausted_decoder_serial() {
+        let mut pipeline = BrowserHevcPipeline::new(4, 4096);
+        pipeline.last_decoder_serial = u64::MAX;
+        pipeline.reset_session().unwrap();
+        pipeline.configure_session_limits(2, 2048).unwrap();
+        assert_eq!(
+            pipeline.admit_decoder_configuration(configuration(), ProtocolLimits::ABSOLUTE, 4, &[]),
+            Err(BrowserHevcError::GenerationExhausted)
+        );
+        assert_eq!(pipeline.active_decoder(), None);
+        assert_eq!(pipeline.retained_decoders(), 0);
+        assert_eq!(pipeline.inflight_frames(), 0);
+        assert_eq!(pipeline.stage(), BrowserDecoderStage::AwaitingConfig);
     }
 }

@@ -468,6 +468,7 @@ fn attachment_record(message: browser::attachment::Message) -> Vec<u8> {
 fn ticketed_desktop() -> (BrowserConnectionAdapter, BrowserAttempt) {
     use browser::attachment::Message;
     let (mut adapter, attempt) = opened_desktop();
+    select_desktop_display(&mut adapter, attempt);
     adapter
         .receive_control(
             attempt,
@@ -499,6 +500,69 @@ fn ticketed_desktop() -> (BrowserConnectionAdapter, BrowserAttempt) {
     assert!(adapter.needs_video());
     (adapter, attempt)
 }
+fn select_desktop_display(adapter: &mut BrowserConnectionAdapter, attempt: BrowserAttempt) {
+    use fr_wire::{display, input::InputDirection};
+    let binding = desktop_grant().descriptor.binding;
+    let display = display::Display {
+        handle: binding.display,
+        geometry: binding.geometry,
+        x: 0,
+        y: 0,
+        pixel_width: 320,
+        pixel_height: 240,
+        logical_width: 320,
+        logical_height: 240,
+        scale_numerator: 1,
+        scale_denominator: 1,
+        rotation: 0,
+    };
+    let catalog = display::Catalog::new(1, &[display], &browser::limits()).unwrap();
+    let mut bytes = [0; display::MAX_CATALOG_BYTES];
+    let length = display::encode(
+        &display::Message::Catalog(catalog),
+        desktop_binding(),
+        &browser::limits(),
+        &mut bytes,
+        InputDirection::HostToViewer,
+        InputDelivery::Reliable,
+    )
+    .unwrap();
+    adapter
+        .receive_control(attempt, &bytes[..length], 5500)
+        .unwrap();
+    let selection = adapter.take_control(attempt, 5501).unwrap().unwrap();
+    assert_eq!(
+        display::decode(
+            &selection,
+            desktop_binding(),
+            &browser::limits(),
+            InputDirection::ViewerToHost,
+            InputDelivery::Reliable,
+        )
+        .unwrap(),
+        display::Message::Select(catalog.selection(display.handle).unwrap())
+    );
+    adapter.control_queued(attempt, 5502).unwrap();
+    assert_no_authority(adapter);
+}
+
+#[test]
+fn media_binding_before_the_original_display_choice_is_refused() {
+    let (mut adapter, attempt) = opened_desktop();
+    assert_eq!(
+        adapter.receive_control(
+            attempt,
+            &attachment_record(browser::attachment::Message::Binding(
+                desktop_grant().descriptor,
+            )),
+            6000,
+        ),
+        Err(Error::InvalidDisplay)
+    );
+    assert!(!adapter.needs_video());
+    assert_no_authority(&adapter);
+}
+
 #[test]
 fn desktop_open_and_attachment_do_not_fabricate_decoder_or_input_readiness() {
     let (mut adapter, attempt) = ticketed_desktop();

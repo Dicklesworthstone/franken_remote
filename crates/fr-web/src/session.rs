@@ -114,6 +114,7 @@ pub struct BrowserSessionCore {
     binding: Option<ControlBinding>,
     last_credit_epoch: u64,
     mapping: (DisplayGeometryGeneration, ViewportMappingGeneration),
+    configured_limits: ProtocolLimits,
     limits: ProtocolLimits,
     visible: bool,
     focused: bool,
@@ -146,6 +147,7 @@ impl BrowserSessionCore {
                 DisplayGeometryGeneration::INITIAL,
                 ViewportMappingGeneration::INITIAL,
             ),
+            configured_limits: limits,
             limits,
             visible: true,
             focused: true,
@@ -171,6 +173,9 @@ impl BrowserSessionCore {
             .reset_session()
             .map_err(|_| SessionError::InvalidState)?;
         self.session.connect(ClientInstant(now_us))?;
+        // A previous host's smaller negotiated budget is not a permanent
+        // reduction of this browser's locally configured offer.
+        self.limits = self.configured_limits;
         self.video_supervisor = ChannelSupervisor::new(WssChannelRole::Video, 4);
         self.credits.clear();
         self.decoder_credits.clear();
@@ -259,7 +264,10 @@ impl BrowserSessionCore {
         limits: ProtocolLimits,
         now_us: u64,
     ) -> Result<(), BrowserCreditError> {
-        if self.binding.is_some()
+        if !matches!(
+            self.session.state(),
+            SessionState::Connecting { .. } | SessionState::WaitingApproval { .. }
+        ) || self.binding.is_some()
             || self.hevc.retained_decoders() != 0
             || now_us < self.last_now_us
             || limits.negotiated(&self.limits) != limits
@@ -273,11 +281,13 @@ impl BrowserSessionCore {
             ClientInstant(now_us),
         )
         .map_err(|_| BrowserCreditError::InvalidBindingOrEpoch)?;
+        self.hevc
+            .configure_session_limits(4, limits.per_viewer_compressed_bytes())
+            .map_err(|_| BrowserCreditError::InvalidBindingOrEpoch)?;
         self.session
             .on_session_opened(binding, ClientInstant(now_us))
             .map_err(|_| BrowserCreditError::InvalidBindingOrEpoch)?;
         self.limits = limits;
-        self.hevc = BrowserHevcPipeline::new(4, limits.per_viewer_compressed_bytes());
         self.clock = Some(clock);
         self.binding = Some(binding);
         self.last_now_us = now_us;
@@ -949,5 +959,65 @@ impl BrowserSessionCore {
             released_bytes,
             browser_shortcut_mode: self.shortcuts.mode().label().to_owned(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fr_core::{
+        ids::{HostBootId, OsSessionId},
+        limits::LimitOverrides,
+    };
+    use fr_transport::wss::WssProfile;
+
+    #[test]
+    fn reconnect_uses_original_local_limits_after_a_more_restrictive_host() {
+        let local = ProtocolLimits::with_overrides(LimitOverrides {
+            max_encoded_access_unit_bytes: Some(1024 * 1024),
+            per_viewer_compressed_bytes: Some(4 * 1024 * 1024),
+            ..LimitOverrides::default()
+        })
+        .unwrap();
+        let narrow = ProtocolLimits::with_overrides(LimitOverrides {
+            max_encoded_access_unit_bytes: Some(512 * 1024),
+            per_viewer_compressed_bytes: Some(2 * 1024 * 1024),
+            ..LimitOverrides::default()
+        })
+        .unwrap();
+        let binding = ControlBinding {
+            id: 1,
+            host_boot: HostBootId::from_raw(10),
+            os_session: OsSessionId::from_raw(20),
+            remote_session: RemoteSessionId::from_raw(30),
+        };
+        let mut core = BrowserSessionCore::new(
+            BrowserTransportProfile::from_wss(WssProfile::new(false)),
+            local,
+        );
+        core.begin_connect(10).unwrap();
+        core.on_admitted_session(binding, narrow, 20).unwrap();
+        assert_eq!(core.limits, narrow);
+        // A refused attempt cannot change the active session's admission budget.
+        assert_eq!(core.begin_connect(30), Err(SessionError::InvalidState));
+        assert_eq!(core.limits, narrow);
+        core.close();
+        assert_eq!(core.begin_connect(10), Err(SessionError::InvalidState));
+        assert_eq!(core.limits, narrow);
+        core.begin_connect(30).unwrap();
+        assert_eq!(core.limits, local);
+        let replacement = ControlBinding {
+            remote_session: RemoteSessionId::from_raw(31),
+            ..binding
+        };
+        assert_eq!(
+            core.on_admitted_session(replacement, ProtocolLimits::ABSOLUTE, 40),
+            Err(BrowserCreditError::InvalidBindingOrEpoch)
+        );
+        assert_eq!(core.binding, None);
+        assert_eq!(core.limits, local);
+        core.on_admitted_session(replacement, local, 40).unwrap();
+        assert_eq!(core.limits, local);
+        assert_eq!(core.binding, Some(replacement));
     }
 }
