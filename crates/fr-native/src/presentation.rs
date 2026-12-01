@@ -25,6 +25,11 @@ unsafe extern "C" {
         input: c_int,
         input_ready: *mut c_int,
     ) -> c_int;
+    fn fr_x11_wait_presentation_output(
+        surface: *mut c_void,
+        output: c_int,
+        output_ready: *mut c_int,
+    ) -> c_int;
     fn fr_x11_maintain_presentation(
         surface: *mut c_void,
         repainted: *mut c_int,
@@ -103,7 +108,10 @@ impl X11Surface {
     /// priority over queued native events. `false` requires one bounded
     /// `maintain_presentation` turn before waiting again. This does not read,
     /// duplicate, or own `input`, and must not be paired with a buffered reader
-    /// that may already hold the next command. No timer or helper thread is used.
+    /// that may already hold the next command. A bound observation uses a
+    /// deadline-limited poll (at most 20ms for explicit revoke), without a helper
+    /// thread or a refreshed timeout. Expiry retires this decoder's canvas even
+    /// while the parent is stopped and no X events or commands arrive.
     /// Run only in the independently supervised media process, not in its
     /// authority owner: a stopped X server can still stall foreign work.
     pub fn wait_for_presentation_input(
@@ -115,6 +123,23 @@ impl X11Surface {
         // live for this call. Poll only borrows descriptors and one scalar output.
         status(unsafe {
             fr_x11_wait_presentation_input(self.raw.as_ptr(), input.as_raw_fd(), &raw mut ready)
+        })?;
+        Ok(ready != 0)
+    }
+
+    /// Wait for space in the original nonblocking reply pipe, with the same
+    /// original-deadline and Expose handling as input. A ready result never
+    /// permits a blocking write: retry partial/WouldBlock writes through this
+    /// gate. This independently retires the canvas if the parent stops reading.
+    pub fn wait_for_presentation_output(
+        &mut self,
+        output: BorrowedFd<'_>,
+    ) -> Result<bool, NativeError> {
+        let mut ready = 0;
+        // SAFETY: live thread-confined owner and borrowed original output fd;
+        // the C poll retains neither pointer nor descriptor beyond this call.
+        status(unsafe {
+            fr_x11_wait_presentation_output(self.raw.as_ptr(), output.as_raw_fd(), &raw mut ready)
         })?;
         Ok(ready != 0)
     }

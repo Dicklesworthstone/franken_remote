@@ -1,5 +1,38 @@
 # Implementation status
 
+## Preserve browser reconnect and Linux presentation ownership (2026-12-01)
+
+Browser reconnects now preserve lifetime decoder identities while installing
+new negotiated queue bounds only after native decoders and escaped frames have
+closed. A host's smaller limits no longer restrict later connections: a valid
+new attempt restores the original local ceiling. Stale callbacks cannot release
+replacement frame credit, change its clock, or close its decoder. The actual
+generated Rust/WASM package passes all **281 tests**, including the two complete
+reconnect regressions. Pinned all-target WASM checking, strict Clippy, release
+compilation and current whole-workspace formatting pass. Tracking:
+`fr-browser-reconnect-lifetime-k4tj` (initial fix `931a589d`).
+
+Linux native presentation now carries the original observation into the decoder
+through a fixed-size sealed memfd, mapped read-only before existing confinement.
+Original cancellation reaches the native stop directly; confirmed deadline
+changes preserve conservative ordering and never restart an expired lifetime.
+Final image/dirty-region submissions and retained screenshot export recheck that
+owner. Idle waits, incomplete commands and backpressured replies remain bounded
+by the same deadline; expiry retires the decoder's private canvas even when the
+parent makes no further progress. Existing seccomp permissions are unchanged.
+
+Strict production C compilation/linking and the real process/memfd regression
+pass, including clock rollback, expiry, revocation and read-only enforcement.
+The exact X image regression compiles and links. Live Xvfb tests are blocked by
+this executor's AF_UNIX socket denial (EPERM); no display qualification is claimed.
+The production Rust worker and exact native integration test file also compile
+and link successfully; all **709 fr-media tests pass**. The parent Rust metadata
+check was SIGKILLed while compiling unchanged pinned Asupersync, before reaching
+the changed crates, even with one build job and debug information disabled.
+Parent integration compilation and the full workspace test gate remain
+unverified; earlier native browser builds hit the same dependency limit. Tracking:
+`fr-linux-presentation-owner-v6pk`.
+
 ## Include the browser client in ordinary Linux host builds (2026-12-01)
 
 The Linux release recipe and full Linux source installer now share a browser

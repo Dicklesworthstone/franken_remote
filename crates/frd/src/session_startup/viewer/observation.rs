@@ -1,6 +1,7 @@
 //! The original session's published observation fence for retained native
 //! callbacks. Only the session updates it after confirmed protocol evidence;
 //! readers can end that same lifetime, never extend or replace it.
+use super::streaming::NativeObservationFence;
 use super::{Error, clock_synchronization, now, observation_deadline, observation_error};
 use crate::media::clock::ClockRead;
 use asupersync::{cx::Cx, types::CancelKind};
@@ -10,7 +11,43 @@ use fr_client::{
 };
 use fr_media::freshness::ClockCorrelation;
 use fr_transport::quic::Disposition;
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::{
+    future::Future,
+    pin::Pin,
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
+    },
+    task::{Context, Poll, Wake, Waker},
+};
+
+/// Cancellation wakes this original, nonblocking native stop even when no
+/// session/UI turn can run. It never calls back into the session or its locks.
+struct StopSignal {
+    fired: AtomicBool,
+    fence: Arc<dyn NativeObservationFence>,
+}
+impl StopSignal {
+    fn fire(&self) {
+        if !self.fired.swap(true, Ordering::AcqRel) {
+            self.fence.stop();
+        }
+    }
+}
+impl Wake for StopSignal {
+    fn wake(self: Arc<Self>) {
+        self.fire();
+    }
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.fire();
+    }
+}
+struct StopRegistration {
+    signal: Arc<StopSignal>,
+    // Retain the owned Cx::cancelled registration. It is polled once to register,
+    // never scheduled as a new task, and dropped with this original lifetime.
+    _cancellation: Mutex<Pin<Box<dyn Future<Output = ()> + Send>>>,
+}
 
 /// Temporary loans for one serialized receive turn. The transport retains
 /// unread/backpressured records; this helper owns no queue or replacement state.
@@ -75,6 +112,8 @@ pub(super) struct ObservationLifetime {
     until: AtomicU64,
     checked_at: AtomicU64,
     failure: AtomicU8,
+    stop: OnceLock<StopRegistration>,
+    publication: Mutex<()>,
 }
 impl ObservationLifetime {
     pub(super) fn new(cx: Cx, until: u64, at: u64) -> Self {
@@ -83,6 +122,8 @@ impl ObservationLifetime {
             until: AtomicU64::new(until),
             checked_at: AtomicU64::new(at),
             failure: AtomicU8::new(0),
+            stop: OnceLock::new(),
+            publication: Mutex::new(()),
         }
     }
 
@@ -104,6 +145,9 @@ impl ObservationLifetime {
         let _ = self
             .failure
             .compare_exchange(0, code, Ordering::AcqRel, Ordering::Acquire);
+        if let Some(stop) = self.stop.get() {
+            stop.signal.fire();
+        }
         self.cx.cancel_fast(CancelKind::User);
         Err(self.failure().unwrap_or(error))
     }
@@ -111,6 +155,15 @@ impl ObservationLifetime {
     /// Sample the retained native clock at the final consumer boundary. This
     /// needs neither the session task nor a transport/mutex borrow to progress.
     pub(super) fn check(&self) -> Result<u64, Error> {
+        self.bounds().map(|(current, _)| current)
+    }
+
+    /// The original sampled clock and confirmed exclusive deadline, never a
+    /// relative timeout restarted at decode, enqueue, repaint or transport use.
+    pub(super) fn bounds(&self) -> Result<(u64, u64), Error> {
+        if self.cx.is_cancel_requested() {
+            return self.fail(self.failure().unwrap_or(Error::Closed));
+        }
         if let Some(error) = self.failure() {
             return Err(error);
         }
@@ -131,17 +184,94 @@ impl ObservationLifetime {
         if current >= until {
             return self.fail(Error::Expired);
         }
-        self.failure().map_or(Ok(current), Err)
+        if self.cx.is_cancel_requested() {
+            return self.fail(self.failure().unwrap_or(Error::Closed));
+        }
+        self.failure().map_or(Ok((current, until)), Err)
+    }
+
+    fn project(&self, ceiling: u64) -> Result<(), Error> {
+        if let Some(stop) = self.stop.get()
+            && !stop.signal.fence.publish(&|| {
+                self.bounds()
+                    .ok()
+                    .map(|(current, until)| (current, until.min(ceiling)))
+            })
+        {
+            return self.fail(Error::Closed);
+        }
+        self.failure().map_or(Ok(()), Err)
     }
 
     pub(super) fn publish(&self, until: u64) -> Result<(), Error> {
+        // Only the original session publishes. Serialize binding with it so a
+        // concurrent native registration cannot miss a narrowed original bound.
+        // Final readers and terminal cancellation never acquire this lock.
+        let Ok(_publication) = self.publication.lock() else {
+            return self.fail(Error::Closed);
+        };
         let current = self.check()?;
         if current >= until {
             return self.fail(Error::Expired);
         }
+        let previous = self.until.load(Ordering::Acquire);
+        if until <= previous {
+            // A native consumer must never retain a wider deadline than the
+            // original publisher. Narrow its projection before publishing here.
+            self.project(until)?;
+        }
         self.checked_at.store(current, Ordering::Release);
         self.until.store(until, Ordering::Release);
+        if until > previous {
+            // Confirm an extension here before exposing it to a native reader.
+            // Its own expired projection still cannot be revived by this call.
+            self.project(until)?;
+        }
         self.failure().map_or(Ok(()), Err)
+    }
+
+    /// Bind one native stop to the ORIGINAL Cx, including cancellation requested
+    /// directly through any other retained control or runtime owner. Cx owns
+    /// auxiliary waker registration and rechecks cancellation while installing it.
+    pub(super) fn bind_fence(&self, fence: Arc<dyn NativeObservationFence>) -> bool {
+        let Ok(_publication) = self.publication.lock() else {
+            fence.stop();
+            return false;
+        };
+        if self.stop.get().is_some() {
+            return false;
+        }
+        let signal = Arc::new(StopSignal {
+            fired: AtomicBool::new(false),
+            fence,
+        });
+        let cx = self.cx.clone();
+        let mut cancellation: Pin<Box<dyn Future<Output = ()> + Send>> =
+            Box::pin(async move { cx.cancelled().await });
+        let waker = Waker::from(signal.clone());
+        if matches!(
+            cancellation.as_mut().poll(&mut Context::from_waker(&waker)),
+            Poll::Ready(())
+        ) {
+            signal.fire();
+        }
+        if self
+            .stop
+            .set(StopRegistration {
+                signal: signal.clone(),
+                _cancellation: Mutex::new(cancellation),
+            })
+            .is_err()
+        {
+            // A racing attempt cannot replace the original registered stop.
+            signal.fire();
+            return false;
+        }
+        if self.project(u64::MAX).is_err() {
+            signal.fire();
+            return false;
+        }
+        true
     }
 
     pub(super) fn stop(&self) {
@@ -179,6 +309,113 @@ mod tests {
             }
             self.clock.now()
         }
+    }
+
+    #[derive(Default)]
+    struct NativeFence {
+        owner: Mutex<Option<Weak<ObservationLifetime>>>,
+        samples: Mutex<Vec<(u64, u64)>>,
+        stopped: std::sync::atomic::AtomicUsize,
+    }
+    impl NativeObservationFence for NativeFence {
+        fn publish(&self, original: &dyn Fn() -> Option<(u64, u64)>) -> bool {
+            let Some((_, projected)) = original() else {
+                return false;
+            };
+            let owner = self
+                .owner
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .upgrade()
+                .unwrap();
+            self.samples
+                .lock()
+                .unwrap()
+                .push((owner.until.load(Ordering::Acquire), projected));
+            true
+        }
+        fn stop(&self) {
+            self.stopped.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+    fn native_fence(owner: &Arc<ObservationLifetime>) -> Arc<NativeFence> {
+        Arc::new(NativeFence {
+            owner: Mutex::new(Some(Arc::downgrade(owner))),
+            ..NativeFence::default()
+        })
+    }
+
+    #[test]
+    fn native_projection_receives_every_bound_in_conservative_order() {
+        let clock = Arc::new(VirtualClock::new());
+        let runtime = RuntimeBuilder::current_thread()
+            .with_timer_driver(TimerDriverHandle::with_virtual_clock(clock.clone()))
+            .build()
+            .unwrap();
+        let cx = runtime.request_cx_with_budget(Budget::INFINITE);
+        let lifetime = Arc::new(ObservationLifetime::new(cx, 3_000, 0));
+        let fence = native_fence(&lifetime);
+        assert!(lifetime.bind_fence(fence.clone()));
+        clock.advance_to(Time::from_nanos(500_000));
+        lifetime.publish(2_000).unwrap();
+        lifetime.publish(4_000).unwrap();
+        lifetime.publish(4_000).unwrap();
+        assert_eq!(
+            *fence.samples.lock().unwrap(),
+            [
+                (3_000, 3_000),
+                (3_000, 2_000),
+                (4_000, 4_000),
+                (4_000, 4_000)
+            ]
+        );
+        assert_eq!(fence.stopped.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn direct_original_cancellation_stops_native_without_any_owner_or_ui_turn() {
+        let clock = Arc::new(VirtualClock::new());
+        let runtime = RuntimeBuilder::current_thread()
+            .with_timer_driver(TimerDriverHandle::with_virtual_clock(clock))
+            .build()
+            .unwrap();
+        let cx = runtime.request_cx_with_budget(Budget::INFINITE);
+        let lifetime = Arc::new(ObservationLifetime::new(cx.clone(), 3_000, 0));
+        let fence = native_fence(&lifetime);
+        assert!(lifetime.bind_fence(fence.clone()));
+        // No check(), bounds(), session/UI turn or future poll after cancel.
+        cx.cancel_fast(CancelKind::User);
+        assert_eq!(fence.stopped.load(Ordering::Acquire), 1);
+        lifetime.stop();
+        cx.cancel_fast(CancelKind::User);
+        assert_eq!(fence.stopped.load(Ordering::Acquire), 1);
+        assert_eq!(lifetime.publish(9_000), Err(Error::Closed));
+    }
+
+    #[test]
+    fn native_registration_is_single_use_and_already_cancelled_binding_stops() {
+        let clock = Arc::new(VirtualClock::new());
+        let runtime = RuntimeBuilder::current_thread()
+            .with_timer_driver(TimerDriverHandle::with_virtual_clock(clock))
+            .build()
+            .unwrap();
+        let cx = runtime.request_cx_with_budget(Budget::INFINITE);
+        let lifetime = Arc::new(ObservationLifetime::new(cx.clone(), 3_000, 0));
+        let original = native_fence(&lifetime);
+        let replacement = native_fence(&lifetime);
+        assert!(lifetime.bind_fence(original.clone()));
+        assert!(!lifetime.bind_fence(replacement.clone()));
+        lifetime.stop();
+        assert_eq!(original.stopped.load(Ordering::Acquire), 1);
+        assert_eq!(replacement.stopped.load(Ordering::Acquire), 0);
+
+        let stopped = Arc::new(ObservationLifetime::new(cx, 4_000, 0));
+        let late = native_fence(&stopped);
+        assert!(!stopped.bind_fence(late.clone()));
+        assert_eq!(late.stopped.load(Ordering::Acquire), 1);
+        assert!(late.samples.lock().unwrap().is_empty());
     }
 
     #[test]

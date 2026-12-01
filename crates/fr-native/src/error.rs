@@ -7,6 +7,7 @@ pub enum NativeError {
     Codec,
     GeometryChanged,
     DisplayUnavailable,
+    ObservationEnded,
     NeedDrain,
     NeedInput,
     EndOfStream,

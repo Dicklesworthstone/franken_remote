@@ -18,6 +18,9 @@ impl X11Surface {
     /// host-supplied configuration or picture reaches `FFmpeg`. Call only in the
     /// dedicated software decoder, after opening its selected X11 surface and
     /// original parent pipes; this is not an automatic restriction on library users.
+    /// Output becomes nonblocking before confinement. Handle partial writes and
+    /// WouldBlock through `wait_for_presentation_output` so a full parent pipe
+    /// cannot delay the original observation's expiry/retirement.
     ///
     /// The qualified Linux x86-64 profile admits descriptor I/O only through
     /// these pipes and this surface's original X connection. New filesystem

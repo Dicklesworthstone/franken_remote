@@ -123,6 +123,8 @@ unsafe extern "C" {
     ) -> c_int;
     fn fr_x11_free(p: *mut c_void);
     fn fr_x11_validate(x: *mut c_void) -> c_int;
+    fn fr_x11_bind_observation(x: *mut c_void, parent: u32, descriptor: u32) -> c_int;
+    fn fr_x11_check_observation(x: *mut c_void) -> c_int;
     fn fr_x11_capture(p: *mut c_void, bytes: *mut u8, len: usize) -> c_int;
     fn fr_x11_present(p: *mut c_void, bytes: *const u8, len: usize) -> c_int;
 }
@@ -137,6 +139,7 @@ pub(crate) fn status(code: c_int) -> Result<(), NativeError> {
         -3 => Err(NativeError::Allocation),
         -5 => Err(NativeError::GeometryChanged),
         -6 => Err(NativeError::DisplayUnavailable),
+        -7 => Err(NativeError::ObservationEnded),
         _ => Err(NativeError::Codec),
     }
 }
@@ -1009,6 +1012,23 @@ pub struct X11Surface {
     _thread: PhantomData<Rc<()>>,
 }
 impl X11Surface {
+    /// Bind one original-parent observation projection before presentation or
+    /// decoder confinement. The sealed page is mapped read-only; no descriptor,
+    /// writable mapping or new syscall permission enters the confined decoder.
+    pub fn bind_observation(&mut self, parent: u32, descriptor: u32) -> Result<(), NativeError> {
+        // SAFETY: the surface is uniquely owned and thread confined. C validates
+        // the original parent, exact sealed fd, fixed page size and live bound.
+        status(unsafe { fr_x11_bind_observation(self.raw.as_ptr(), parent, descriptor) })
+    }
+
+    /// Final-consumer admission for retained pixel export. Failure is terminal
+    /// and destroys this decoder's private canvas, even if the parent is frozen.
+    pub fn check_observation(&mut self) -> Result<(), NativeError> {
+        // SAFETY: uniquely borrowed live C owner; failure retires only its own
+        // image/connection. No borrowed pixel pointer survives this boundary.
+        status(unsafe { fr_x11_check_observation(self.raw.as_ptr()) })
+    }
+
     pub(crate) fn enable_damage(&mut self) -> Result<bool, NativeError> {
         if self.damage.is_none() {
             let mut display = core::ptr::null_mut();

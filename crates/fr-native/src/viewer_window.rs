@@ -154,12 +154,14 @@ pub enum Error {
     InvalidSize,
     SessionEnded,
     ThreadUnavailable,
+    ObservationUnavailable,
     NotReady,
     NativeStopped(StopReason),
     Launch(frd::worker::Error),
 }
 struct Shared {
     session: StreamingViewerControl,
+    observation: Arc<crate::linux_observation::Projection>,
     state: AtomicU8,
     first_stop: AtomicU8,
     orderly_close: AtomicU8,
@@ -551,8 +553,11 @@ impl ViewerWindow {
             return Err(refused(Error::SessionEnded));
         }
         let native_display = CString::new(display).map_err(|_| refused(Error::InvalidDisplay))?;
+        let observation = crate::linux_observation::Projection::new(&session)
+            .map_err(|()| refused(Error::ObservationUnavailable))?;
         let control = WindowControl(Arc::new(Shared {
             session,
+            observation,
             state: AtomicU8::new(0),
             first_stop: AtomicU8::new(0),
             orderly_close: AtomicU8::new(CLOSE_DISARMED),
@@ -610,6 +615,7 @@ impl ViewerWindow {
         let target = self.control.target()?;
         Launch::new(image, &self.display, xauthority, Role::Present, epoch)
             .and_then(|launch| launch.present_in(target))
+            .and_then(|launch| self.bind_observation(launch))
             .map_err(Error::Launch)
     }
     /// Explicit local downscale into this immutable window. This retains the
@@ -624,6 +630,7 @@ impl ViewerWindow {
         let target = self.control.target()?;
         Launch::new(image, &self.display, xauthority, Role::Present, epoch)
             .and_then(|launch| launch.present_fitted_in(target))
+            .and_then(|launch| self.bind_observation(launch))
             .map_err(Error::Launch)
     }
     /// Bind the original selected display to this immutable local target. A
@@ -644,7 +651,17 @@ impl ViewerWindow {
         .map_err(|_| Error::InvalidSize)?;
         Launch::new(image, &self.display, xauthority, Role::Present, epoch)
             .and_then(|launch| launch.present_mapped_in(mapping))
+            .and_then(|launch| self.bind_observation(launch))
             .map_err(Error::Launch)
+    }
+    fn bind_observation(&self, launch: Launch) -> Result<Launch, frd::worker::Error> {
+        let descriptor = self
+            .control
+            .0
+            .observation
+            .duplicate_fd()
+            .map_err(|()| frd::worker::Error::Unavailable)?;
+        launch.with_observation_fd(descriptor)
     }
     /// Nonblocking and idempotent. Some proves only this native thread ended,
     /// not remote key release, decoder cleanup, or physical pixel erasure.

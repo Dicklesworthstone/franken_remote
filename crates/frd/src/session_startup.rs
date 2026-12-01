@@ -78,9 +78,10 @@ pub use viewer::streaming::audio::{
 };
 pub use viewer::streaming::{
     ControlState as ViewerControlState, Error as StreamingViewerError, InteractiveCloseOutcome,
-    InteractiveState as InteractiveViewerState, PendingControl as PendingViewerControl,
-    Presentation, QualityHandle as ViewerQualityHandle, Statistics as ViewerStatistics,
-    StreamingViewer, StreamingViewerControl, ViewingControl as ViewingViewerControl,
+    InteractiveState as InteractiveViewerState, NativeObservationFence,
+    PendingControl as PendingViewerControl, Presentation, QualityHandle as ViewerQualityHandle,
+    Statistics as ViewerStatistics, StreamingViewer, StreamingViewerControl,
+    ViewingControl as ViewingViewerControl,
 };
 pub use viewer::{Viewer, ViewerSession};
 

@@ -1,5 +1,6 @@
 use std::{env, path::PathBuf, process::Command};
 fn main() {
+    build_linux_observation();
     build_pipewire_microphone();
     build_opus_process();
     build_macos_opus();
@@ -100,6 +101,53 @@ fn main() {
     println!("cargo:rustc-link-lib=dylib:+verbatim=libX11-xcb.so.1");
     link_system_libraries(&packages, library);
     build_x11_connection();
+}
+fn build_linux_observation() {
+    println!("cargo:rerun-if-changed=src/linux_observation.c");
+    println!("cargo:rerun-if-changed=src/linux_observation.h");
+    println!("cargo:rerun-if-env-changed=CC");
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("linux")
+        || (env::var_os("CARGO_FEATURE_LINUX_MEDIA").is_none()
+            && env::var_os("CARGO_FEATURE_LINUX_VIEWER_WINDOW").is_none())
+    {
+        return;
+    }
+    assert_eq!(
+        env::var("HOST").unwrap(),
+        env::var("TARGET").unwrap(),
+        "native observation cross-build requires a qualified Linux sysroot"
+    );
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    assert!(
+        Command::new(env::var_os("CC").unwrap_or_else(|| "cc".into()))
+            .args([
+                "-std=c11",
+                "-O2",
+                "-fPIC",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-c",
+                "src/linux_observation.c",
+                "-o",
+            ])
+            .arg(out.join("linux_observation.o"))
+            .status()
+            .expect("native C compiler")
+            .success(),
+        "native observation compilation failed"
+    );
+    assert!(
+        Command::new("ar")
+            .arg("crs")
+            .arg(out.join("libfrobservation.a"))
+            .arg(out.join("linux_observation.o"))
+            .status()
+            .unwrap()
+            .success()
+    );
+    println!("cargo:rustc-link-search=native={}", out.display());
+    println!("cargo:rustc-link-lib=static=frobservation");
 }
 fn build_x11_connection() {
     println!("cargo:rerun-if-changed=src/x11_connection.c");

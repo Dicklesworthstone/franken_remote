@@ -709,7 +709,9 @@ mod tests {
             Err(BrowserHevcError::InvalidDecoderState)
         );
         pipeline.reset_session().unwrap();
-        pipeline.configure_session_limits(4, au.len() as u64).unwrap();
+        pipeline
+            .configure_session_limits(4, au.len() as u64)
+            .unwrap();
         let new = pipeline
             .admit_decoder_configuration(configuration(), ProtocolLimits::ABSOLUTE, 4, &hvcc)
             .unwrap()

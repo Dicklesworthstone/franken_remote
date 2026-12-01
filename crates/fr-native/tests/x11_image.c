@@ -83,6 +83,39 @@ static void allocation_refused(Display *d, Window root, Visual *visual, GC gc, i
     }
     printf("{\"operation\":\"reservation_refused\",\"errno\":%d,\"capture_and_present_cycles\":4,\"path\":\"socket\",\"fallback\":\"shared_allocation_unavailable\"}\n",error);
 }
+typedef struct { size_t allowed,calls; } Admission;
+static int admit_submission(void *context) {
+    Admission *admission=context;
+    return admission->calls++ < admission->allowed;
+}
+/* The production final callback gates each real submission, including the
+   second region. Already submitted SHM requests must complete before free. */
+static void observation_admission(Display *d,Window root,Visual *visual,GC gc,int shared) {
+    const uint32_t regions[2][4]={{0,0,32,64},{32,0,32,64}};
+    uint8_t pixels[64*64*4];
+    memset(pixels,0x55,sizeof(pixels));
+    int original_fds=descriptors();
+    for (size_t allowed=0;allowed<2;++allowed) {
+        XSetForeground(d,gc,0); XFillRectangle(d,root,gc,0,0,64,64); XSync(d,False);
+        FrXImageTransfer *transfer=NULL;
+        assert(fr_ximage_new(d,visual,24,64,64,0,&transfer)==0);
+        assert(fr_ximage_store(transfer,pixels,sizeof(pixels))==0);
+        Admission admission={allowed,0};
+        fr_ximage_bind_submission_check(transfer,admit_submission,&admission);
+        assert(fr_ximage_draw_regions(transfer,root,gc,regions,2)==-7);
+        FrXImageStats stats;
+        fr_ximage_stats(transfer,&stats);
+        assert(admission.calls==allowed+1 && stats.images==allowed);
+        assert(stats.path==(shared?1u:2u));
+        assert(stats.socket_pixel_bytes==(shared?0:allowed*32*64*4));
+        fr_ximage_free(transfer);
+        XImage *reference=XGetImage(d,root,0,0,64,64,AllPlanes,ZPixmap); assert(reference);
+        for (int y=0;y<64;++y) for (int x=0;x<64;++x)
+            assert(XGetPixel(reference,x,y)==(allowed && x<32?0x555555ul:0ul));
+        XDestroyImage(reference);
+        assert(descriptors()==original_fds);
+    }
+}
 static void presentation(Display *d, Window root, Visual *visual, GC gc, int shared) {
     const int w=1920,h=1080;
     const size_t len=(size_t)w*h*4;
@@ -247,6 +280,7 @@ int main(int argc, char **argv) {
         fr_ximage_free(t);
     }
     assert(descriptors()==original_fds);
+    observation_admission(d,root,visual,gc,shared);
     presentation(d,root,visual,gc,shared);
     assert(descriptors()==original_fds);
     free(pixels); XFreeGC(d,gc); XCloseDisplay(d);

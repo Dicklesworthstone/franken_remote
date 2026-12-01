@@ -144,46 +144,52 @@ function approvalOpened(selected, request = 13, observationUntil = 3100000) {
 }
 function openedDesktop(adapter, synchronize = true, displayOptions = {}) {
     const { legacy = false, cursor = true, recovery = true, displays = [displayFixture.FIRST], index = 0,
-        observationUntil = 3005000, picture = null } = displayOptions;
-    const attempt = adapter.begin("observer", 1);
-    if (picture) adapter.requestPicture(attempt, picture.width, picture.height, 1);
-    adapter.acceptBootstrap(attempt, bootstrap(), 2);
-    adapter.clientHello(attempt, 3);
+        observationUntil = 3005000, picture = null, start = 0, maxDimension = null } = displayOptions;
+    const at = (value) => start + value;
+    const attempt = adapter.begin("observer", at(1));
+    if (picture) adapter.requestPicture(attempt, picture.width, picture.height, at(1));
+    adapter.acceptBootstrap(attempt, bootstrap(), at(2));
+    adapter.clientHello(attempt, at(3));
     let capabilities = displayFixture.capabilities(OBSERVER_HELLO, { legacy, cursor, recovery });
     if (picture) capabilities = withPictureCapabilities(capabilities);
-    adapter.receiveControl(attempt, capabilities, 4);
-    const selected = adapter.takeControl(attempt, 4.1);
+    if (maxDimension !== null) {
+        capabilities = Buffer.from(capabilities);
+        assert.equal(capabilities.readUInt32BE(46), 8192);
+        capabilities.writeUInt32BE(maxDimension, 46);
+    }
+    adapter.receiveControl(attempt, capabilities, at(4));
+    const selected = adapter.takeControl(attempt, at(4.1));
     assert.equal(kind(selected), 3);
-    adapter.controlQueued(attempt, 4.2);
+    adapter.controlQueued(attempt, at(4.2));
     adapter.receiveControl(attempt, record(0x11, 0, Buffer.concat([
         identities, u32(7), Buffer.from([0, 0, 0, 0, 0, 0, 1, 0]),
         Buffer.from(selected).subarray(24), u64(observationUntil),
-    ])), 5);
-    assert.equal(kind(adapter.takeControl(attempt, 5.1)), 0x1c);
-    adapter.controlQueued(attempt, 5.2);
-    const probe = Buffer.from(adapter.takeControl(attempt, 5.3));
+    ])), at(5));
+    assert.equal(kind(adapter.takeControl(attempt, at(5.1))), 0x1c);
+    adapter.controlQueued(attempt, at(5.2));
+    const probe = Buffer.from(adapter.takeControl(attempt, at(5.3)));
     assert.equal(kind(probe), 0x84);
-    adapter.controlQueued(attempt, 5.4);
-    const clockReply = record(0x85, 7, Buffer.concat([probe.subarray(24), u64(5400)]));
-    if (synchronize) adapter.receiveControl(attempt, clockReply, 5.5);
+    adapter.controlQueued(attempt, at(5.4));
+    const clockReply = record(0x85, 7, Buffer.concat([probe.subarray(24), u64(start * 1000 + 5400)]));
+    if (synchronize) adapter.receiveControl(attempt, clockReply, at(5.5));
     if (!legacy) {
-        adapter.receiveControl(attempt, displayFixture.catalog(displays), 5.6);
-        if (displays.length > 1) adapter.selectDisplay(attempt, index, 5.65);
-        assert.deepEqual(Buffer.from(adapter.takeControl(attempt, 5.7)), displayFixture.selection(displays[index]));
-        adapter.controlQueued(attempt, 5.8);
+        adapter.receiveControl(attempt, displayFixture.catalog(displays), at(5.6));
+        if (displays.length > 1) adapter.selectDisplay(attempt, index, at(5.65));
+        assert.deepEqual(Buffer.from(adapter.takeControl(attempt, at(5.7))), displayFixture.selection(displays[index]));
+        adapter.controlQueued(attempt, at(5.8));
     }
-    adapter.receiveControl(attempt, record(0x1b, 7, mediaDescriptor), 6);
-    assert.equal(kind(adapter.takeControl(attempt, 6.1)), 0x1c);
-    adapter.controlQueued(attempt, 6.2);
-    adapter.receiveControl(attempt, record(0x18, 7, grant), 7);
+    adapter.receiveControl(attempt, record(0x1b, 7, mediaDescriptor), at(6));
+    assert.equal(kind(adapter.takeControl(attempt, at(6.1))), 0x1c);
+    adapter.controlQueued(attempt, at(6.2));
+    adapter.receiveControl(attempt, record(0x18, 7, grant), at(7));
     assert.equal(adapter.needsVideo(), true);
-    assert.equal(kind(adapter.videoAttach(attempt, 8)), 0x19);
-    adapter.receiveVideo(attempt, record(0x1a, 19, grant), 9);
+    assert.equal(kind(adapter.videoAttach(attempt, at(8))), 0x19);
+    adapter.receiveVideo(attempt, record(0x1a, 19, grant), at(9));
     const codec = Buffer.from("hev1.1.6.L60.90");
     adapter.receiveVideo(attempt, record(0x30, 19, Buffer.concat([
         mediaTuple, ...[320, 240, 320, 240].map(u32), scalar(30, 2),
         Buffer.from([1, 1, 1, 0, 4]), u32(codec.length), codec, u32(HVCC.length), HVCC,
-    ])), 10);
+    ])), at(10));
     return { attempt, clockReply };
 }
 function configuredDesktop(adapter, displayOptions) {
@@ -192,8 +198,9 @@ function configuredDesktop(adapter, displayOptions) {
     const prepared = JSON.parse(adapter.prepareDesktopConfiguration());
     assert.equal(prepared.codec, "hvc1.1.6.L60.90");
     const decoder = BigInt(prepared.decoder);
-    adapter.desktopConfigured(decoder, 11);
-    assert.equal(kind(adapter.takeVideoFeedback(attempt, 11)), 0x31);
+    const configuredAt = (displayOptions?.start ?? 0) + 11;
+    adapter.desktopConfigured(decoder, configuredAt);
+    assert.equal(kind(adapter.takeVideoFeedback(attempt, configuredAt)), 0x31);
     return { attempt, decoder };
 }
 function descriptor(frame, capture = 20000, reference = null) {
@@ -725,6 +732,53 @@ test("retired escaped output retains its original reservation after decoder clos
     const next = adapter.begin("observer", 25);
     assert.ok(next > attempt);
     noAuthority(adapter);
+}));
+
+test("reconnected decoder identities fence old callbacks even when frame tokens repeat", () => withAdapter((adapter) => {
+    const old = configuredDesktop(adapter);
+    receivePicture(adapter, old.attempt);
+    const oldCallback = takePicture(adapter, old.attempt, 20.2);
+    adapter.desktopOutput(old.decoder, oldCallback, 21);
+    adapter.disconnect(old.attempt);
+    adapter.desktopDecoderClosed(old.decoder);
+    fails("browser_connection_state_invalid", () => adapter.begin("observer", 22));
+    adapter.desktopFrameClosed(old.decoder, oldCallback, 24);
+
+    const current = configuredDesktop(adapter, { start: 100 });
+    assert.ok(current.attempt > old.attempt);
+    assert.ok(current.decoder > old.decoder, "wire generation zero cannot reuse the native callback owner");
+    receivePicture(adapter, current.attempt, 1, 120);
+    const callback = takePicture(adapter, current.attempt, 120.2);
+    assert.equal(callback, oldCallback, "per-session frame tokens intentionally restart");
+
+    for (const late of [
+        () => adapter.desktopConfigured(old.decoder, 9999),
+        () => adapter.desktopOutput(old.decoder, oldCallback, 9999),
+        () => adapter.desktopPresented(old.decoder, oldCallback, 9999, true),
+        () => adapter.desktopFrameClosed(old.decoder, oldCallback, 9999),
+        () => adapter.desktopDecoderClosed(old.decoder),
+        () => adapter.desktopReclaim(old.decoder, 9999),
+    ]) fails("browser_media_record_invalid", late);
+    assert.equal(JSON.parse(adapter.snapshot()).attempt, current.attempt);
+    assert.equal(JSON.parse(adapter.desktopSnapshot()).inflightFrames, 1);
+    const output = JSON.parse(adapter.desktopOutput(current.decoder, callback, 121));
+    assert.equal(output.canPresent, true);
+    adapter.desktopPresented(current.decoder, callback, 122, true);
+    assert.equal(JSON.parse(adapter.snapshot()).view_fresh, true);
+    adapter.desktopFrameClosed(current.decoder, callback, 123);
+    assert.equal(pressure(adapter, current.attempt, 123).frames, 1n);
+    adapter.disconnect(current.attempt);
+    adapter.desktopDecoderClosed(current.decoder);
+}));
+
+test("a restrictive host cannot reduce a later connection's original local offer", () => withAdapter((adapter) => {
+    const old = openedDesktop(adapter, true, { maxDimension: 4096 });
+    adapter.disconnect(old.attempt);
+    const current = openedDesktop(adapter, true, { start: 100 });
+    assert.ok(current.attempt > old.attempt);
+    assert.equal(adapter.configurationReady(), true);
+    assert.equal(noAuthority(adapter).refusal_code, null);
+    adapter.disconnect(current.attempt);
 }));
 
 test("superseded receive allocations release full credit without a decoder callback", () => withAdapter((adapter) => {

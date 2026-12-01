@@ -19,7 +19,7 @@
 
 /* Positive results are progress, negative results are bounded categories. */
 enum { FR_OK=0, FR_AGAIN=1, FR_EOF=2, FR_INVALID=-1, FR_UNAVAILABLE=-2,
-       FR_MEMORY=-3, FR_CODEC=-4, FR_GEOMETRY=-5, FR_DISPLAY=-6 };
+       FR_MEMORY=-3, FR_CODEC=-4, FR_GEOMETRY=-5, FR_DISPLAY=-6, FR_OBSERVATION=-7 };
 static int result(int r) {
     if (r >= 0) return FR_OK;
     if (r == AVERROR(EAGAIN)) return FR_AGAIN;
@@ -400,6 +400,7 @@ int fr_decoder_receive(FrDecoder *d,uint8_t *out,size_t len,int64_t *pts) {
 }
 
 #include "x11_image.c"
+#include "linux_observation.h"
 
 typedef struct {
     Display *display; Window window,canvas; GC gc;
@@ -409,6 +410,8 @@ typedef struct {
     FrXImageTransfer *front;
     FrXImageTransfer *capture;
     FrXImageStats retired_transfer;
+    FrObservationReader *observation;
+    int observation_ended;
 } FrX11;
 static int fr_x11_retire(FrX11 *x) {
     x->invalid=1; x->exposed=0;
@@ -426,12 +429,37 @@ static int fr_x11_retire(FrX11 *x) {
        Default DestroyAll removes the child even after an UnmapNotify preceded
        destruction. No request is sent to a potentially dead window ID. Capture
        connections may have borrowed DAMAGE state and are never closed here. */
-    if (x->presenter==2 && x->display) {
+    if ((x->presenter==2 || x->observation_ended) && x->display) {
         if (x->gc) XFreeGC(x->display,x->gc);
         XCloseDisplay(x->display);
         x->display=NULL; x->gc=NULL; x->canvas=0;
     }
     return FR_GEOMETRY;
+}
+/* Never call this from inside an image submission: retirement owns/frees the
+   transfer. Its final-admission callback below only latches reader failure. */
+int fr_x11_check_observation(FrX11 *x) {
+    if (!x) return FR_INVALID;
+    if (x->observation_ended) return FR_OBSERVATION;
+    if (x->observation && !fr_observation_check(x->observation)) {
+        x->observation_ended=1;
+        fr_x11_retire(x);
+        return FR_OBSERVATION;
+    }
+    return FR_OK;
+}
+int fr_x11_bind_observation(FrX11 *x,uint32_t parent,uint32_t descriptor) {
+    if (!x || !x->presenter || x->invalid || x->front || x->observation)
+        return FR_INVALID;
+    if (!fr_observation_reader_new(parent,descriptor,&x->observation)) {
+        x->observation_ended=1;
+        fr_x11_retire(x);
+        return FR_OBSERVATION;
+    }
+    return fr_x11_check_observation(x);
+}
+static int fr_x11_admit_submission(void *reader) {
+    return fr_observation_check(reader);
 }
 /* A catalog owns ONE X connection. Selection transfers that same connection,
    never reopening DISPLAY after the user chose a source. X11 screens are root
@@ -493,6 +521,8 @@ int fr_x11_screen_select(FrScreens *s,uint32_t index,uint64_t root,uint32_t w,ui
     *out=x; return FR_OK;
 }
 static int fr_x11_geometry(FrX11 *x) {
+    int observation=fr_x11_check_observation(x);
+    if (observation!=FR_OK) return observation;
     if (x->invalid) return FR_GEOMETRY;
     XWindowAttributes a; XEvent event;
     if (x->presenter) {
@@ -528,11 +558,12 @@ static int fr_x11_geometry(FrX11 *x) {
         if (a.x!=0 || a.y!=0 || a.width!=x->w || a.height!=x->h || a.map_state!=IsViewable)
             return fr_x11_retire(x);
     }
-    return FR_OK;
+    return fr_x11_check_observation(x);
 }
 /* Used again after encoding before a pending access unit leaves the worker. */
 int fr_x11_validate(FrX11 *x) {
     if (!x) return FR_INVALID;
+    if (x->observation_ended) return FR_OBSERVATION;
     if (x->invalid) return FR_GEOMETRY;
     if (!x->display) return FR_INVALID;
     return fr_x11_geometry(x);
@@ -541,6 +572,7 @@ void fr_x11_free(FrX11 *x) {
     if (!x) return;
     fr_ximage_free(x->capture);
     fr_ximage_free(x->front);
+    fr_observation_reader_free(x->observation);
     /* XCloseDisplay's default DestroyAll releases our own window, even when
        UnmapNotify retired us before a queued DestroyNotify could be consumed.
        Do not address a potentially destroyed XID during cleanup. Borrowed UI
@@ -635,7 +667,7 @@ int fr_x11_capture(FrX11 *x,uint8_t *out,size_t len) {
         for (int y=0;y<x->h;y++)
             memcpy(out+(size_t)y*x->w*4,image->data+(size_t)y*image->bytes_per_line,(size_t)x->w*4);
         for (size_t i=3;i<len;i+=4) out[i]=255;
-        XDestroyImage(image); return FR_OK;
+        XDestroyImage(image); return fr_x11_check_observation(x);
     }
     if (!x->capture) {
         code=fr_ximage_new(x->display,DefaultVisual(x->display,x->screen),24,
@@ -656,14 +688,18 @@ void fr_x11_transfer_stats(FrX11 *x,FrXImageStats *out) {
 static int fr_x11_front(FrX11 *x,size_t len) {
     if (x->front) return len==x->front->length ? FR_OK : FR_INVALID;
     if (!bgra_buffer(x->w,x->h,len)) return FR_INVALID;
-    return fr_ximage_new(x->display,DefaultVisual(x->display,x->screen),24,
-                         x->w,x->h,0,&x->front);
+    int code=fr_ximage_new(x->display,DefaultVisual(x->display,x->screen),24,
+                           x->w,x->h,0,&x->front);
+    if (code==FR_OK && x->observation)
+        fr_ximage_bind_submission_check(x->front,fr_x11_admit_submission,x->observation);
+    return code;
 }
 static int fr_x11_draw_front(FrX11 *x) {
     /* Clear before submission: later expose events remain pending. Never raise
        a borrowed window, or an idle window merely because it needs repaint. */
     x->exposed=0;
     int code=fr_ximage_draw(x->front,x->canvas?x->canvas:x->window,x->gc);
+    if (code==FR_OBSERVATION) return fr_x11_check_observation(x);
     if (code!=FR_OK) { fr_x11_retire(x); return code; }
     return fr_x11_geometry(x);
 }
@@ -685,6 +721,7 @@ int fr_x11_present_regions(FrX11 *x,const uint8_t *bgra,size_t len,
     if (code!=FR_OK) return code;
     if (x->exposed) return fr_x11_draw_front(x);
     code=fr_ximage_draw_regions(x->front,x->canvas?x->canvas:x->window,x->gc,regions,count);
+    if (code==FR_OBSERVATION) return fr_x11_check_observation(x);
     if (code!=FR_OK) { fr_x11_retire(x); return code; }
     return fr_x11_geometry(x);
 }
@@ -701,26 +738,48 @@ int fr_x11_maintain_presentation(FrX11 *x,int *repainted,size_t *retained_bytes)
     *retained_bytes=(size_t)x->w*(size_t)x->h*4; return FR_OK;
 }
 
-/* Wait only in the media child. The authority owner independently supervises
-   this entire process. No timer, thread, new X connection, or event FIFO. */
-int fr_x11_wait_presentation_input(FrX11 *x,int input,int *input_ready) {
-    if (!x || !x->display || !x->presenter || input<0 || !input_ready ||
-        input==ConnectionNumber(x->display)) return FR_INVALID;
+/* Wait only in the media child, with no replacement thread/event queue.
+   A bound original observation expires even with a frozen parent and idle X11;
+   explicit revocation is independently observed within the bounded poll. */
+static int fr_x11_wait_presentation_io(FrX11 *x,int input,short events,int *input_ready) {
+    if (!x || !x->presenter || input<0 || !input_ready) return FR_INVALID;
     *input_ready=0;
-    struct pollfd fds[2]={{input,POLLIN,0},{ConnectionNumber(x->display),POLLIN,0}};
-    int n;
-    /* Check the parent before touching Xlib, even when local events are queued.
-       HUP is readiness for EOF, not permission to keep painting forever. */
-    do { n=poll(fds,1,0); } while (n<0 && errno==EINTR);
-    if (n<0 || (fds[0].revents&POLLNVAL)) return FR_INVALID;
-    if (fds[0].revents&(POLLIN|POLLHUP|POLLERR)) { *input_ready=1; return FR_OK; }
+    int code=fr_x11_check_observation(x); if (code!=FR_OK) return code;
     if (x->invalid) return FR_GEOMETRY;
-    if (x->exposed || XEventsQueued(x->display,QueuedAlready)>0) return FR_OK;
-    do { n=poll(fds,2,-1); } while (n<0 && errno==EINTR);
+    if (!x->display || input==ConnectionNumber(x->display)) return FR_INVALID;
+    struct pollfd fds[2]={{input,events,0},{ConnectionNumber(x->display),POLLIN,0}};
+    int n;
+    /* Parent EOF retains priority over native repaint, but never over original
+       expiry. Recheck after EINTR so a signal flood cannot renew the wait. */
+    for (;;) {
+        code=fr_x11_check_observation(x); if (code!=FR_OK) return code;
+        n=poll(fds,1,0);
+        if (n>=0 || errno!=EINTR) break;
+    }
+    code=fr_x11_check_observation(x); if (code!=FR_OK) return code;
     if (n<0 || (fds[0].revents&POLLNVAL)) return FR_INVALID;
-    if (fds[0].revents&(POLLIN|POLLHUP|POLLERR)) { *input_ready=1; return FR_OK; }
-    if (fds[1].revents&(POLLERR|POLLHUP|POLLNVAL)) return FR_DISPLAY;
-    return FR_OK; /* the next bounded maintenance turn consumes native events */
+    if (fds[0].revents&(events|POLLHUP|POLLERR)) { *input_ready=1; return FR_OK; }
+    if (x->exposed || XEventsQueued(x->display,QueuedAlready)>0) return FR_OK;
+    for (;;) {
+        code=fr_x11_check_observation(x); if (code!=FR_OK) return code;
+        int timeout=x->observation ? fr_observation_wait_ms(x->observation) : -1;
+        if (x->observation && timeout<0) return fr_x11_check_observation(x);
+        n=poll(fds,2,timeout);
+        code=fr_x11_check_observation(x); if (code!=FR_OK) return code;
+        if (n<0 && errno==EINTR) continue;
+        if (!n) continue; /* only the authority check, no idle Xlib round trip */
+        if (n<0 || (fds[0].revents&POLLNVAL)) return FR_INVALID;
+        if (fds[0].revents&(events|POLLHUP|POLLERR)) { *input_ready=1; return FR_OK; }
+        if (fds[1].revents&(POLLERR|POLLHUP|POLLNVAL)) return FR_DISPLAY;
+        return FR_OK; /* the next bounded maintenance turn consumes native events */
+    }
+}
+
+int fr_x11_wait_presentation_input(FrX11 *x,int input,int *ready) {
+    return fr_x11_wait_presentation_io(x,input,POLLIN,ready);
+}
+int fr_x11_wait_presentation_output(FrX11 *x,int output,int *ready) {
+    return fr_x11_wait_presentation_io(x,output,POLLOUT,ready);
 }
 
 /* Borrowed X connection, selected whole-monitor rectangle. This never captures

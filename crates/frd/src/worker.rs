@@ -126,6 +126,8 @@ pub struct Launch {
     mapped_target: Option<worker::presentation::MappedX11Target>,
     retirement: Option<retirement::Registration>,
     local: Option<Box<dyn LocalPresenter>>,
+    #[cfg(target_os = "linux")]
+    observation: Option<std::os::fd::OwnedFd>,
 }
 impl Launch {
     pub fn new(
@@ -158,6 +160,8 @@ impl Launch {
             mapped_target: None,
             retirement: None,
             local: None,
+            #[cfg(target_os = "linux")]
+            observation: None,
         })
     }
     /// A macOS capture worker. Its desktop is the logged-in window-server
@@ -201,6 +205,8 @@ impl Launch {
             mapped_target: None,
             retirement: None,
             local: None,
+            #[cfg(target_os = "linux")]
+            observation: None,
         })
     }
     /// Present through an in-process native decoder instead of a child; see
@@ -220,7 +226,20 @@ impl Launch {
             mapped_target: None,
             retirement: None,
             local: Some(presenter),
+            #[cfg(target_os = "linux")]
+            observation: None,
         })
+    }
+    /// Retain a sealed original-observation projection in the trusted parent.
+    /// The child opens this exact descriptor read-only before confinement; it is
+    /// never inherited writable or selected by a peer/decoder reply.
+    #[cfg(target_os = "linux")]
+    pub fn with_observation_fd(mut self, descriptor: std::os::fd::OwnedFd) -> Result<Self, Error> {
+        if self.role != Role::Present || self.local.is_some() || self.observation.is_some() {
+            return Err(Error::InvalidLaunch);
+        }
+        self.observation = Some(descriptor);
+        Ok(self)
     }
     /// Keep the exact child collectable if asynchronous startup fails or is
     /// dropped before returning a Worker. Store the returned owner in the
@@ -542,6 +561,10 @@ pub struct Worker {
     /// In-process presentation, retained until its exact blocking task retires.
     local: Option<local::Owner>,
     in_process: bool,
+    /// Prevent descriptor reuse while the original child opens its read-only
+    /// mapping. Keeping it until this worker retires never keeps authority live.
+    #[cfg(target_os = "linux")]
+    _observation: Option<std::os::fd::OwnedFd>,
     /// While a capture worker lives, this process's timed waits (the capture
     /// cadence) end on time instead of on Windows' 15.625 ms default tick.
     #[cfg(windows)]
@@ -718,6 +741,8 @@ impl Worker {
             mapped_target: _,
             retirement,
             local,
+            #[cfg(target_os = "linux")]
+            observation,
         } = launch;
         if local.is_some() {
             return Err(Error::InvalidLaunch);
@@ -743,6 +768,13 @@ impl Worker {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
+        #[cfg(target_os = "linux")]
+        if let Some(descriptor) = &observation {
+            use std::os::fd::AsRawFd;
+            command
+                .arg("--observation-fd")
+                .arg(descriptor.as_raw_fd().to_string());
+        }
         // A Unix worker leads its own process group, ended as one. A Windows
         // worker starts no processes; it ends itself when frd does
         // (`--parent-pid`).
@@ -775,6 +807,8 @@ impl Worker {
             selected: None,
             local: None,
             in_process: false,
+            #[cfg(target_os = "linux")]
+            _observation: observation,
             #[cfg(windows)]
             _timer: (role == Role::Capture).then(fr_winsys::time::FineTimer::begin),
         };

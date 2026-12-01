@@ -41,6 +41,11 @@ static int fr_decoder_sandbox_enter(int input,int output,int diagnostic,int xfd)
     if (in_flags<0 || out_flags<0 || err_flags<0 || x_flags<0 ||
         (in_flags&O_ACCMODE)==O_WRONLY || (out_flags&O_ACCMODE)==O_RDONLY ||
         (err_flags&O_ACCMODE)==O_RDONLY || (x_flags&O_ACCMODE)!=O_RDWR) return 0;
+    /* A frozen parent must not pin a displayed canvas by filling a large
+       snapshot reply. The worker polls its original fence before every partial
+       write; nonblocking output makes that admission true even after readiness.
+       Set flags before TSYNC, without changing the syscall/descriptor allowlist. */
+    if (fcntl(output,F_SETFL,out_flags|O_NONBLOCK)!=0) return 0;
     unsigned int self=(unsigned int)getpid();
     struct sock_filter filter[]={
         BPF_STMT(BPF_LD|BPF_W|BPF_ABS,offsetof(struct seccomp_data,arch)),

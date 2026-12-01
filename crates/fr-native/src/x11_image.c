@@ -22,7 +22,7 @@
 extern xcb_connection_t *XGetXCBConnection(Display *);
 static xcb_extension_t fr_shm_extension = {"MIT-SHM", 0};
 enum { IMAGE_OK=0, IMAGE_INVALID=-1, IMAGE_UNAVAILABLE=-2,
-       IMAGE_MEMORY=-3, IMAGE_DISPLAY=-6 };
+       IMAGE_MEMORY=-3, IMAGE_DISPLAY=-6, IMAGE_OBSERVATION=-7 };
 struct FrXImageTransfer {
     Display *display;
     XImage *image;
@@ -31,7 +31,16 @@ struct FrXImageTransfer {
     int capture, failed, ready;
     size_t length;
     FrXImageStats stats;
+    int (*admit_submission)(void *);
+    void *admission_context;
 };
+void fr_ximage_bind_submission_check(FrXImageTransfer *t,int (*admit)(void *),void *context) {
+    if (!t) return;
+    t->admit_submission=admit; t->admission_context=context;
+}
+static int fr_ximage_admitted(FrXImageTransfer *t) {
+    return !t->admit_submission || t->admit_submission(t->admission_context);
+}
 
 /* Xproto's fixed structures are the system wire ABI. xcb supplies the major
    opcode/length, checked error routing and descriptor transport. Two preceding
@@ -260,6 +269,7 @@ int fr_ximage_draw_regions(FrXImageTransfer *t, Drawable drawable, GC gc,
     XFlush(t->display);
     if (t->segment) {
         unsigned int sequences[2]={0};
+        size_t submitted=0;
         /* Submit both rectangles before waiting. They borrow the same immutable
            image, and ALL checked completions precede any reuse or unmapping. */
         for (size_t i=0;i<count;++i) {
@@ -273,25 +283,32 @@ int fr_ximage_draw_regions(FrXImageTransfer *t, Drawable drawable, GC gc,
             request.srcWidth=(uint16_t)r[2]; request.srcHeight=(uint16_t)r[3];
             request.dstX=(int16_t)r[0]; request.dstY=(int16_t)r[1];
             request.depth=24; request.format=ZPixmap; request.shmseg=t->segment;
+            if (!fr_ximage_admitted(t)) break;
             sequences[i]=fr_shm_request(t->connection,X_ShmPutImage,1,
                                         &request,sizeof(request),-1);
+            ++submitted;
         }
         int ok=1;
-        for (size_t i=0;i<count;++i) {
+        for (size_t i=0;i<submitted;++i) {
             if (fr_shm_checked(t->connection,sequences[i]))
                 fr_image_count(&t->stats.images,1);
             else ok=0;
         }
         if (!ok) { t->failed=1; return IMAGE_DISPLAY; }
+        if (submitted!=count) return IMAGE_OBSERVATION;
     } else {
+        size_t submitted=0;
         for (size_t i=0;i<count;++i) {
             const uint32_t *r=regions[i];
+            if (!fr_ximage_admitted(t)) break;
             XPutImage(t->display,drawable,gc,image,(int)r[0],(int)r[1],
                       (int)r[0],(int)r[1],r[2],r[3]);
+            ++submitted;
             fr_image_count(&t->stats.socket_pixel_bytes,(uint64_t)r[2]*r[3]*4);
         }
-        XSync(t->display,False);
-        fr_image_count(&t->stats.images,count);
+        if (submitted) XSync(t->display,False);
+        fr_image_count(&t->stats.images,submitted);
+        if (submitted!=count) return IMAGE_OBSERVATION;
     }
     /* Server submission completion, never compositor/scanout visibility. */
     return IMAGE_OK;

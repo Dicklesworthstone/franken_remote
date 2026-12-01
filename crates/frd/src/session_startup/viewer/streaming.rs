@@ -114,6 +114,20 @@ impl Statistics {
         }
     }
 }
+/// A native final consumer's projection of the original observation. It may
+/// shorten or stop that lifetime, never renew it or create replacement authority.
+pub trait NativeObservationFence: Send + Sync {
+    /// Sample the native clock BEFORE calling `original`, then project only the
+    /// returned remaining duration. The callback borrows the original lifetime
+    /// for this call only; it must not be stored. Preserve an earlier projection
+    /// for an unchanged deadline, reject clock failure/rollback, and never revive
+    /// an expired projection. Return false to terminally stop the original.
+    fn publish(&self, original: &dyn Fn() -> Option<(u64, u64)>) -> bool;
+    /// Nonblocking terminal stop. Must not acquire native/session locks or
+    /// reenter the session: this also runs synchronously from Cx cancellation.
+    fn stop(&self);
+}
+
 /// Independently usable terminal stop; it cannot replace observation or acquire
 /// input. A native decoder never owns or blocks this handle.
 #[derive(Clone)]
@@ -136,14 +150,37 @@ impl StreamingViewerControl {
     /// Terminal cancellation of the ORIGINAL session, including a handle retained
     /// before decoder startup or input promotion. This never grants authority.
     pub fn is_stopped(&self) -> bool {
-        self.cx.is_cancel_requested()
-            || self.observation.check().is_err()
+        self.observation_bounds().is_none()
+    }
+
+    /// Sample the original observation clock and its confirmed exclusive bound.
+    /// This is only a conservative projection input for a native final consumer;
+    /// it cannot extend, replace or renew the original observation.
+    pub fn observation_bounds(&self) -> Option<(u64, u64)> {
+        if self.cx.is_cancel_requested()
             || self.input.as_ref().is_some_and(ViewerControl::is_stopped)
+        {
+            self.observation.stop();
+            return None;
+        }
+        self.observation.bounds().ok()
+    }
+
+    /// Bind one native projection and terminal stop to this original lifetime.
+    /// Every confirmed bound update is propagated in a conservative order;
+    /// direct original-Cx cancellation also invokes its nonblocking stop.
+    /// A second binding is refused and cannot replace the original projection.
+    pub fn bind_observation_fence(
+        &self,
+        fence: std::sync::Arc<dyn NativeObservationFence>,
+    ) -> bool {
+        self.observation.bind_fence(fence)
     }
     pub fn stop(&self) {
         if let Some(input) = &self.input {
             input.stop();
         }
+        self.observation.stop();
         self.cx.cancel_fast(CancelKind::User);
     }
 }

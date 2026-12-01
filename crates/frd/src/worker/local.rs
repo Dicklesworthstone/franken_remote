@@ -397,6 +397,8 @@ impl Worker {
             selected: None,
             local: Some(local),
             in_process: true,
+            #[cfg(target_os = "linux")]
+            _observation: None,
             #[cfg(windows)]
             _timer: None,
         };

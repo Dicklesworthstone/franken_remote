@@ -122,6 +122,7 @@ mod linux {
     fn native(e: NativeError) -> Error {
         match e {
             NativeError::GeometryChanged => Error::GeometryChanged,
+            NativeError::ObservationEnded => Error::ObservationEnded,
             NativeError::Unavailable | NativeError::DisplayUnavailable => Error::Unsupported,
             NativeError::Allocation => Error::Allocation,
             _ => Error::NativeFailure,
@@ -159,6 +160,8 @@ mod linux {
         record: Option<&[u8]>,
         destination: Option<Destination>,
         input: BorrowedFd<'_>,
+        output: BorrowedFd<'_>,
+        observation: Option<(u32, u32)>,
     ) -> Result<Media, Error> {
         let limits = configuration.limits()?;
         let config = configuration.codec()?;
@@ -183,12 +186,17 @@ mod linux {
                     ),
                 }
                 .map_err(native)?;
+                if let Some((parent, descriptor)) = observation {
+                    surface
+                        .bind_observation(parent, descriptor)
+                        .map_err(native)?;
+                }
                 // Create only the bounded slice pool before TSYNC. Remote
                 // parameter sets are admitted and parsed after EVERY thread is
                 // confined; no new thread or syscall permission is needed later.
                 let prepared = HevcDecoder::prepare(config, limits).map_err(native)?;
                 surface
-                    .confine_decoder_process(input, io::stdout().as_fd(), io::stderr().as_fd())
+                    .confine_decoder_process(input, output, io::stderr().as_fd())
                     .map_err(|_| Error::SandboxUnavailable)?;
                 Media::Present {
                     surface,
@@ -206,7 +214,107 @@ mod linux {
             }
         })
     }
+    /// A pipe read can return a partial record. Re-enter original observation
+    /// admission before EVERY subsequent read so a parent frozen midway through
+    /// a header/pixel command cannot pin a stale displayed canvas indefinitely.
+    struct GuardedInput<'a> {
+        media: &'a mut Media,
+        input: &'a mut File,
+        failure: Option<Error>,
+    }
+    impl io::Read for GuardedInput<'_> {
+        fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+            if bytes.is_empty() {
+                return Ok(0);
+            }
+            if let Err(error) = self.media.wait_for_input(self.input.as_fd()) {
+                self.failure = Some(error);
+                return Err(io::Error::other("original observation ended"));
+            }
+            io::Read::read(self.input, bytes)
+        }
+    }
+
+    struct GuardedOutput<'a> {
+        media: &'a mut Media,
+        output: &'a mut File,
+        failure: Option<Error>,
+    }
+    impl io::Write for GuardedOutput<'_> {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if bytes.is_empty() {
+                return Ok(0);
+            }
+            loop {
+                if let Err(error) = self.media.wait_for_output(self.output.as_fd()) {
+                    self.failure = Some(error);
+                    return Err(io::Error::other("original observation ended"));
+                }
+                match io::Write::write(self.output, bytes) {
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                        ) => {}
+                    result => return result,
+                }
+            }
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            // This is an unbuffered File, never StdoutLock/LineWriter.
+            if let Err(error) = self.media.check_observation() {
+                self.failure = Some(error);
+                return Err(io::Error::other("original observation ended"));
+            }
+            Ok(())
+        }
+    }
+
     impl Media {
+        fn check_observation(&mut self) -> Result<(), Error> {
+            if let Self::Present { surface, .. } = self {
+                surface.check_observation().map_err(native)?;
+            }
+            Ok(())
+        }
+        fn read_request(
+            &mut self,
+            input: &mut File,
+            limits: &ProtocolLimits,
+        ) -> Result<Option<Record>, Error> {
+            let mut guarded = GuardedInput {
+                media: self,
+                input,
+                failure: None,
+            };
+            let result = Record::read(&mut guarded, limits);
+            guarded.failure.map_or(result, Err)
+        }
+        fn write_reply(
+            &mut self,
+            output: &mut File,
+            reply: Record,
+            limits: &ProtocolLimits,
+        ) -> Result<(), Error> {
+            let mut guarded = GuardedOutput {
+                media: self,
+                output,
+                failure: None,
+            };
+            let result = reply.write(&mut guarded, limits);
+            guarded.failure.map_or(result, Err)
+        }
+        fn wait_for_output(&mut self, output: BorrowedFd<'_>) -> Result<(), Error> {
+            if let Self::Present { surface, .. } = self {
+                while !surface
+                    .wait_for_presentation_output(output)
+                    .map_err(native)?
+                {
+                    surface.maintain_presentation().map_err(native)?;
+                }
+            }
+            Ok(())
+        }
         fn wait_for_input(&mut self, input: BorrowedFd<'_>) -> Result<(), Error> {
             if let Self::Present { surface, .. } = self {
                 while !surface.wait_for_presentation_input(input).map_err(native)? {
@@ -385,6 +493,7 @@ mod linux {
         fn read_presentation(&mut self, body: &[u8]) -> Result<(Kind, Vec<u8>), Error> {
             let expected = Stamp::decode(body)?;
             let Self::Present {
+                surface,
                 pending,
                 fitted,
                 last,
@@ -394,6 +503,7 @@ mod linux {
             else {
                 return Err(Error::WrongRole);
             };
+            surface.check_observation().map_err(native)?;
             let absent = |reason: Absent| Ok((Kind::PresentationAbsent, reason.encode().to_vec()));
             if pending.is_some() {
                 return absent(Absent::Busy);
@@ -411,12 +521,14 @@ mod linux {
                     None => return absent(Absent::NoFrame),
                 },
             };
-            match Snapshot::encode(
+            let encoded = Snapshot::encode(
                 stamp,
                 retained.width(),
                 retained.height(),
                 retained.pixels(),
-            ) {
+            );
+            surface.check_observation().map_err(native)?;
+            match encoded {
                 Ok(body) => Ok((Kind::PresentationPixels, body)),
                 // Optional export cannot take down the live decoder because
                 // its independent copy ceiling or allocation was unavailable.
@@ -535,7 +647,8 @@ mod linux {
         sequence: &mut Sequence,
         identity: &mut worker::Identity,
         input: &mut (impl io::Read + AsFd),
-        output: &mut impl io::Write,
+        output: &mut (impl io::Write + AsFd),
+        observation: Option<(u32, u32)>,
     ) -> Result<Option<Initialized>, Error> {
         if first.header.kind == Kind::DiscoverCapture {
             if role != Role::Capture {
@@ -555,13 +668,25 @@ mod linux {
         let (configuration, media, ready) = match (role, first.header.kind) {
             (Role::Capture, Kind::Configure) => {
                 let c = Configuration::decode(first.body())?;
-                (c, open(role, c, None, None, input.as_fd())?, Kind::Ready)
+                (
+                    c,
+                    open(role, c, None, None, input.as_fd(), output.as_fd(), None)?,
+                    Kind::Ready,
+                )
             }
             (Role::Present, Kind::ConfigureDecoder) => {
                 let (c, record) = Configuration::decode_decoder(first.body())?;
                 (
                     c,
-                    open(role, c, Some(record), None, input.as_fd())?,
+                    open(
+                        role,
+                        c,
+                        Some(record),
+                        None,
+                        input.as_fd(),
+                        output.as_fd(),
+                        observation,
+                    )?,
                     Kind::DecoderReady,
                 )
             }
@@ -576,6 +701,8 @@ mod linux {
                         Some(record),
                         Some(Destination::Native(target)),
                         input.as_fd(),
+                        output.as_fd(),
+                        observation,
                     )?,
                     Kind::PresentationReady,
                 )
@@ -591,6 +718,8 @@ mod linux {
                         Some(record),
                         Some(Destination::Fitted(target)),
                         input.as_fd(),
+                        output.as_fd(),
+                        observation,
                     )?,
                     Kind::FittedPresentationReady,
                 )
@@ -606,6 +735,8 @@ mod linux {
                         Some(record),
                         Some(Destination::Mapped(target)),
                         input.as_fd(),
+                        output.as_fd(),
+                        observation,
                     )?,
                     Kind::MappedPresentationReady,
                 )
@@ -840,13 +971,21 @@ mod linux {
             .parse::<u32>()
             .map_err(|_| Error::WrongState)?;
         bind_worker_parent(parent).map_err(native)?;
-        let verify = match args.next().as_deref() {
-            None => false,
-            Some("--verify-readback") if role == Role::Present => true,
-            _ => return Err(Error::Malformed),
-        };
-        if args.next().is_some() {
-            return Err(Error::Malformed);
+        let mut verify = false;
+        let mut observation = None;
+        while let Some(argument) = args.next() {
+            match argument.as_str() {
+                "--verify-readback" if role == Role::Present && !verify => verify = true,
+                "--observation-fd" if role == Role::Present && observation.is_none() => {
+                    let descriptor = args
+                        .next()
+                        .ok_or(Error::Malformed)?
+                        .parse::<u32>()
+                        .map_err(|_| Error::Malformed)?;
+                    observation = Some((parent, descriptor));
+                }
+                _ => return Err(Error::Malformed),
+            }
         }
         let (stdin, stdout) = (io::stdin(), io::stdout());
         // StdinLock buffers reads and may hide a queued Stop from fd readiness.
@@ -863,6 +1002,11 @@ mod linux {
             // A separate role and process: no X11 surface, codec or input here.
             return crate::audio::serve(first, sequence, &mut input, &mut output);
         }
+        // Keep audio's existing output owner above. Media replies use one raw
+        // descriptor: confinement makes it nonblocking, so large snapshots can
+        // yield back to original observation admission between partial writes.
+        drop(output);
+        let mut output = File::from(stdout.as_fd().try_clone_to_owned().map_err(|_| Error::Io)?);
         let initialized = initialize(
             first,
             role,
@@ -870,6 +1014,7 @@ mod linux {
             &mut identity,
             &mut input,
             &mut output,
+            observation,
         );
         let Some((configuration, mut media, ready, body)) = (match initialized {
             Ok(value) => value,
@@ -887,10 +1032,14 @@ mod linux {
             return Ok(());
         };
         let limits = configuration.limits()?;
-        Record::new(ready, identity, body, &limits)?.write(&mut output, &limits)?;
+        media.check_observation()?;
+        media.write_reply(
+            &mut output,
+            Record::new(ready, identity, body, &limits)?,
+            &limits,
+        )?;
         loop {
-            media.wait_for_input(input.as_fd())?;
-            let Some(request) = Record::read(&mut input, &limits)? else {
+            let Some(request) = media.read_request(&mut input, &limits)? else {
                 break;
             };
             let identity = request.header.identity;
@@ -901,18 +1050,29 @@ mod linux {
                 return Record::new(Kind::Stopped, identity, Vec::new(), &limits)?
                     .write(&mut output, &limits);
             }
-            match media.handle(request, &limits, verify) {
+            let response = media.handle(request, &limits, verify).and_then(|reply| {
+                media.check_observation()?;
+                Ok(reply)
+            });
+            match response {
                 Ok((kind, body)) => {
-                    Record::new(kind, identity, body, &limits)?.write(&mut output, &limits)?;
+                    media.write_reply(
+                        &mut output,
+                        Record::new(kind, identity, body, &limits)?,
+                        &limits,
+                    )?;
                 }
                 Err(error) => {
-                    Record::new(
-                        Kind::Refused,
-                        identity,
-                        (error as u16).to_be_bytes().to_vec(),
+                    media.write_reply(
+                        &mut output,
+                        Record::new(
+                            Kind::Refused,
+                            identity,
+                            (error as u16).to_be_bytes().to_vec(),
+                            &limits,
+                        )?,
                         &limits,
-                    )?
-                    .write(&mut output, &limits)?;
+                    )?;
                     return Err(error);
                 }
             }

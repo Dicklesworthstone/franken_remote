@@ -393,6 +393,9 @@ pub mod viewer_cursor;
 #[cfg(all(target_os = "linux", feature = "linux-viewer-window"))]
 pub mod viewer_window;
 
+#[cfg(all(target_os = "linux", feature = "linux-viewer-window"))]
+mod linux_observation;
+
 #[cfg(all(target_os = "linux", feature = "linux-desktop"))]
 pub mod desktop;
 

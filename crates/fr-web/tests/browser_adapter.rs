@@ -500,6 +500,7 @@ fn ticketed_desktop() -> (BrowserConnectionAdapter, BrowserAttempt) {
     assert!(adapter.needs_video());
     (adapter, attempt)
 }
+
 fn select_desktop_display(adapter: &mut BrowserConnectionAdapter, attempt: BrowserAttempt) {
     use fr_wire::{display, input::InputDirection};
     let binding = desktop_grant().descriptor.binding;
@@ -562,7 +563,6 @@ fn media_binding_before_the_original_display_choice_is_refused() {
     assert!(!adapter.needs_video());
     assert_no_authority(&adapter);
 }
-
 #[test]
 fn desktop_open_and_attachment_do_not_fabricate_decoder_or_input_readiness() {
     let (mut adapter, attempt) = ticketed_desktop();
