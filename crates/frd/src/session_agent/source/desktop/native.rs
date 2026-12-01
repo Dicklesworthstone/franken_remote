@@ -334,6 +334,9 @@ where
     L: FnMut(&mut SessionAgent, &mut Context<'_>) -> Result<LocalAction, ()> + Send,
 {
     session.require_shared_profile().map_err(Error::Startup)?;
+    session.service_shared_clock().map_err(|error| {
+        Error::Publication(crate::session_startup::PublisherError::Clock(error))
+    })?;
     let mut prepared = match prepare_during_session(
         agent,
         &mut session,

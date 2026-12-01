@@ -464,12 +464,17 @@ fn cleanup_failures_and_other_listener_faults_remain_terminal() {
                 Some(Error::Cleanup(stage))
             );
         }
-        for fault in [
-            ingress::Error::Identity(fr_tailnet::Error::Timeout),
-            ingress::Error::Identity(fr_tailnet::Error::Expired),
-            ingress::Error::CommandUncertain,
+        for end in [
+            LinuxError::Ingress(ingress::Error::Identity(fr_tailnet::Error::Timeout)),
+            LinuxError::Ingress(ingress::Error::Identity(fr_tailnet::Error::Expired)),
+            LinuxError::Ingress(ingress::Error::CommandUncertain),
+            LinuxError::Serial(serial::Error::Host(HostError::Tailnet(
+                fr_tailnet::Error::Timeout,
+            ))),
+            LinuxError::Serial(serial::Error::Host(HostError::Tailnet(
+                fr_tailnet::Error::Expired,
+            ))),
         ] {
-            let end = LinuxError::Ingress(fault);
             assert_eq!(
                 retryable(share.after_cleanup(End::Listener(Err(end)), Ok(()), None)),
                 Error::Listener(Box::new(end))
@@ -486,6 +491,12 @@ fn cleanup_failures_and_other_listener_faults_remain_terminal() {
             );
         }
         for failure in [
+            LinuxError::Serial(serial::Error::Host(HostError::Tailnet(
+                fr_tailnet::Error::Revoked,
+            ))),
+            LinuxError::Serial(serial::Error::Host(HostError::Tailnet(
+                fr_tailnet::Error::IdentityChanged,
+            ))),
             LinuxError::Ingress(ingress::Error::FirewallMismatch),
             LinuxError::Ingress(ingress::Error::InterfaceChanged),
             LinuxError::Ingress(ingress::Error::Identity(fr_tailnet::Error::IdentityChanged)),

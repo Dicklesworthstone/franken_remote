@@ -367,6 +367,17 @@ fn frd_command(args: &[&str]) -> std::process::Command {
 }
 
 fn wait_for_child(mut child: std::process::Child) -> std::process::Output {
+    fn read_bounded(stream: impl std::io::Read) -> Vec<u8> {
+        use std::io::Read as _;
+        let mut bytes = Vec::new();
+        stream.take(16384).read_to_end(&mut bytes).unwrap();
+        bytes
+    }
+    // Some systems have smaller pipe buffers than a valid help response.
+    let stdout = child.stdout.take().expect("piped stdout");
+    let stderr = child.stderr.take().expect("piped stderr");
+    let out = std::thread::spawn(move || read_bounded(stdout));
+    let err = std::thread::spawn(move || read_bounded(stderr));
     let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
     let mut timed_out = false;
     while child.try_wait().expect("try_wait failed").is_none() {
@@ -379,8 +390,13 @@ fn wait_for_child(mut child: std::process::Child) -> std::process::Output {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     assert!(!timed_out, "bounded CLI process did not finish");
-    let output = child.wait_with_output().expect("wait_with_output failed");
+    let output = std::process::Output {
+        status: child.wait().expect("wait failed"),
+        stdout: out.join().unwrap(),
+        stderr: err.join().unwrap(),
+    };
     assert!(output.stdout.len() < 16384, "frd CLI output bound");
+    assert!(output.stderr.len() < 16384, "frd CLI error output bound");
     output
 }
 
@@ -849,7 +865,7 @@ fn unmeasured_status_reports_the_served_capacity_not_the_planned_one() {
     assert!(report.render_json().contains("\"max_viewers\":1"));
 }
 
-/// Help never advertises an unserved HTTPS listener, states exactly what local
+/// Help distinguishes native QUIC from opt-in browser hosting and states what local
 /// approval needs (desktop consent bound to a monitored logind session, no
 /// terminal or unattended fallback), and names the session-lifetime selection.
 #[test]
@@ -858,7 +874,15 @@ fn frd_help_states_the_served_listener_and_prompt_limits() {
     let text = String::from_utf8_lossy(&help.stdout);
     assert!(!text.contains("QUIC and HTTPS"), "{text}");
     assert!(
-        text.contains("no\n                    HTTPS/browser listener exists yet"),
+        text.contains("--port PORT     Ingress port for the native QUIC listener"),
+        "{text}"
+    );
+    assert!(
+        text.contains("--browser-port PORT  Select HTTPS/WSS browser hosting"),
+        "{text}"
+    );
+    assert!(
+        text.contains("a build containing the Rust/WASM browser bundle"),
         "{text}"
     );
     assert!(!text.contains("'local' (prompt)"), "{text}");

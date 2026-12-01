@@ -59,7 +59,7 @@ enum SessionEnd: Equatable {
         case .outsideTailnet: return "Not a tailnet address"
         case .identityChanged: return "This machine's address changed"
         case .tlsRefused: return "Secure connection refused"
-        case .unreachable: return "Host unreachable"
+        case .unreachable: return "Couldn’t reach the host"
         case .hostRefused: return "The host refused the session"
         case .hostBusy: return "The host is busy"
         case .sessionFailed: return "The session failed"
@@ -82,7 +82,7 @@ enum SessionEnd: Equatable {
         case .tlsRefused:
             return "The host's certificate was not valid for this name. The host must serve its Tailscale HTTPS certificate."
         case .unreachable:
-            return "No answer from the host. Check that FrankenRemote is running there and that both devices are online in Tailscale."
+            return "Open Tailscale on this device. If it says Needs Authentication, sign in again. Once Tailscale says Connected, check that the computer is sharing, then return here and choose Retry viewing."
         case .hostRefused:
             return "The host's policy refused this session, or the host declined approval."
         case .hostBusy:

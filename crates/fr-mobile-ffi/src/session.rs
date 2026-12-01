@@ -2052,7 +2052,7 @@ fn run(shared: &Arc<Shared>, config: Config, playback: Option<PlaybackFactory>) 
 }
 
 fn publish_pin(shared: &Shared, watch: Option<&PinWatch>) {
-    let Some(pin) = watch.and_then(PinWatch::get) else {
+    let Some(pin) = watch.and_then(PinWatch::observed) else {
         return;
     };
     let text = pin.to_string();

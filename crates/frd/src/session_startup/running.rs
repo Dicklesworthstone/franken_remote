@@ -104,6 +104,20 @@ impl HostSession {
         Ok(())
     }
 
+    // A shared first viewer can already own this service from source preparation.
+    // A later viewer must start its own instance on its newly admitted connection.
+    pub(crate) fn service_shared_clock(&mut self) -> Result<(), crate::media::clock::Error> {
+        if self.clock.is_none()
+            && self.selection().capabilities.iter().any(|capability| {
+                capability.name == fr_wire::clock::CAPABILITY
+                    && capability.version == fr_wire::clock::VERSION
+            })
+        {
+            self.enable_clock_sync()?;
+        }
+        Ok(())
+    }
+
     /// Publish a locally enumerated, approved disclosure scope and retain the
     /// resulting choice while media runs. Enumeration must not block this owner.
     /// Continue driving this session and dispatch display records between turns.

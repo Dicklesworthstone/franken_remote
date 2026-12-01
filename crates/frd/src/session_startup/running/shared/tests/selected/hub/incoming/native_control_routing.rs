@@ -18,7 +18,7 @@ fn controlled_pair(rt: &Runtime) -> (Incoming, Driver, Cx) {
     let cx = rt.request_cx_with_budget(Budget::INFINITE);
     let profile = ControlProfile::new(
         std::path::Path::new("/nonexistent/fr-input-agent"),
-        ":0",
+        if cfg!(target_os = "macos") { "" } else { ":0" },
         None,
         Seat::default(),
         Capabilities::default()

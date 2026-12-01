@@ -156,6 +156,7 @@ async fn open_sessions(
         decoder::CAPABILITY,
         attachment::CAPABILITY,
         attachment::DELIVERY_CAPABILITY,
+        fr_wire::clock::CAPABILITY,
     ]
     .into_iter()
     .chain(extra.iter().copied())

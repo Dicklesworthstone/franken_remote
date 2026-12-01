@@ -169,6 +169,7 @@ async fn select_media(
     if !native_control::profile(host.selection(), false) {
         return Err(Error::InvalidConfiguration);
     }
+    host.service_shared_clock().map_err(Error::Clock)?;
     while !host.sharing_surface_ready().map_err(Error::Session)? {
         drive(&mut host, budget, entropy, &mut block).await?;
     }

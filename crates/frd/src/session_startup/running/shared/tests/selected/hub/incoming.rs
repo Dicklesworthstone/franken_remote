@@ -29,6 +29,7 @@ async fn fresh(
         decoder::CAPABILITY,
         attachment::CAPABILITY,
         attachment::DELIVERY_CAPABILITY,
+        fr_wire::clock::CAPABILITY,
         fr_wire::display::CAPABILITY,
     ]
     .into_iter()

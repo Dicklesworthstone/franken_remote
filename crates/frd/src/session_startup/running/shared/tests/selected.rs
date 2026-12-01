@@ -68,11 +68,27 @@ async fn selected_publisher(rt: &Runtime) -> (Publisher, ObservationControl, Sha
     )
 }
 async fn select(viewer: &mut ViewerSession) -> SelectedDisplay {
+    let require_clock = viewer
+        .metadata()
+        .selection
+        .capabilities
+        .iter()
+        .any(|capability| {
+            capability.name == fr_wire::clock::CAPABILITY
+                && capability.version == fr_wire::clock::VERSION
+        });
+    if require_clock {
+        viewer.enable_clock_sync(Default::default()).unwrap();
+    }
     let mut choice = viewer.select_display(Duration::from_secs(2)).unwrap();
     let mut chosen = false;
     while !choice.is_complete() {
         choice.dispatch(viewer.io().unwrap().0).unwrap();
-        if !chosen && let Some(catalog) = choice.catalog(viewer.io().unwrap().0).unwrap() {
+        let clock_ready = !require_clock || viewer.clock_correlation().unwrap().is_some();
+        if clock_ready
+            && !chosen
+            && let Some(catalog) = choice.catalog(viewer.io().unwrap().0).unwrap()
+        {
             assert_eq!(
                 catalog.displays().len(),
                 1,
