@@ -1,5 +1,31 @@
 # Implementation status
 
+## Require original cleanup before Windows session replacement (2026-12-01)
+
+The persistent Windows viewer now requires a separate positive receipt from
+the original bounded media, input, file, clipboard and playback cleanup before
+automatic reconnect. A finished session, a user-visible cancellation, elapsed
+time or later worker collection cannot authorize another native owner. Cleanup
+failure and a regressing native clock remain attached to the window; failed
+display/focus replacements cannot bypass them by becoming reconnects. Successful
+completion is published only after original auxiliary owners have been collected.
+
+The owner's automatic recovery and fresh control-request behavior remains in
+place for network interruption, clean session/lease expiry and local presentation
+failure. Explicit authority, identity and trust refusals stop automatic attempts.
+Each replacement still performs normal host admission and starts without old
+input, transfer selections or receive-directory consent. The window remains
+available for explicit Close or its invocation deadline.
+
+Focused shared-completion and portable Windows replacement regressions accompany
+the change. The exact pinned formatter succeeds on the changed Rust files, and
+`git diff --check` passes. Independent source review checks the original-owner
+cleanup and terminal-report paths. Package tests and compiler/Clippy gates are
+still pending after repeated executor loss and shared-disk exhaustion; a fresh
+portable Windows test run is fetching the locked dependencies. No passing test
+or native-device qualification is inferred. Tracking:
+`fr-windows-reconnect-cleanup-n7cq`.
+
 ## Preserve browser reconnect and Linux presentation ownership (2026-12-01)
 
 Browser reconnects now preserve lifetime decoder identities while installing

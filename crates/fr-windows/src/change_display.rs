@@ -110,9 +110,9 @@ pub enum Cause {
     /// foreground event before opening fresh viewing.
     FocusLost,
     /// The session ended or failed without the user closing the window. A
-    /// window never gives up: once the old session has finished it opens a
-    /// fresh one (after a backoff, and only while the window is shown), with
-    /// no limit on how many times, and control resumes by itself.
+    /// persistent window intent opens a fresh owner after positive original
+    /// cleanup (with backoff, only while shown). There is no attempt limit;
+    /// hard cleanup/clock failure cannot authorize another owner.
     Reconnect,
 }
 
@@ -123,6 +123,7 @@ pub enum Refusal {
     Clock,
     Expired,
     Cleanup,
+    Reconnect,
     Presentation,
     Start,
 }
@@ -135,6 +136,7 @@ impl Refusal {
             Self::Clock => "replacement_clock_invalid",
             Self::Expired => "replacement_expired",
             Self::Cleanup => "original_cleanup_unconfirmed",
+            Self::Reconnect => "original_reconnect_refused",
             Self::Presentation => "retired_picture_clear_failed",
             Self::Start => "replacement_start_failed",
         }
@@ -195,6 +197,8 @@ pub struct Replacements {
     /// asks again instead of silently reverting to an initial CLI handle.
     choose_display: bool,
     pending: Option<Pending>,
+    /// Failed cleanup or an invalid clock cannot be repaired by later polls.
+    refused: Option<Refusal>,
 }
 
 impl Default for Replacements {
@@ -203,6 +207,7 @@ impl Default for Replacements {
             opened: 1,
             choose_display: false,
             pending: None,
+            refused: None,
         }
     }
 }
@@ -213,7 +218,17 @@ impl Replacements {
     }
 
     pub fn available(&self) -> bool {
-        !self.pending()
+        !self.pending() && self.refused.is_none()
+    }
+
+    pub fn refusal(&self) -> Option<Refusal> {
+        self.refused
+    }
+
+    /// Keep a hard cleanup/clock/policy refusal across automatic callbacks.
+    pub fn refuse(&mut self, reason: Refusal) {
+        self.pending = None;
+        self.refused.get_or_insert(reason);
     }
 
     /// Fresh session owners opened so far.
@@ -229,6 +244,9 @@ impl Replacements {
     }
 
     pub fn request(&mut self, cause: Cause, lifetime: u64, at: u64) -> Result<(), Refusal> {
+        if let Some(reason) = self.refused {
+            return Err(reason);
+        }
         if self.pending() {
             return Err(Refusal::Busy);
         }
@@ -246,9 +264,13 @@ impl Replacements {
 
     /// Replace whatever is pending with a reconnect: once the old session has
     /// finished and `delay_ms` (at least `REDIAL_MS`) has passed, and while
-    /// the window is shown, `poll` opens a fresh session. It never expires
-    /// and is never refused; only the user's close cancels it.
+    /// the window is shown, `poll` opens a fresh session only with positive
+    /// original cleanup. Soft failure abandons a one-use replacement choice;
+    /// hard cleanup/clock failure never grants another request.
     pub fn reconnect(&mut self, lifetime: u64, at: u64, delay_ms: u64) {
+        if self.refused.is_some() {
+            return;
+        }
         self.pending = Some(Pending {
             cause: Cause::Reconnect,
             lifetime,
@@ -324,25 +346,48 @@ impl Replacements {
             return Action::None;
         };
         if pending.cause == Cause::Reconnect {
-            // Never refused and never expired: wait for the old session to
-            // finish, the backoff to pass and the window to be shown.
-            pending.last = pending.last.max(now);
+            // The original session may finish while native cleanup is still
+            // retained. Completion, elapsed time or a new visibility lifetime
+            // cannot stand in for its positive cleanup/retry receipt.
+            let refusal = if now < pending.last {
+                Some(Refusal::Clock)
+            } else if finished && !orderly {
+                Some(Refusal::Cleanup)
+            } else {
+                None
+            };
+            if let Some(reason) = refusal {
+                self.refuse(reason);
+                return Action::Refused(reason);
+            }
+            pending.last = now;
             if !finished {
                 return Action::Waiting;
             }
-            let ready = *pending
-                .ready_at
-                .get_or_insert(now.saturating_add(pending.delay));
+            let ready = if let Some(ready) = pending.ready_at {
+                ready
+            } else {
+                let Some(ready) = now.checked_add(pending.delay) else {
+                    self.refuse(Refusal::Clock);
+                    return Action::Refused(Refusal::Clock);
+                };
+                pending.ready_at = Some(ready);
+                ready
+            };
             if !visible || now < ready {
                 return Action::Waiting;
             }
+            let Some(until) = now.checked_add(REPLACEMENT_MS) else {
+                self.refuse(Refusal::Clock);
+                return Action::Refused(Refusal::Clock);
+            };
             self.pending = None;
             self.opened = self.opened.saturating_add(1);
             return Action::Open(Opening {
                 cause: Cause::Reconnect,
                 choose_display: self.choose_display,
                 checked_at: now,
-                until: now.saturating_add(REPLACEMENT_MS),
+                until,
             });
         }
         let focused = pending.cause == Cause::FocusLost;
@@ -352,12 +397,12 @@ impl Replacements {
         } else {
             Some(pending.until)
         };
-        let refusal = if (!visible && !waiting_for_foreground)
+        let refusal = if now < pending.last {
+            Some(Refusal::Clock)
+        } else if (!visible && !waiting_for_foreground)
             || (pending.cause != Cause::Resize && lifetime != pending.lifetime)
         {
             Some(Refusal::Cancelled)
-        } else if now < pending.last {
-            Some(Refusal::Clock)
         } else if deadline.is_some_and(|until| now >= until) {
             Some(Refusal::Expired)
         } else if finished && !orderly {
@@ -639,17 +684,17 @@ mod tests {
             replacements.poll(90_000, 3, true, false, false),
             Action::Waiting
         );
-        // Finished (even uncleanly): the backoff starts now.
+        // Positive original cleanup starts the backoff.
         assert_eq!(
-            replacements.poll(90_100, 3, true, true, false),
+            replacements.poll(90_100, 3, true, true, true),
             Action::Waiting
         );
         assert_eq!(
-            replacements.poll(91_699, 3, true, true, false),
+            replacements.poll(91_699, 3, true, true, true),
             Action::Waiting
         );
         assert!(matches!(
-            replacements.poll(91_700, 3, true, true, false),
+            replacements.poll(91_700, 3, true, true, true),
             Action::Open(Opening {
                 cause: Cause::Reconnect,
                 ..
@@ -659,19 +704,19 @@ mod tests {
     }
 
     #[test]
-    fn a_reconnect_is_never_refused_and_waits_while_the_window_is_hidden() {
+    fn a_reconnect_waits_while_hidden_after_original_cleanup() {
         let mut replacements = Replacements::default();
         replacements.reconnect(3, 1_000, 0);
-        // Hidden, a new native lifetime, a failed cleanup, hours later:
-        // still waiting, never refused.
+        // Persistent window intent survives new visibility lifetimes, but
+        // only after the original native cleanup has actually completed.
         for now in [1_100, 50_000, 10_000_000] {
             assert_eq!(
-                replacements.poll(now, 9, false, true, false),
+                replacements.poll(now, 9, false, true, true),
                 Action::Waiting
             );
         }
         // Shown again: open at once (the listener cooldown passed long ago).
-        let Action::Open(opening) = replacements.poll(10_000_001, 9, true, true, false) else {
+        let Action::Open(opening) = replacements.poll(10_000_001, 9, true, true, true) else {
             panic!("a shown window reconnects");
         };
         assert_eq!(opening.cause, Cause::Reconnect);
@@ -685,16 +730,94 @@ mod tests {
         replacements.reconnect(3, 1_100, REDIAL_MS);
         assert!(replacements.reconnecting());
         assert_eq!(
-            replacements.poll(1_200, 3, true, true, false),
+            replacements.poll(1_200, 3, true, true, true),
             Action::Waiting
         );
         assert!(matches!(
-            replacements.poll(1_200 + REDIAL_MS, 3, true, true, false),
+            replacements.poll(1_200 + REDIAL_MS, 3, true, true, true),
             Action::Open(Opening {
                 cause: Cause::Reconnect,
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn finished_without_original_cleanup_never_authorizes_a_reconnect() {
+        for visible in [false, true] {
+            let mut replacements = Replacements::default();
+            replacements.reconnect(3, 1_000, REDIAL_MS);
+            assert_eq!(
+                replacements.poll(1_100, 3, visible, true, false),
+                Action::Refused(Refusal::Cleanup)
+            );
+            assert_eq!(replacements.refusal(), Some(Refusal::Cleanup));
+            // Native collection can finish later, but cannot repair the
+            // original bounded cleanup or cause a timer callback to redial.
+            replacements.cancel();
+            replacements.reconnect(9, 100_000, REDIAL_MS);
+            assert_eq!(
+                replacements.poll(200_000, 9, true, true, true),
+                Action::None
+            );
+            assert_eq!(replacements.opened(), 1);
+        }
+    }
+
+    #[test]
+    fn reconnect_clock_rollback_and_overflow_are_terminal() {
+        let mut rollback = Replacements::default();
+        rollback.reconnect(3, 1_000, REDIAL_MS);
+        assert_eq!(rollback.poll(1_200, 3, true, true, true), Action::Waiting);
+        assert_eq!(
+            rollback.poll(1_199, 3, true, true, true),
+            Action::Refused(Refusal::Clock)
+        );
+        rollback.reconnect(3, 2_000, REDIAL_MS);
+        assert_eq!(rollback.poll(3_000, 3, true, true, true), Action::None);
+
+        for (at, delay) in [(1_000, u64::MAX), (u64::MAX - REDIAL_MS, REDIAL_MS)] {
+            let mut overflow = Replacements::default();
+            overflow.reconnect(3, at, delay);
+            let first = overflow.poll(at, 3, true, true, true);
+            if first == Action::Waiting {
+                assert_eq!(
+                    overflow.poll(u64::MAX, 3, true, true, true),
+                    Action::Refused(Refusal::Clock)
+                );
+            } else {
+                assert_eq!(first, Action::Refused(Refusal::Clock));
+            }
+            assert_eq!(overflow.refusal(), Some(Refusal::Clock));
+            assert_eq!(overflow.opened(), 1);
+        }
+    }
+
+    #[test]
+    fn an_expired_choice_can_recover_only_with_a_new_intent_and_original_cleanup() {
+        for cleaned in [false, true] {
+            let mut replacements = Replacements::default();
+            replacements.request(Cause::Display, 3, 1_000).unwrap();
+            assert_eq!(
+                replacements.poll(11_000, 3, true, true, true),
+                Action::Refused(Refusal::Expired)
+            );
+            replacements.reconnect(9, 11_100, REDIAL_MS);
+            let action = replacements.poll(11_200, 9, true, true, cleaned);
+            if cleaned {
+                assert_eq!(action, Action::Waiting);
+                let Action::Open(opening) = replacements.poll(11_600, 9, true, true, true) else {
+                    panic!("confirmed cleanup permits a new automatic viewing attempt");
+                };
+                assert_eq!(opening.cause, Cause::Reconnect);
+                // The expired display-selection action was consumed, not replayed.
+                assert!(!opening.choose_display);
+            } else {
+                assert_eq!(action, Action::Refused(Refusal::Cleanup));
+                replacements.reconnect(9, 12_000, REDIAL_MS);
+                assert_eq!(replacements.poll(13_000, 9, true, true, true), Action::None);
+            }
+        }
     }
 
     #[test]
@@ -896,5 +1019,28 @@ mod tests {
             replacements.request(Cause::FocusLost, 3, 40_000_000),
             Ok(())
         );
+    }
+    #[test]
+    fn clock_rollback_cannot_hide_behind_a_changed_native_lifetime() {
+        for cause in [
+            Cause::Resize,
+            Cause::Display,
+            Cause::StopControl,
+            Cause::FocusLost,
+        ] {
+            for (lifetime, visible) in [(4, true), (3, false), (4, false)] {
+                let mut replacements = Replacements::default();
+                replacements.request(cause, 3, 1_000).unwrap();
+                assert_eq!(
+                    replacements.poll(1_100, 3, true, false, false),
+                    Action::Waiting
+                );
+                assert_eq!(
+                    replacements.poll(1_099, lifetime, visible, true, true),
+                    Action::Refused(Refusal::Clock)
+                );
+                assert!(!replacements.pending());
+            }
+        }
     }
 }

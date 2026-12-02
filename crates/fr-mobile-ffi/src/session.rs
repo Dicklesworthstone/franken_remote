@@ -330,6 +330,9 @@ pub struct Shared {
     /// The original service and bounded cleanup succeeded for a local close.
     /// Published before `finished`; never inferred from the UI's end code.
     orderly_closed: AtomicBool,
+    /// Positive bounded cleanup plus the original reconnect policy. Finished
+    /// alone can still mean auxiliary native owners are being retained.
+    reconnect_ready: AtomicBool,
     /// An active native controller requested an orderly close specifically
     /// because its original window lost focus. Hidden remains its end reason.
     focus_close_requested: AtomicBool,
@@ -593,6 +596,7 @@ impl Shared {
             serving: AtomicBool::new(false),
             finished: AtomicBool::new(false),
             orderly_closed: AtomicBool::new(false),
+            reconnect_ready: AtomicBool::new(false),
             focus_close_requested: AtomicBool::new(false),
             focus_closed: AtomicBool::new(false),
             picture: Mutex::new((0, 0)),
@@ -782,6 +786,11 @@ impl Shared {
     /// open a new viewing session only after this; control needs a fresh choice.
     pub fn orderly_closed(&self) -> bool {
         self.finished() && self.end_code() == end::OK && self.orderly_closed.load(Ordering::SeqCst)
+    }
+    /// The original bounded cleanup completed and its outcome permits a fresh
+    /// connection. Late collection after failed cleanup never grants this.
+    pub fn reconnect_ready(&self) -> bool {
+        self.finished() && self.reconnect_ready.load(Ordering::SeqCst)
     }
     /// A focus-close whose original service AND cleanup succeeded. The public
     /// result stays `CONTROL_STOPPED` / `Hidden`; merely seeing that result or
@@ -1850,9 +1859,12 @@ impl Session {
                     // run returns only after retaining all auxiliary cleanup.
                     worker.upload_sources_released.store(true, Ordering::SeqCst);
                     worker.clipboard_collected.store(true, Ordering::SeqCst);
-                } else if !worker.finished() {
-                    worker.clear_presentation();
-                    finish(&worker, end::INTERNAL, Some("Panic".into()));
+                } else {
+                    worker.reconnect_ready.store(false, Ordering::SeqCst);
+                    if !worker.finished() {
+                        worker.clear_presentation();
+                        finish(&worker, end::INTERNAL, Some("Panic".into()));
+                    }
                     // A panic is not proof that a native source was collected.
                 }
             })
@@ -1893,6 +1905,15 @@ impl Drop for Session {
 }
 
 fn finish(shared: &Shared, code: u32, detail: Option<String>) {
+    finish_with_reconnect(shared, code, detail, false);
+}
+
+fn finish_with_reconnect(
+    shared: &Shared,
+    code: u32,
+    detail: Option<String>,
+    reconnect_ready: bool,
+) {
     #[cfg(any(target_os = "ios", target_os = "macos"))]
     shared.clear_upload_selection();
     shared.clipboard.stop();
@@ -1926,6 +1947,9 @@ fn finish(shared: &Shared, code: u32, detail: Option<String>) {
         value: code,
         ..Event::default()
     });
+    shared
+        .reconnect_ready
+        .store(reconnect_ready, Ordering::SeqCst);
     shared.finished.store(true, Ordering::SeqCst);
 }
 
@@ -2034,11 +2058,17 @@ fn run(shared: &Arc<Shared>, config: Config, playback: Option<PlaybackFactory>) 
         completion::orderly_closed(result, app.service_succeeded, closed, stopped, terminal);
     let focus_closed = shared.focus_close_requested.load(Ordering::SeqCst)
         && completion::focus_closed(result, app.service_succeeded, closed, stopped, terminal);
+    let reconnect_ready = completion::reconnect_ready(result, app.cleanup_succeeded, terminal);
     let (code, detail) = ending(result, closed, stopped, terminal);
     shared.clear_presentation();
     shared.orderly_closed.store(orderly, Ordering::SeqCst);
     shared.focus_closed.store(focus_closed, Ordering::SeqCst);
-    finish(shared, code, detail);
+    let deferred_completion = if reconnect_ready {
+        Some((code, detail))
+    } else {
+        finish(shared, code, detail);
+        None
+    };
     // A failed bounded cleanup has already ended this command unsuccessfully.
     // Keep the original observer on its original session thread until its
     // clipboard/file workers actually return; dropping pending handles would
@@ -2049,6 +2079,13 @@ fn run(shared: &Arc<Shared>, config: Config, playback: Option<PlaybackFactory>) 
     // observer descriptors have been dropped. This never repairs the outcome.
     drop(app);
     shared.upload_sources_released.store(true, Ordering::SeqCst);
+    shared.clipboard_collected.store(true, Ordering::SeqCst);
+    if let Some((code, detail)) = deferred_completion {
+        // A replacement that observes finished must also observe collection of
+        // every original auxiliary owner; its retained stats cannot freeze a
+        // transient uncollected clipboard/source result.
+        finish_with_reconnect(shared, code, detail, true);
+    }
 }
 
 fn publish_pin(shared: &Shared, watch: Option<&PinWatch>) {
@@ -2411,6 +2448,7 @@ struct Mobile {
     started: bool,
     native_started: Rc<Cell<bool>>,
     service_succeeded: bool,
+    cleanup_succeeded: bool,
     terminal: Option<ObserverError>,
     clipboard_cleanup: Option<Deadline>,
     files_pending: bool,
@@ -2437,6 +2475,7 @@ impl Mobile {
             started: false,
             native_started: Rc::default(),
             service_succeeded: false,
+            cleanup_succeeded: false,
             terminal: None,
             clipboard_cleanup: None,
             files_pending: false,
@@ -2512,6 +2551,7 @@ impl Application for Mobile {
     }
     #[allow(clippy::too_many_lines)] // one attempt: open, serve, control
     async fn run(&mut self, attempt: u8, viewer: Viewer) -> Result<(), ObserverError> {
+        self.cleanup_succeeded = false;
         if self.started
             || self.native_started.get()
             || self.observer.is_some()
@@ -2764,6 +2804,7 @@ impl Application for Mobile {
         cx: &Cx,
         deadline: Deadline,
     ) -> impl Future<Output = Result<(), CallbackError>> {
+        self.cleanup_succeeded = false;
         // Fence at call time: no input or local file choice outlives the attempt.
         self.shared.retire_presentation_control();
         #[cfg(any(target_os = "ios", target_os = "macos"))]
@@ -2830,6 +2871,7 @@ impl Application for Mobile {
             self.observer = None;
             self.started = false;
             self.native_started.set(false);
+            self.cleanup_succeeded = true;
             Ok(())
         }
     }
@@ -2837,6 +2879,7 @@ impl Application for Mobile {
         let closing = self.shared.close.load(Ordering::SeqCst);
         match status {
             Status::Connecting { attempt } => {
+                self.cleanup_succeeded = false;
                 if self.started
                     || self.native_started.get()
                     || self.observer.is_some()

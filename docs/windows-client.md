@@ -514,6 +514,27 @@ always stay local: **Ctrl+Alt+Enter**, and Ctrl+Alt+Del (and Win+L), which no
 application can take. To leave the viewer, use Ctrl+Alt+Enter and then click
 another window, or Ctrl+Alt+Del.
 
+## Reconnection and original cleanup
+
+The viewer retains its automatic reconnect behavior and configured automatic
+control requests. Each replacement still performs fresh host admission and
+starts without old input, file selections or receive-directory consent.
+
+Before replacing a session, the shared owner must positively complete the
+original bounded cleanup of media, input, clipboard, file and playback work.
+A session's finished flag or a content-free end code does not establish that
+proof. Failed or late cleanup and a regressing native clock stop automatic
+replacement while leaving the original result and cleanup owners retained.
+Collecting a delayed worker later cannot turn an earlier failed cleanup into
+permission to reconnect. The viewer stays open for its explicit Close or
+invocation deadline.
+
+Ordinary network interruption, clean session expiry and locally failed
+presentation can still recover after that proof. Explicit host authority or
+identity/trust refusals remain distinct from temporary connection loss. A
+refused display or focus action cannot bypass a cleanup failure by changing
+its reason to an automatic reconnect.
+
 ## Request or stop control in the viewer
 
 The native **Input** menu now contains **Request control**, **Stop control and

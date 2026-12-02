@@ -390,3 +390,300 @@ fn presentation_failure_closes_viewing_and_never_allows_resize_replacement() {
         (end::TLS_REFUSED, Some(format!("{refused:?}"))),
     );
 }
+
+#[test]
+fn retryable_service_failure_requires_positive_original_cleanup() {
+    use fr_tailnet::Error as T;
+    use frd::native_connection::Error as C;
+    for result in [
+        Ok(()),
+        Err(Failure::Connection(C::Tailnet(T::NameUnresolved))),
+        Err(Failure::Connection(C::Tailnet(T::HandshakeTimeout))),
+        Err(Failure::Connection(C::Tailnet(T::HostBusy))),
+    ] {
+        assert!(!reconnect_ready(result, false, None));
+        assert!(reconnect_ready(result, true, None));
+    }
+}
+
+#[test]
+fn late_cleanup_collection_cannot_repair_supervisor_failure() {
+    for failure in [
+        Failure::Cleanup,
+        Failure::CleanupExpired,
+        Failure::Clock,
+        Failure::MissingRuntime,
+        Failure::InvalidPolicy,
+    ] {
+        for callback_completed in [false, true] {
+            assert!(!reconnect_ready(Err(failure), callback_completed, None));
+        }
+    }
+}
+
+#[test]
+fn reconnect_cleanup_never_hides_original_host_revocation() {
+    use fr_tailnet::Error as T;
+    use frd::native_connection::Error as C;
+    for result in [
+        Ok(()),
+        Err(Failure::Cancelled),
+        Err(Failure::Notification),
+        Err(Failure::Connection(C::Tailnet(T::HandshakeTimeout))),
+    ] {
+        for terminal in [
+            closed(
+                closure::ClosedReason::PermissionLost,
+                closure::Cleanup::Complete,
+            ),
+            closed(
+                closure::ClosedReason::HostFailure,
+                closure::Cleanup::Incomplete,
+            ),
+            revoked(
+                lease_revoked::Reason::LocalRevoke,
+                lease_revoked::CleanupStage::Released,
+            ),
+            revoked(
+                lease_revoked::Reason::PermissionLost,
+                lease_revoked::CleanupStage::Released,
+            ),
+            revoked(
+                lease_revoked::Reason::ClientRequested,
+                lease_revoked::CleanupStage::Failed,
+            ),
+        ] {
+            assert!(!reconnect_ready(result, true, Some(terminal)));
+            assert!(!reconnect_ready(
+                Err(Failure::Observation(terminal)),
+                true,
+                None
+            ));
+        }
+    }
+}
+
+#[test]
+fn native_window_reconnects_preserve_security_refusals_after_cleanup() {
+    use fr_tailnet::Error as T;
+    use frd::native_connection::Error as C;
+    for error in [
+        T::OutsideTailnet,
+        T::IdentityChanged,
+        T::IdentityMismatch,
+        T::AddressMismatch,
+        T::PeerCertificateRejected,
+        T::CertificateRejected,
+        T::InvalidTrustStore,
+        T::NativeHandshake,
+        T::UntrustedLocalApi,
+        T::LocalApiDenied,
+        T::SharedPeer,
+        T::ScopeDenied,
+        T::ExplicitScopeRequired,
+        T::MachineNotAuthorized,
+        T::CapabilityDenied,
+        T::Revoked,
+    ] {
+        assert!(!reconnect_ready(
+            Err(Failure::Connection(C::Tailnet(error))),
+            true,
+            None
+        ));
+        for failure in session_failures(Error::Admission(error)) {
+            assert!(!reconnect_ready(Err(failure), true, None));
+            if let Failure::Observation(terminal) = failure {
+                assert!(!reconnect_ready(
+                    Err(Failure::Cancelled),
+                    true,
+                    Some(terminal)
+                ));
+            }
+        }
+    }
+}
+
+#[test]
+fn persistent_window_recovery_preserves_clean_session_ends_and_local_failures() {
+    for failure in [
+        Failure::Cancelled,
+        Failure::Notification,
+        Failure::Connection(frd::native_connection::Error::Cancelled),
+        Failure::Observation(ObserverError::Application),
+        Failure::Observation(closed(
+            closure::ClosedReason::HostStopping,
+            closure::Cleanup::Complete,
+        )),
+        Failure::Observation(revoked(
+            lease_revoked::Reason::SessionEnded,
+            lease_revoked::CleanupStage::Released,
+        )),
+        Failure::Observation(revoked(
+            lease_revoked::Reason::LeaseExpired,
+            lease_revoked::CleanupStage::Released,
+        )),
+    ] {
+        assert!(reconnect_ready(Err(failure), true, None));
+        assert!(!reconnect_ready(Err(failure), false, None));
+    }
+}
+
+#[test]
+fn full_reports_and_close_code_fallbacks_preserve_explicit_reconnect_vetoes() {
+    use fr_transport::quic::Error as T;
+    use frd::native_connection::{Error as C, reconnect::PeerClose};
+
+    for report in [
+        closure::Closed {
+            reason: closure::ClosedReason::PermissionLost,
+            cleanup: closure::Cleanup::Complete,
+            effects: closure::OutstandingEffects::Known {
+                pending: 0,
+                uncertain: 0,
+            },
+        },
+        closure::Closed {
+            reason: closure::ClosedReason::HostStopping,
+            cleanup: closure::Cleanup::Incomplete,
+            effects: closure::OutstandingEffects::Known {
+                pending: 1,
+                uncertain: 1,
+            },
+        },
+    ] {
+        for failure in [
+            Failure::Connection(C::Session(Error::RemoteClosed(report))),
+            Failure::Observation(ObserverError::Session(Error::RemoteClosed(report))),
+            Failure::Observation(ObserverError::Streaming(StreamingViewerError::Control(
+                ControlledViewerError::Session(Error::RemoteClosed(report)),
+            ))),
+        ] {
+            assert!(!reconnect_ready(Err(failure), true, None));
+        }
+    }
+    for (peer, allowed) in [
+        (PeerClose::Lease(lease_revoked::Reason::LocalRevoke), false),
+        (
+            PeerClose::Lease(lease_revoked::Reason::PermissionLost),
+            false,
+        ),
+        (
+            PeerClose::Session(closure::ClosedReason::PermissionLost),
+            false,
+        ),
+        (
+            PeerClose::Session(closure::ClosedReason::ProtocolError),
+            false,
+        ),
+        (PeerClose::Lease(lease_revoked::Reason::SessionEnded), true),
+    ] {
+        let failure = Failure::Observation(ObserverError::Transport(T::PeerClosed(peer)));
+        assert_eq!(reconnect_ready(Err(failure), true, None), allowed);
+        assert!(!reconnect_ready(Err(failure), false, None));
+    }
+}
+
+fn session_failures(error: Error) -> [Failure; 4] {
+    [
+        Failure::Connection(frd::native_connection::Error::Session(error)),
+        Failure::Observation(ObserverError::Session(error)),
+        Failure::Observation(ObserverError::Streaming(StreamingViewerError::Session(
+            error,
+        ))),
+        Failure::Observation(ObserverError::Streaming(StreamingViewerError::Control(
+            ControlledViewerError::Session(error),
+        ))),
+    ]
+}
+
+#[test]
+fn explicit_host_denial_survives_startup_wrappers_and_racing_local_close() {
+    use fr_client::startup::Error as Startup;
+    use fr_wire::{
+        negotiation::Error as Protocol,
+        refusal::{Reason, Refused},
+    };
+
+    let mut denials = vec![Error::Denied];
+    for reason in [
+        Reason::PermissionDenied,
+        Reason::LocalApprovalDenied,
+        Reason::ControlUnavailable,
+    ] {
+        let report = Refused::connection(reason);
+        denials.push(Error::Protocol(Protocol::Refused(report)));
+        denials.push(Error::ClientStartup(Startup::Protocol(Protocol::Refused(
+            report,
+        ))));
+    }
+    for error in denials {
+        for failure in session_failures(error) {
+            assert!(!reconnect_ready(Err(failure), true, None));
+            if let Failure::Observation(terminal) = failure {
+                for result in [Ok(()), Err(Failure::Cancelled), Err(Failure::Notification)] {
+                    assert!(!reconnect_ready(result, true, Some(terminal)));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn original_clock_failure_cannot_be_retried_as_ordinary_session_expiry() {
+    use fr_client::startup::Error as Startup;
+    use fr_tailnet::Error as T;
+    use frd::native_connection::Error as C;
+
+    assert!(!reconnect_ready(
+        Err(Failure::Connection(C::Tailnet(T::Clock))),
+        true,
+        None
+    ));
+    for error in [
+        Error::Clock,
+        Error::Admission(T::Clock),
+        Error::ClientStartup(Startup::Clock),
+    ] {
+        for failure in session_failures(error) {
+            assert!(!reconnect_ready(Err(failure), true, None));
+        }
+    }
+    for error in [
+        Error::Expired,
+        Error::Admission(T::Expired),
+        Error::ClientStartup(Startup::Expired),
+        Error::ClientStartup(Startup::ApprovalUnanswered),
+    ] {
+        for failure in session_failures(error) {
+            assert!(reconnect_ready(Err(failure), true, None));
+            assert!(!reconnect_ready(Err(failure), false, None));
+        }
+    }
+}
+
+#[test]
+fn temporary_startup_refusals_keep_the_windows_recovery_choice() {
+    use fr_client::startup::Error as Startup;
+    use fr_wire::{
+        negotiation::Error as Protocol,
+        refusal::{Reason, Refused},
+    };
+
+    for reason in [
+        Reason::ApprovalExpired,
+        Reason::Expired,
+        Reason::HostUnavailable,
+        Reason::ResourceLimit,
+    ] {
+        let report = Refused::connection(reason);
+        for error in [
+            Error::Protocol(Protocol::Refused(report)),
+            Error::ClientStartup(Startup::Protocol(Protocol::Refused(report))),
+        ] {
+            for failure in session_failures(error) {
+                assert!(reconnect_ready(Err(failure), true, None));
+                assert!(!reconnect_ready(Err(failure), false, None));
+            }
+        }
+    }
+}

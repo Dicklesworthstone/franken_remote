@@ -1,6 +1,6 @@
 //! Completion evidence for the native mobile and Windows session owner.
-//! Local cancellation is a user-visible end, but only successful service and
-//! cleanup permit a window to replace its session after a resize.
+//! Local cancellation is a user-visible end, but positive original cleanup
+//! and the original failure policy separately govern a fresh connection.
 use frd::{
     native_connection::reconnect::Failure,
     session_startup::{ControlledViewerError, Error, ObserverError, StreamingViewerError},
@@ -78,6 +78,126 @@ pub(super) fn focus_closed(
         && closed
         && stopped == Some(LocalStop::Hidden)
         && terminal.is_none()
+}
+
+/// The native window's persistent reconnect intent can outlive transient
+/// session failures, including a clean host `SessionEnded` report and local
+/// input/presentation failure. It never stands in for original native cleanup.
+///
+/// Keep this window policy separate from the supervisor's bounded per-command
+/// retries. Cleanup/clock failure, explicit revocation and identity refusal
+/// still fence the entire original window intent. Collection after a timed-out
+/// cleanup never upgrades its receipt.
+pub(super) fn reconnect_ready(
+    result: Result<(), Failure>,
+    cleanup_succeeded: bool,
+    terminal: Option<ObserverError>,
+) -> bool {
+    cleanup_succeeded
+        && !result.is_err_and(reconnect_veto)
+        && terminal.is_none_or(|error| !reconnect_veto(Failure::Observation(error)))
+}
+
+fn reconnect_veto(failure: Failure) -> bool {
+    use fr_wire::{closure, lease_revoked};
+    use frd::native_connection::{Error as C, reconnect::PeerClose};
+
+    let closed = |reason| {
+        matches!(
+            reason,
+            closure::ClosedReason::PermissionLost | closure::ClosedReason::ProtocolError
+        )
+    };
+    let revoked = |reason| {
+        matches!(
+            reason,
+            lease_revoked::Reason::LocalRevoke | lease_revoked::Reason::PermissionLost
+        )
+    };
+    match failure {
+        Failure::Clock
+        | Failure::Cleanup
+        | Failure::CleanupExpired
+        | Failure::MissingRuntime
+        | Failure::InvalidPolicy
+        | Failure::ObservationOnly
+        | Failure::ControlCapableOnly => true,
+        Failure::Connection(C::Tailnet(error)) if admission_veto(error) => true,
+        Failure::Connection(C::Session(error))
+        | Failure::Observation(
+            ObserverError::Session(error)
+            | ObserverError::Streaming(
+                StreamingViewerError::Session(error)
+                | StreamingViewerError::Control(ControlledViewerError::Session(error)),
+            ),
+        ) if session_reconnect_veto(error) => true,
+        Failure::Connection(C::Session(Error::RemoteClosed(report)))
+        | Failure::Observation(
+            ObserverError::Session(Error::RemoteClosed(report))
+            | ObserverError::Streaming(
+                StreamingViewerError::Session(Error::RemoteClosed(report))
+                | StreamingViewerError::Control(ControlledViewerError::Session(Error::RemoteClosed(
+                    report,
+                ))),
+            ),
+        ) => report.cleanup == closure::Cleanup::Incomplete || closed(report.reason),
+        Failure::Observation(ObserverError::Streaming(StreamingViewerError::Control(
+            ControlledViewerError::LeaseRevoked(report),
+        ))) => report.cleanup == lease_revoked::CleanupStage::Failed || revoked(report.reason),
+        _ => match frd::native_connection::reconnect::peer_close(failure) {
+            Some(PeerClose::Session(reason)) => closed(reason),
+            Some(PeerClose::Lease(reason)) => revoked(reason),
+            Some(PeerClose::Client(_)) => true,
+            None => false,
+        },
+    }
+}
+
+/// Explicit trust/permission refusal stays terminal through either named
+/// dialing or a session's admission wrapper. Ordinary route and lookup failures
+/// are left to the persistent window's recovery intent.
+fn admission_veto(error: fr_tailnet::Error) -> bool {
+    use fr_tailnet::Error as T;
+    matches!(
+        error,
+        T::UntrustedLocalApi
+            | T::LocalApiDenied
+            | T::AddressMismatch
+            | T::SharedPeer
+            | T::IdentityMismatch
+            | T::ScopeDenied
+            | T::ExplicitScopeRequired
+            | T::MachineNotAuthorized
+            | T::CapabilityDenied
+            | T::CertificateRejected
+            | T::InvalidTrustStore
+            | T::NativeHandshake
+            | T::PeerCertificateRejected
+            | T::Clock
+            | T::IdentityChanged
+            | T::Revoked
+            | T::OutsideTailnet
+    )
+}
+
+fn session_reconnect_veto(error: Error) -> bool {
+    use fr_client::startup::Error as Startup;
+    use fr_wire::{negotiation::Error as Protocol, refusal::Reason};
+
+    match error {
+        Error::Denied | Error::Clock | Error::ClientStartup(Startup::Clock) => true,
+        Error::Admission(error) => admission_veto(error),
+        // An authenticated pre-session refusal reaches the viewer through its
+        // startup owner. Repeating a fresh request must not undo a user's No.
+        Error::Protocol(Protocol::Refused(report))
+        | Error::ClientStartup(Startup::Protocol(Protocol::Refused(report))) => {
+            matches!(
+                report.reason,
+                Reason::PermissionDenied | Reason::LocalApprovalDenied | Reason::ControlUnavailable
+            )
+        }
+        _ => false,
+    }
 }
 
 /// The end code and detail for a finished run. A local close or stop cannot

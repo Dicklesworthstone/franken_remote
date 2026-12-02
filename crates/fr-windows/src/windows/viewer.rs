@@ -601,16 +601,27 @@ fn reopen(v: &mut Viewer, stats: &mut Stats, hwnd: HWND, config: &Config) -> Reo
     if v.closing {
         return no_replacement();
     }
-    // The session ended without the user closing the window (a host or
-    // network failure, lost control, a lapsed deadline): never close the
-    // window for that. Reconnect, and keep reconnecting, until the user does.
-    if finished && !v.reopen.pending() {
-        v.reconnect("the session ended");
+    if v.reopen.refusal().is_some() {
+        return Reopen::Waiting;
+    }
+    // Finished can precede retained native cleanup. Preserve the persistent
+    // window intent only after the original owner publishes positive cleanup;
+    // explicit revocation and identity refusal remain terminal for this intent.
+    if finished && (v.reopen.available() || v.reopen.reconnecting()) {
+        if !v.session.shared().reconnect_ready() {
+            v.refuse_reopen(Refusal::Reconnect);
+            return Reopen::Waiting;
+        }
+        if v.reopen.available() {
+            v.reconnect("the session ended");
+        }
     }
     let lifetime = control::lifetime();
     let focus = v.reopen.focus_pending();
     let cleaned = if focus {
         v.session.shared().focus_closed()
+    } else if v.reopen.reconnecting() {
+        v.session.shared().reconnect_ready()
     } else {
         v.session.shared().orderly_closed()
     };
@@ -636,9 +647,7 @@ fn reopen(v: &mut Viewer, stats: &mut Stats, hwnd: HWND, config: &Config) -> Reo
         }
         Action::None => return no_replacement(),
         Action::Refused(reason) => {
-            eprintln!("fr-windows: {}", reason.name());
-            v.reopen_refusal.get_or_insert(reason);
-            v.reconnect(reason.name());
+            v.recover_reopen(reason);
             return Reopen::Waiting;
         }
     };
@@ -695,8 +704,7 @@ fn reopen(v: &mut Viewer, stats: &mut Stats, hwnd: HWND, config: &Config) -> Reo
     // Native window queries and the original clipboard report can wait. The
     // ready opening carries the same absolute bound through both of them.
     if let Err(reason) = opening.check(input_ticks()) {
-        v.reopen_refusal.get_or_insert(reason);
-        v.reconnect(reason.name());
+        v.recover_reopen(reason);
         return Reopen::Waiting;
     }
     let Ok(session) = audio::start(next, v.audio.as_ref()) else {
@@ -816,8 +824,7 @@ fn apply_activation(v: &mut Viewer, hwnd: HWND) {
     ACTIVATION_PENDING.with(|pending| pending.set(None));
     let focus = v.reopen.focus_pending();
     if focus && let Err(reason) = v.reopen.resume_focus(activation, input_ticks()) {
-        v.reopen_refusal.get_or_insert(reason);
-        v.reconnect(reason.name());
+        v.recover_reopen(reason);
         return;
     }
     // The retired owner remains permanently closed. Reflect this admitted
@@ -1642,8 +1649,7 @@ impl Viewer {
             return;
         }
         if let Err(reason) = self.reopen.request(cause, request.lifetime, request.at) {
-            self.reopen_refusal.get_or_insert(reason);
-            self.reconnect(reason.name());
+            self.recover_reopen(reason);
             return;
         }
         self.reopen_asked = Some(Instant::now());
@@ -2077,7 +2083,7 @@ impl Viewer {
     fn reconnect(&mut self, why: &str) {
         // A failure that repeats every turn (a renderer that keeps failing)
         // must not keep postponing the reconnect already waiting.
-        if self.closing || self.reopen.reconnecting() {
+        if self.closing || self.reopen.reconnecting() || self.reopen.refusal().is_some() {
             return;
         }
         let delay = change_display::reconnect_delay(self.failures);
@@ -2116,6 +2122,37 @@ impl Viewer {
         // owner's input is fenced by its close.
         let _ = unsafe { ReleaseCapture() };
     }
+    /// A soft failure consumes its old one-use choice. Persistent automatic
+    /// recovery still waits for original cleanup; an invalid clock never
+    /// authorizes another opening budget.
+    fn recover_reopen(&mut self, reason: Refusal) {
+        if reason == Refusal::Clock {
+            self.refuse_reopen(reason);
+        } else {
+            self.reopen_refusal.get_or_insert(reason);
+            self.reconnect(reason.name());
+        }
+    }
+
+    /// Retain a hard failure without converting it into another request.
+    /// The window stays open, and original native cleanup stays attached.
+    fn refuse_reopen(&mut self, reason: Refusal) {
+        eprintln!("fr-windows: {}", reason.name());
+        self.reopen_refusal.get_or_insert(reason);
+        self.reopen.refuse(reason);
+        self.retire_file_choice();
+        self.keys.clear();
+        let shared = self.session.shared();
+        let _ = shared.release_all();
+        shared.close();
+        self.buttons.fill(false);
+        self.mapping = None;
+        self.text = None;
+        self.display_picker = None;
+        // SAFETY: only this UI thread's mouse capture, after source fencing.
+        let _ = unsafe { ReleaseCapture() };
+    }
+
     /// Closes for good: no reopen follows.
     #[track_caller]
     fn close(&mut self) {
