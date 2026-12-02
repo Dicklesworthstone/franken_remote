@@ -166,15 +166,28 @@ enum Route {
     /// the one observed; it is readable through [`Client::pin`].
     Named {
         client: NamedClient,
-        pin: Arc<Mutex<Option<HostPin>>>,
+        pin: Arc<Mutex<NamedPin>>,
         /// Dial the pin's addresses instead of resolving the name
         /// ([`Client::named_at`]).
         direct: bool,
     },
 }
+/// A caller-supplied route becomes an observation only after a successful TLS handshake.
+enum NamedPin {
+    Supplied(Option<HostPin>),
+    Authenticated(HostPin),
+}
+impl NamedPin {
+    fn current(&self) -> Option<&HostPin> {
+        match self {
+            Self::Supplied(pin) => pin.as_ref(),
+            Self::Authenticated(pin) => Some(pin),
+        }
+    }
+}
 /// Read-only access to a named client's pin (see [`Client::pin_watch`]).
 #[derive(Clone)]
-pub struct PinWatch(Arc<Mutex<Option<HostPin>>>);
+pub struct PinWatch(Arc<Mutex<NamedPin>>);
 impl fmt::Debug for PinWatch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("PinWatch([redacted])")
@@ -182,7 +195,15 @@ impl fmt::Debug for PinWatch {
 }
 impl PinWatch {
     pub fn get(&self) -> Option<HostPin> {
-        self.0.lock().ok().and_then(|pin| pin.clone())
+        self.0.lock().ok()?.current().cloned()
+    }
+
+    /// A pin verified by this client. A failed first dial never authenticates a link hint.
+    pub fn observed(&self) -> Option<HostPin> {
+        match &*self.0.lock().ok()? {
+            NamedPin::Authenticated(pin) => Some(pin.clone()),
+            NamedPin::Supplied(_) => None,
+        }
     }
 }
 /// What a run asks for: an installed-daemon selector, or the named route's
@@ -235,7 +256,7 @@ impl Client {
         Ok(Self {
             route: Route::Named {
                 client,
-                pin: Arc::new(Mutex::new(pin)),
+                pin: Arc::new(Mutex::new(NamedPin::Supplied(pin))),
                 direct: false,
             },
         })
@@ -254,7 +275,7 @@ impl Client {
         Ok(Self {
             route: Route::Named {
                 client,
-                pin: Arc::new(Mutex::new(Some(pin))),
+                pin: Arc::new(Mutex::new(NamedPin::Supplied(Some(pin)))),
                 direct: true,
             },
         })
@@ -413,7 +434,11 @@ impl Client {
                         if cfg.family != AddressFamily::Automatic {
                             return Err(Error::InvalidConfiguration);
                         }
-                        let current = pin.lock().map_err(|_| Error::InvalidConfiguration)?.clone();
+                        let current = pin
+                            .lock()
+                            .map_err(|_| Error::InvalidConfiguration)?
+                            .current()
+                            .cloned();
                         let connected = if *direct {
                             let at = current.as_ref().ok_or(Error::InvalidConfiguration)?;
                             client
@@ -429,7 +454,8 @@ impl Client {
                         .map_err(Error::Tailnet)?;
                         let (observed, native) = connected.into_parts();
                         // Every later attempt of this client must match it.
-                        *pin.lock().map_err(|_| Error::InvalidConfiguration)? = Some(observed);
+                        *pin.lock().map_err(|_| Error::InvalidConfiguration)? =
+                            NamedPin::Authenticated(observed);
                         // No installed metadata exists to lease or renew; the
                         // TLS identity is fixed for this connection's life.
                         let (viewer, abort) = start_viewer(

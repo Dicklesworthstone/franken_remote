@@ -1007,6 +1007,9 @@ fn recoverable_listener_failure(error: LinuxError) -> bool {
     matches!(
         error,
         LinuxError::Serial(serial::Error::RetainedTransport)
+            | LinuxError::Serial(serial::Error::Host(
+                crate::native_connection::host::Error::Tailnet(Timeout | Expired),
+            ))
             | LinuxError::Ingress(
                 ingress::Error::CommandUncertain | ingress::Error::Identity(Timeout | Expired)
             )

@@ -27,6 +27,19 @@ pub(super) fn offer() -> Offer {
     }
 }
 #[test]
+fn supplied_machine_link_is_not_an_authenticated_pin() {
+    let name = HostName::parse("desktop.example.ts.net").unwrap();
+    let route = HostPin::from_addresses(name, vec!["fd7a:115c:a1e0::17".parse().unwrap()]).unwrap();
+    let client = Client::named_at(route.clone(), roots(), Duration::from_secs(3)).unwrap();
+    let watch = client.pin_watch().unwrap();
+    assert_eq!(client.pin(), Some(route.clone()));
+    assert_eq!(watch.observed(), None);
+    drop(client);
+    assert_eq!(watch.get(), Some(route));
+    assert_eq!(watch.observed(), None);
+}
+
+#[test]
 fn explicit_local_trust_rejects_empty_or_peer_leaf_roots() {
     let api = LocalApi::installed();
     assert!(matches!(

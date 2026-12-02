@@ -10,7 +10,7 @@ struct HostSetupView: View {
     var body: some View {
         List {
             Section("Connect both devices") {
-                Text("Install Tailscale on this device and your computer. Sign in to the same Tailscale account on both and connect them.")
+                Text("Install Tailscale on this device and your computer. Sign in to the same account on both. Check that Tailscale says Connected on this device before opening the machine link.")
                 Link("Get Tailscale", destination: tailscale)
                 Text("On the Mac, download the standalone Tailscale app from its website. Your Tailscale network needs MagicDNS and HTTPS certificates turned on.")
                 Link("Check the network settings", destination: networkGuide)

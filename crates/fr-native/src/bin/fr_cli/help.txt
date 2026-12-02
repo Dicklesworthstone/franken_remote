@@ -218,7 +218,7 @@ disconnect TARGET / robot session close TARGET stop that target's
 kernel-authenticated same-user owner. Closure proves local cleanup, not remote
 release/rollback; connect retains host reports. session status contacts no
 Tailscale/host; remote state is unknown.
-connection_id is not a remote session/input lease. close --connection-id ID
+connection_id is not a remote session or input lease. close --connection-id ID
 refuses replacement with local_session_changed. IDs survive viewing reconnects,
 not new invocations; omit to stop the current owner. Lost replies remain
 unknown_external_effect; never retry another invocation.
