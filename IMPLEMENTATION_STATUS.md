@@ -1,5 +1,31 @@
 # Implementation status
 
+## Keep Windows control and clipboard privacy choices through reconnect (2026-12-01)
+
+An accepted Stop control is now retained by the exact original viewer before
+deferred native lifetime, visibility or replacement checks can fail. A later
+automatic reconnect remains view-only. Explicit Request control restores that
+choice without reviving a clipboard that was turned off.
+
+The Windows clipboard indicator now records the user's Turn off/close action
+as the original owner's existing SwitchChanged reason while fencing its switch
+and worker. Original worker collection, endpoint retirement and the shared
+report refine generic shutdown evidence with the first substantive privacy or
+native failure. Later cancellation cannot erase it. Every replacement,
+including automatic reconnect, applies that original report. Verified ordinary
+Stopped/Closed wrappers remain eligible for clipboard recovery after successful
+original cleanup; native cleanup outcomes and publication receipts are unchanged.
+
+Validation: the exact pinned compiler ran all 53 tests in the actual portable
+Windows replacement, menu-choice, key-queue and hook modules; all pass. The same
+production modules and their tests pass strict pinned Clippy with the package's
+pedantic settings. Whole-workspace pinned formatting and `git diff --check` pass. The full Cargo Windows run fetched locked dependencies
+but lost its executor before returning; it is not counted as a test pass.
+Native clipboard worker/report regressions are added and independently reviewed
+but have not yet executed. Full package compilation/Clippy and live Windows
+UI/device qualification remain separate pending gates. Tracking:
+`fr-windows-privacy-choice-r9mv`, `fr-windows-reconnect-cleanup-n7cq`.
+
 ## Require original cleanup before Windows session replacement (2026-12-01)
 
 The persistent Windows viewer now requires a separate positive receipt from
@@ -20,10 +46,11 @@ available for explicit Close or its invocation deadline.
 Focused shared-completion and portable Windows replacement regressions accompany
 the change. The exact pinned formatter succeeds on the changed Rust files, and
 `git diff --check` passes. Independent source review checks the original-owner
-cleanup and terminal-report paths. Package tests and compiler/Clippy gates are
-still pending after repeated executor loss and shared-disk exhaustion; a fresh
-portable Windows test run is fetching the locked dependencies. No passing test
-or native-device qualification is inferred. Tracking:
+cleanup and terminal-report paths. The portable replacement modules and their tests are now compiled and pass all
+53 tests and strict Clippy as recorded above. Full package tests and
+compiler/Clippy gates remain pending after repeated executor loss and
+shared-disk exhaustion. The portable results do not establish full-package or native-device
+qualification. Tracking:
 `fr-windows-reconnect-cleanup-n7cq`.
 
 ## Preserve browser reconnect and Linux presentation ownership (2026-12-01)

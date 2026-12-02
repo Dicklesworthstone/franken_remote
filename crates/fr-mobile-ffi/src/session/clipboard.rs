@@ -8,7 +8,7 @@ use fr_core::clipboard::Publication;
 use fr_wire::{clipboard::session::synchronize::Received, negotiation::Offer};
 use frd::{
     clipboard_quic::Error,
-    native_clipboard::{Cleanup, Control, Phase},
+    native_clipboard::{Cleanup, Control, Phase, ordinary_shutdown},
     session_startup::NativeObserver,
 };
 use std::sync::{Mutex, MutexGuard};
@@ -53,11 +53,13 @@ impl Report {
     /// closed (or never started). A refusal, a native failure or a local
     /// privacy-window stop keeps sharing off for the rest of the window.
     pub fn restartable(&self) -> bool {
-        matches!(self.reason, None | Some(Error::Closed | Error::Cancelled))
+        self.reason.is_none_or(ordinary_shutdown)
     }
 
     fn retain_reason(&mut self, reason: Error) {
-        if matches!(self.reason, None | Some(Error::Closed)) {
+        // A user privacy stop can race ordinary cancellation/cleanup. Keep the
+        // first substantive cause even if a generic shutdown was collected first.
+        if self.reason.is_none_or(ordinary_shutdown) {
             self.reason = Some(reason);
         }
     }
@@ -385,6 +387,80 @@ mod tests {
         assert_eq!(report.received_submitted, 0);
         assert_eq!(report.received_unknown, 0);
         assert_eq!(report.received_refused, 0);
+    }
+
+    fn shutdown_reasons() -> [Error; 7] {
+        use fr_client::{
+            clipboard::Error as Controller, input::presentation::Error as Presentation,
+        };
+        use fr_wire::clipboard::session::SessionError;
+        let closed = SessionError::Clipboard(fr_core::clipboard::Error::Closed);
+        [
+            Error::Closed,
+            Error::Cancelled,
+            Error::Session(closed),
+            Error::Controller(Controller::Stopped),
+            Error::Controller(Controller::Session(closed)),
+            Error::Presentation(Presentation::Clipboard(Controller::Stopped)),
+            Error::Presentation(Presentation::Clipboard(Controller::Session(closed))),
+        ]
+    }
+
+    #[test]
+    fn privacy_stop_after_generic_shutdown_disables_all_later_clipboard_restarts() {
+        for earlier in std::iter::once(None).chain(shutdown_reasons().map(Some)) {
+            let mut report = Report {
+                requested: true,
+                configured: true,
+                reason: earlier,
+                cleanup: Some(Cleanup::Pending),
+                ..Report::default()
+            };
+            assert!(report.restartable());
+            report.retain_reason(Error::SwitchChanged);
+            assert!(!report.restartable());
+            // The same original owner may finish after the privacy callback.
+            for cleanup in [
+                Cleanup::Pending,
+                Cleanup::Finished(Err(Error::Cancelled)),
+                Cleanup::Finished(Ok(())),
+            ] {
+                report.cleanup = Some(cleanup);
+                for reason in shutdown_reasons() {
+                    report.retain_reason(reason);
+                }
+                assert_eq!(report.reason, Some(Error::SwitchChanged));
+                assert!(!report.restartable());
+            }
+        }
+    }
+
+    #[test]
+    fn ordinary_close_remains_restartable_but_specific_failure_is_sticky() {
+        let mut report = Report::default();
+        for reason in shutdown_reasons() {
+            report.retain_reason(reason);
+            assert!(report.restartable());
+        }
+        for earlier in [
+            Error::NotNegotiated,
+            Error::Native,
+            Error::NativeCleanup,
+            Error::Panicked,
+            Error::SwitchChanged,
+            Error::Controller(fr_client::clipboard::Error::Permission),
+            Error::Controller(fr_client::clipboard::Error::Expired),
+        ] {
+            let mut failed = Report {
+                reason: Some(earlier),
+                ..Report::default()
+            };
+            failed.retain_reason(Error::SwitchChanged);
+            failed.retain_reason(Error::Cancelled);
+            failed.retain_reason(Error::Closed);
+            assert_eq!(failed.reason, Some(earlier));
+            assert!(!failed.restartable());
+        }
     }
 
     #[test]

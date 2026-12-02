@@ -686,7 +686,7 @@ mod system {
             let (turned_off, original) = (shared.clone(), control.clone());
             let indicator = Indicator::open_kind_retained(Kind::Clipboard, move || {
                 turned_off.off.store(true, Ordering::Release);
-                original.stop();
+                original.stop_for_privacy();
             })
             .map_err(|error| match error {
                 OpenError::Setup(_) => NativeOpenError::Native(PlatformError::Unavailable),

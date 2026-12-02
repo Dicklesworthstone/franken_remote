@@ -177,6 +177,29 @@ pub struct Status {
     pub cleanup: Cleanup,
     pub reason: Option<Error>,
 }
+/// Generic effects of stopping the original clipboard/session. This is not
+/// native cleanup proof or permission to replace an owner. Explicit privacy,
+/// authority and native failures remain distinct from these shutdown wrappers.
+pub fn ordinary_shutdown(reason: Error) -> bool {
+    use fr_client::{clipboard::Error as Controller, input::presentation::Error as Presentation};
+    use fr_core::clipboard::Error as Clipboard;
+    use fr_wire::clipboard::session::SessionError;
+
+    match reason {
+        Error::Closed
+        | Error::Cancelled
+        | Error::Session(SessionError::Clipboard(Clipboard::Closed)) => true,
+        Error::Controller(error) | Error::Presentation(Presentation::Clipboard(error)) => {
+            matches!(
+                error,
+                Controller::Stopped
+                    | Controller::Session(SessionError::Clipboard(Clipboard::Closed))
+            )
+        }
+        _ => false,
+    }
+}
+
 struct State {
     status: Status,
     stopped: bool,
@@ -236,7 +259,19 @@ impl Control {
     /// existing conservative session cancellation still applies. A completed
     /// optional lane retires in isolation.
     pub fn stop(&self) {
+        self.stop_with_reason(None);
+    }
+    /// The user's terminal choice from a local privacy surface. Preserve it
+    /// through ordinary cancellation and cleanup so a replacement session cannot
+    /// silently enable sharing again. An earlier substantive failure stays visible.
+    pub fn stop_for_privacy(&self) {
+        self.stop_with_reason(Some(Error::SwitchChanged));
+    }
+    fn stop_with_reason(&self, reason: Option<Error>) {
         let mut s = self.lock();
+        if reason.is_some() && s.status.reason.is_none_or(ordinary_shutdown) {
+            s.status.reason = reason;
+        }
         s.stopped = true;
         s.status.enabled = false;
         if let Some(switch) = &s.switch {
@@ -315,7 +350,7 @@ impl Application {
             let mut state = self.control.lock();
             state.status.cleanup = Cleanup::Finished(result);
             if let Err(error) = result
-                && matches!(state.status.reason, None | Some(Error::Closed))
+                && state.status.reason.is_none_or(ordinary_shutdown)
             {
                 state.status.reason = Some(error);
             }
@@ -462,7 +497,7 @@ impl Application {
         self.config.before_native = None;
         let mut s = self.control.lock();
         s.status.phase = Phase::Retired;
-        if s.status.reason.is_none() {
+        if reason.is_some() && s.status.reason.is_none_or(ordinary_shutdown) {
             s.status.reason = reason;
         }
     }

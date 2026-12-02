@@ -176,17 +176,13 @@ struct Viewer {
     /// transition, retaining its original frame and color-range identity.
     repaint_pending: bool,
     local_cursor: cursor::Local,
-    /// Stop control or an abnormal clipboard end: no replacement view
-    /// restarts clipboard sharing for the rest of this window.
-    clipboard_retired: bool,
+    /// Explicit stop choices survive failed replacements and automatic recovery.
+    choices: change_display::Choices,
     /// Send Windows shortcuts to a controlled host (`View::shortcuts`).
     shortcuts: bool,
     /// Reconnects in a row that have not yet shown a new picture; sets the
     /// backoff before the next one (`change_display::reconnect_delay`).
     failures: u32,
-    /// The user chose Stop control: replacement views stay view-only until
-    /// the user asks for control again.
-    control_stopped: bool,
 }
 thread_local! {
     static VIEWER: RefCell<Option<Viewer>> = const { RefCell::new(None) };
@@ -442,10 +438,9 @@ pub fn session(mut config: Config, title: &str, seconds: Option<u64>, view: View
             picture_drawn: None,
             repaint_pending: false,
             local_cursor: cursor::Local::default(),
-            clipboard_retired: false,
+            choices: change_display::Choices::default(),
             shortcuts,
             failures: 0,
-            control_stopped: false,
         });
     });
     // SAFETY: showing the window this thread created.
@@ -668,27 +663,15 @@ fn reopen(v: &mut Viewer, stats: &mut Stats, hwnd: HWND, config: &Config) -> Reo
         next.display = fr_mobile_ffi::session::DisplayChoice::Choose;
     }
     let clipboard = v.session.shared().clipboard_report();
-    // The user's clipboard choice follows each replacement view, as control
-    // does. Stop control, or an earlier owner that ended for any reason but
-    // its session closing (a refusal, a native failure, the privacy window's
-    // Turn off), keeps sharing off for the rest of this window. A reconnect
-    // after a failed session keeps sharing on: a clipboard failure ends only
-    // the clipboard, never the session, so retrying it costs nothing.
-    if opening.cause == Cause::StopControl
-        || (opening.cause != Cause::Reconnect && !clipboard.restartable())
-    {
-        v.clipboard_retired = true;
-    }
-    if v.clipboard_retired {
-        next.clipboard = false;
-    }
-    if opening.cause == Cause::StopControl {
-        v.control_stopped = true;
-    }
+    // Every replacement respects the original clipboard's stop, refusal or
+    // native failure. Automatic reconnect cannot revive a retired choice.
+    next.clipboard = v
+        .choices
+        .clipboard_enabled(next.clipboard, clipboard.restartable());
     // Control resumes by itself in every replacement view of a --control
     // command (a resize, full screen, focus return, display change or
     // reconnect), except after the user's own Stop control.
-    let resume_control = next.control && !v.control_stopped;
+    let resume_control = v.choices.automatic_control(next.control);
     let size = client_size(hwnd);
     if CLOSE_PENDING.with(Cell::get) {
         v.close();
@@ -1626,7 +1609,10 @@ impl Viewer {
     /// The independent native handler has already fenced this exact owner.
     /// A later lifecycle event may still cancel replacement, never revive it.
     fn replace_requested(&mut self, cause: Cause, request: &change_display::Request<Shared>) {
-        if !Arc::ptr_eq(&request.original, &self.session.shared_handle()) {
+        if !self
+            .choices
+            .record_original(cause, request, &self.session.shared_handle())
+        {
             return;
         }
         if self.closing
@@ -1688,7 +1674,7 @@ impl Viewer {
         }
         if self.input_menu.request(self.session.shared(), message) {
             // The user asked for control again: keep it from now on.
-            self.control_stopped = false;
+            self.choices.request_control();
             self.session.shared().set_auto_control(true);
         } else {
             eprintln!("fr-windows: control_choice_expired_or_unavailable");

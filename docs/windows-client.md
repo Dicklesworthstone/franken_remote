@@ -571,11 +571,25 @@ and approval again. After your own Stop it does not request control, restart
 the clipboard or send any file selection again; **Request control** resumes.
 
 The Stop choice is bound to the original session, connection attempt, native
-window lifetime and menu gesture. Failed cleanup, a hidden window or expiry
-ends the connection instead of reopening. The existing ten-second replacement
-budget, finite replacement count and invocation-wide `--seconds` still apply.
-Close the window to disconnect completely, including while a control request
-is pending. The final JSON counts completed handoffs in `control_releases`.
+window lifetime and menu gesture. Once accepted, it remains in effect even if
+the following viewing replacement is delayed, cancelled or refused. A later
+automatic reconnect stays view-only. A fresh **Request control** restores the
+control choice; it does not turn clipboard sharing back on.
+
+Failed or late original cleanup blocks replacement. A hidden window or an
+expired display/focus action may recover viewing only after the original
+cleanup succeeds, through the persistent reconnect policy above. Explicit
+replacement actions retain their ten-second bound; automatic reconnect retains
+its bounded backoff, and invocation-wide `--seconds` still applies. Close the
+window to disconnect completely, including while a control request is pending.
+The final JSON counts completed handoffs in `control_releases`.
+
+The clipboard privacy window's **Turn off** action (including closing that
+privacy window) is retained by its original owner. Cancellation, ordinary
+cleanup and reconnect cannot erase it or enable sharing again in this viewer
+window. Start a new viewer with clipboard sharing selected to enable it again.
+Normal session teardown remains eligible for clipboard recovery after confirmed
+cleanup; it is recorded separately from the explicit privacy choice.
 
 Switching to another application pauses granted control instead of ending
 it. At the switch the viewer releases every key and mouse button it pressed on

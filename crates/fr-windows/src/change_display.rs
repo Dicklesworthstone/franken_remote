@@ -116,6 +116,53 @@ pub enum Cause {
     Reconnect,
 }
 
+/// Choices retained by one native window across fresh session owners.
+/// Automatic recovery cannot undo an accepted Stop control or clipboard stop.
+#[derive(Default)]
+pub struct Choices {
+    control_stopped: bool,
+    clipboard_retired: bool,
+}
+
+impl Choices {
+    /// The independent native handler already admitted and fenced this exact
+    /// owner. Retain its Stop control before deferred UI work checks lifetime,
+    /// visibility or replacement deadlines; those checks may refuse reopening,
+    /// but cannot undo the user's stop. A different owner changes nothing.
+    pub fn record_original<T>(
+        &mut self,
+        cause: Cause,
+        request: &Request<T>,
+        current: &Arc<T>,
+    ) -> bool {
+        if !Arc::ptr_eq(&request.original, current) {
+            return false;
+        }
+        if cause == Cause::StopControl {
+            self.control_stopped = true;
+            self.clipboard_retired = true;
+        }
+        true
+    }
+
+    /// A newly admitted explicit request restores automatic control only.
+    /// Prior clipboard retirement still requires a new window choice.
+    pub fn request_control(&mut self) {
+        self.control_stopped = false;
+    }
+
+    pub fn automatic_control(&self, requested: bool) -> bool {
+        requested && !self.control_stopped
+    }
+
+    /// Every original clipboard report applies, including after a network
+    /// reconnect. A later ordinary close cannot erase an earlier privacy stop.
+    pub fn clipboard_enabled(&mut self, requested: bool, restartable: bool) -> bool {
+        self.clipboard_retired |= !restartable;
+        requested && !self.clipboard_retired
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
     Busy,
@@ -1020,6 +1067,131 @@ mod tests {
             Ok(())
         );
     }
+    #[test]
+    fn accepted_stop_survives_deferred_lifetime_and_attempt_changes() {
+        for (lifetime, attempt) in [(4, 9), (3, 10)] {
+            let original = Arc::new(());
+            let mut menu = MenuChoice::new(Arc::clone(&original), 3, 9, 1_000);
+            let request = menu.take(&original, 3, 9, true, 1_020, 1_040).unwrap();
+            let mut choices = Choices::default();
+            assert!(choices.record_original(Cause::StopControl, &request, &original));
+            // The native handler accepted Stop and fenced the original before
+            // the deferred viewer sees its changed lifetime/attempt.
+            assert!(!request.current(&original, lifetime, attempt));
+            let mut replacements = Replacements::default();
+            replacements.reconnect(lifetime, 1_040, REDIAL_MS);
+            assert_eq!(
+                replacements.poll(1_100, lifetime, true, false, false),
+                Action::Waiting
+            );
+            assert_eq!(
+                replacements.poll(1_200, lifetime, true, true, true),
+                Action::Waiting
+            );
+            let Action::Open(opening) = replacements.poll(1_600, lifetime, true, true, true) else {
+                panic!("the independent automatic intent has original cleanup");
+            };
+            assert_eq!(opening.cause, Cause::Reconnect);
+            assert!(!choices.automatic_control(true));
+            assert!(!choices.clipboard_enabled(true, true));
+        }
+    }
+
+    #[test]
+    fn stop_control_survives_replacement_refusal_without_renewing_its_choice() {
+        for (now, orderly, reason) in [
+            (11_004, true, Refusal::Expired),
+            (1_100, false, Refusal::Cleanup),
+            (1_003, true, Refusal::Clock),
+        ] {
+            let original = Arc::new(());
+            let mut menu = MenuChoice::new(Arc::clone(&original), 3, 9, 1_000);
+            let request = menu.take(&original, 3, 9, true, 1_020, 1_040).unwrap();
+            let mut choices = Choices::default();
+            assert!(choices.record_original(Cause::StopControl, &request, &original));
+            let mut replacements = Replacements::default();
+            replacements
+                .request(Cause::StopControl, request.lifetime, request.at)
+                .unwrap();
+            assert_eq!(
+                replacements.poll(now, 3, true, true, orderly),
+                Action::Refused(reason)
+            );
+            assert!(!choices.automatic_control(true));
+            assert!(!choices.clipboard_enabled(true, true));
+            assert!(menu.take(&original, 3, 9, true, 1_050, 1_050).is_none());
+            if reason == Refusal::Clock {
+                replacements.refuse(reason);
+            }
+            replacements.reconnect(3, now, REDIAL_MS);
+            if reason == Refusal::Clock {
+                assert_eq!(replacements.refusal(), Some(Refusal::Clock));
+                assert_eq!(
+                    replacements.poll(now + REDIAL_MS, 3, true, true, true),
+                    Action::None
+                );
+            } else {
+                // A soft replacement refusal can recover under the separate
+                // positive cleanup receipt, while Stop stays in force.
+                assert_eq!(replacements.poll(now, 3, true, true, true), Action::Waiting);
+                assert!(matches!(
+                    replacements.poll(now + REDIAL_MS, 3, true, true, true),
+                    Action::Open(Opening {
+                        cause: Cause::Reconnect,
+                        ..
+                    })
+                ));
+                assert!(!choices.automatic_control(true));
+                assert!(!choices.clipboard_enabled(true, true));
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_original_stop_is_retained_and_control_request_never_restores_clipboard() {
+        let original = Arc::new(());
+        let replacement = Arc::new(());
+        let request = Request {
+            original: Arc::clone(&original),
+            lifetime: 3,
+            attempt: 9,
+            at: 1_000,
+        };
+        let mut choices = Choices::default();
+        assert!(!choices.record_original(Cause::StopControl, &request, &replacement));
+        assert!(choices.automatic_control(true));
+        assert!(choices.clipboard_enabled(true, true));
+        assert!(!choices.automatic_control(false));
+        assert!(!choices.clipboard_enabled(false, true));
+        assert!(choices.record_original(Cause::StopControl, &request, &original));
+        assert!(!choices.automatic_control(true));
+        assert!(!choices.clipboard_enabled(true, true));
+        choices.request_control();
+        assert!(choices.automatic_control(true));
+        assert!(!choices.clipboard_enabled(true, true));
+    }
+
+    #[test]
+    fn automatic_reconnect_respects_clipboard_retirement_and_keeps_control_choice() {
+        let mut choices = Choices::default();
+        for (index, restartable) in [true, false, true, true].into_iter().enumerate() {
+            let mut replacements = Replacements::default();
+            replacements.reconnect(3, 1_000, REDIAL_MS);
+            assert_eq!(
+                replacements.poll(1_000, 3, true, true, true),
+                Action::Waiting
+            );
+            let Action::Open(opening) = replacements.poll(1_400, 3, true, true, true) else {
+                panic!("cleaned original can reconnect after its listener cooldown");
+            };
+            assert_eq!(opening.cause, Cause::Reconnect);
+            assert_eq!(choices.clipboard_enabled(true, restartable), index == 0);
+            // Clipboard retirement alone does not undo --control's standing
+            // choice; each replacement still requests a fresh host grant.
+            assert!(choices.automatic_control(true));
+        }
+    }
+
     #[test]
     fn clock_rollback_cannot_hide_behind_a_changed_native_lifetime() {
         for cause in [
