@@ -8,7 +8,7 @@ mod custody_tests;
 mod scope_tests;
 #[cfg(all(test, unix))]
 mod snapshot_tests;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;
 mod tree;
 #[cfg(unix)]

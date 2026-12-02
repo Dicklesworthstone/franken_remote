@@ -160,10 +160,8 @@ fn reconnect_veto(failure: Failure) -> bool {
 fn observation_clock_veto(error: ObserverError) -> bool {
     use fr_transport::quic::Error as Transport;
     use frd::{
-        display_selection::Error as Display,
-        input_quic::Error as Input,
-        media::decoder_startup::Error as Decoder,
-        media_quic::Error as Media,
+        display_selection::Error as Display, input_quic::Error as Input,
+        media::decoder_startup::Error as Decoder, media_quic::Error as Media,
     };
 
     match error {
@@ -193,7 +191,9 @@ fn streaming_clock_veto(error: StreamingViewerError) -> bool {
             PresentedStateError as Presented, ReceiverFeedbackError as Feedback,
             decoder_startup::Error as Decoder,
         },
-        media_quic::{Error as Media, recovery::Error as Recovery, replacement::Error as Replacement},
+        media_quic::{
+            Error as Media, recovery::Error as Recovery, replacement::Error as Replacement,
+        },
     };
 
     match error {
