@@ -123,6 +123,7 @@ fn reconnect_veto(failure: Failure) -> bool {
         | Failure::ObservationOnly
         | Failure::ControlCapableOnly => true,
         Failure::Connection(C::Tailnet(error)) if admission_veto(error) => true,
+        Failure::Observation(error) if observation_clock_veto(error) => true,
         Failure::Connection(C::Session(error))
         | Failure::Observation(
             ObserverError::Session(error)
@@ -150,6 +151,107 @@ fn reconnect_veto(failure: Failure) -> bool {
             Some(PeerClose::Client(_)) => true,
             None => false,
         },
+    }
+}
+
+/// A native monotonic-clock fault remains terminal through the observer's
+/// setup and streaming owners. Expiry and stale evidence retain their existing
+/// recovery policy; these matches name only explicit clock failures.
+fn observation_clock_veto(error: ObserverError) -> bool {
+    use fr_transport::quic::Error as Transport;
+    use frd::{
+        display_selection::Error as Display,
+        input_quic::Error as Input,
+        media::decoder_startup::Error as Decoder,
+        media_quic::Error as Media,
+    };
+
+    match error {
+        ObserverError::Clock(error) => clock_reconnect_veto(error),
+        ObserverError::Streaming(error) => streaming_clock_veto(error),
+        ObserverError::Transport(Transport::Clock)
+        | ObserverError::Input(Input::Clock | Input::Transport(Transport::Clock))
+        | ObserverError::Media(Media::Transport(Transport::Clock))
+        | ObserverError::Decoder(Decoder::Transport(Transport::Clock))
+        | ObserverError::Display(
+            Display::Clock
+            | Display::Transport(Transport::Clock)
+            | Display::Decoder(Decoder::Transport(Transport::Clock)),
+        ) => true,
+        _ => false,
+    }
+}
+
+fn streaming_clock_veto(error: StreamingViewerError) -> bool {
+    use fr_client::input::{
+        Error as ClientInput, StopReason, presentation::Error as View, viewport::Error as Viewport,
+    };
+    use fr_transport::quic::Error as Transport;
+    use frd::{
+        input_quic::Error as Input,
+        media::{
+            PresentedStateError as Presented, ReceiverFeedbackError as Feedback,
+            decoder_startup::Error as Decoder,
+        },
+        media_quic::{Error as Media, recovery::Error as Recovery, replacement::Error as Replacement},
+    };
+
+    match error {
+        StreamingViewerError::Control(ControlledViewerError::Clock(error)) => {
+            clock_reconnect_veto(error)
+        }
+        StreamingViewerError::Freshness(error)
+        | StreamingViewerError::Control(ControlledViewerError::View(View::Media(error))) => {
+            freshness_clock_veto(error)
+        }
+        StreamingViewerError::Transport(Transport::Clock)
+        | StreamingViewerError::Startup(Decoder::Transport(Transport::Clock))
+        | StreamingViewerError::Routes(Media::Transport(Transport::Clock))
+        | StreamingViewerError::Recovery(Recovery::Transport(Transport::Clock))
+        | StreamingViewerError::Replacement(
+            Replacement::Transport(Transport::Clock)
+            | Replacement::Media(Media::Transport(Transport::Clock)),
+        )
+        | StreamingViewerError::Feedback(Feedback::Clock | Feedback::Transport(Transport::Clock))
+        | StreamingViewerError::PresentedState(Presented::Transport(Transport::Clock))
+        | StreamingViewerError::Control(
+            ControlledViewerError::Media(Media::Transport(Transport::Clock))
+            | ControlledViewerError::Input(Input::Clock | Input::Transport(Transport::Clock))
+            | ControlledViewerError::View(View::Input(ClientInput::Stopped(
+                StopReason::ClockRegression,
+            )))
+            | ControlledViewerError::Viewport(Viewport::Input(ClientInput::Stopped(
+                StopReason::ClockRegression,
+            ))),
+        ) => true,
+        _ => false,
+    }
+}
+
+fn freshness_clock_veto(error: fr_media::freshness::Error) -> bool {
+    use fr_media::freshness::Error;
+    matches!(
+        error,
+        Error::InvalidClock | Error::ClockRegression | Error::ClockOverflow
+    )
+}
+
+/// Both the initial observer and the controlled viewer retain the same clock
+/// exchange. Its nested failure must survive the handoff and a racing local
+/// close. An exchange/correlation deadline is not a regressed or invalid clock.
+fn clock_reconnect_veto(error: frd::media::clock::Error) -> bool {
+    use fr_client::clock::Error as Client;
+    use fr_transport::quic::Error as Transport;
+    use frd::media::clock::Error as Clock;
+
+    match error {
+        Clock::Clock
+        | Clock::Transport(Transport::Clock)
+        | Clock::Client(
+            Client::ClockRegression | Client::ClockOverflow | Client::HostClockRegression,
+        ) => true,
+        Clock::Client(Client::Correlation(error)) => freshness_clock_veto(error),
+        _ => false,
     }
 }
 
@@ -187,6 +289,19 @@ fn session_reconnect_veto(error: Error) -> bool {
     match error {
         Error::Denied | Error::Clock | Error::ClientStartup(Startup::Clock) => true,
         Error::Admission(error) => admission_veto(error),
+        Error::Transport(error) => observation_clock_veto(ObserverError::Transport(error)),
+        Error::Input(error) => observation_clock_veto(ObserverError::Input(error)),
+        Error::MediaTransport(error) => observation_clock_veto(ObserverError::Media(error)),
+        Error::DecoderStartup(error) => observation_clock_veto(ObserverError::Decoder(error)),
+        Error::ReferenceRecovery(error) => {
+            streaming_clock_veto(StreamingViewerError::Replacement(error))
+        }
+        Error::ReceiverFeedback(error) => {
+            streaming_clock_veto(StreamingViewerError::Feedback(error))
+        }
+        Error::PresentedState(error) => {
+            streaming_clock_veto(StreamingViewerError::PresentedState(error))
+        }
         // An authenticated pre-session refusal reaches the viewer through its
         // startup owner. Repeating a fresh request must not undo a user's No.
         Error::Protocol(Protocol::Refused(report))

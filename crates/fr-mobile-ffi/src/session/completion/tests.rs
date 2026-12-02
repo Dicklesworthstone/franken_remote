@@ -687,3 +687,238 @@ fn temporary_startup_refusals_keep_the_windows_recovery_choice() {
         }
     }
 }
+
+fn clock_observation_errors(error: frd::media::clock::Error) -> [ObserverError; 2] {
+    [
+        ObserverError::Clock(error),
+        ObserverError::Streaming(StreamingViewerError::Control(
+            ControlledViewerError::Clock(error),
+        )),
+    ]
+}
+
+#[test]
+fn native_clock_faults_remain_terminal_before_and_after_control_handoff() {
+    use fr_client::clock::Error as Client;
+    use fr_media::freshness::Error as Freshness;
+    use fr_transport::quic::Error as Transport;
+    use frd::media::clock::Error as Clock;
+
+    for error in [
+        Clock::Clock,
+        Clock::Transport(Transport::Clock),
+        Clock::Client(Client::ClockRegression),
+        Clock::Client(Client::ClockOverflow),
+        Clock::Client(Client::HostClockRegression),
+        Clock::Client(Client::Correlation(Freshness::InvalidClock)),
+        Clock::Client(Client::Correlation(Freshness::ClockRegression)),
+        Clock::Client(Client::Correlation(Freshness::ClockOverflow)),
+    ] {
+        for terminal in clock_observation_errors(error) {
+            for cleaned in [false, true] {
+                assert!(!reconnect_ready(
+                    Err(Failure::Observation(terminal)),
+                    cleaned,
+                    None
+                ));
+                // A later local close/notification cannot hide the original
+                // clock failure even when bounded native cleanup succeeds.
+                for result in [Ok(()), Err(Failure::Cancelled), Err(Failure::Notification)] {
+                    assert!(!reconnect_ready(result, cleaned, Some(terminal)));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn native_clock_deadlines_preserve_recovery_only_after_original_cleanup() {
+    use fr_client::clock::Error as Client;
+    use fr_media::freshness::Error as Freshness;
+    use fr_transport::quic::Error as Transport;
+    use frd::media::clock::Error as Clock;
+
+    for error in [
+        Clock::Expired,
+        Clock::Client(Client::Expired),
+        Clock::Transport(Transport::Expired),
+        Clock::Client(Client::Correlation(Freshness::ClockExpired)),
+    ] {
+        for terminal in clock_observation_errors(error) {
+            for cleaned in [false, true] {
+                assert_eq!(
+                    reconnect_ready(Err(Failure::Observation(terminal)), cleaned, None),
+                    cleaned
+                );
+                assert_eq!(
+                    reconnect_ready(Err(Failure::Cancelled), cleaned, Some(terminal)),
+                    cleaned
+                );
+            }
+            for failure in [Failure::Clock, Failure::Cleanup, Failure::CleanupExpired] {
+                assert!(!reconnect_ready(Err(failure), true, Some(terminal)));
+            }
+        }
+    }
+}
+
+fn transport_observation_errors(error: fr_transport::quic::Error) -> Vec<ObserverError> {
+    use frd::{
+        display_selection::Error as Display,
+        input_quic::Error as Input,
+        media::{
+            PresentedStateError as Presented, ReceiverFeedbackError as Feedback,
+            decoder_startup::Error as Decoder,
+        },
+        media_quic::{Error as Media, recovery::Error as Recovery, replacement::Error as Replacement},
+    };
+
+    vec![
+        ObserverError::Transport(error),
+        ObserverError::Input(Input::Transport(error)),
+        ObserverError::Media(Media::Transport(error)),
+        ObserverError::Decoder(Decoder::Transport(error)),
+        ObserverError::Display(Display::Transport(error)),
+        ObserverError::Display(Display::Decoder(Decoder::Transport(error))),
+        ObserverError::Streaming(StreamingViewerError::Transport(error)),
+        ObserverError::Streaming(StreamingViewerError::Startup(Decoder::Transport(error))),
+        ObserverError::Streaming(StreamingViewerError::Routes(Media::Transport(error))),
+        ObserverError::Streaming(StreamingViewerError::Recovery(Recovery::Transport(error))),
+        ObserverError::Streaming(StreamingViewerError::Replacement(Replacement::Transport(error))),
+        ObserverError::Streaming(StreamingViewerError::Replacement(Replacement::Media(
+            Media::Transport(error),
+        ))),
+        ObserverError::Streaming(StreamingViewerError::Feedback(Feedback::Transport(error))),
+        ObserverError::Streaming(StreamingViewerError::PresentedState(Presented::Transport(error))),
+        ObserverError::Streaming(StreamingViewerError::Control(ControlledViewerError::Media(
+            Media::Transport(error),
+        ))),
+        ObserverError::Streaming(StreamingViewerError::Control(ControlledViewerError::Input(
+            Input::Transport(error),
+        ))),
+    ]
+}
+
+#[test]
+fn transport_clock_faults_keep_their_cause_through_native_owners() {
+    use fr_transport::quic::Error as Transport;
+    use frd::{
+        input_quic::Error as Input,
+        media::{
+            PresentedStateError as Presented, ReceiverFeedbackError as Feedback,
+            decoder_startup::Error as Decoder,
+        },
+        media_quic::{Error as Media, replacement::Error as Replacement},
+    };
+
+    for (error, recoverable) in [(Transport::Clock, false), (Transport::Expired, true)] {
+        let mut failures = transport_observation_errors(error)
+            .into_iter()
+            .map(Failure::Observation)
+            .collect::<Vec<_>>();
+        for session in [
+            Error::Transport(error),
+            Error::Input(Input::Transport(error)),
+            Error::MediaTransport(Media::Transport(error)),
+            Error::DecoderStartup(Decoder::Transport(error)),
+            Error::ReferenceRecovery(Replacement::Transport(error)),
+            Error::ReferenceRecovery(Replacement::Media(Media::Transport(error))),
+            Error::ReceiverFeedback(Feedback::Transport(error)),
+            Error::PresentedState(Presented::Transport(error)),
+        ] {
+            failures.extend(session_failures(session));
+        }
+        for failure in failures {
+            for cleaned in [false, true] {
+                assert_eq!(reconnect_ready(Err(failure), cleaned, None), cleaned && recoverable);
+                if let Failure::Observation(terminal) = failure {
+                    for result in [Ok(()), Err(Failure::Cancelled), Err(Failure::Notification)] {
+                        assert_eq!(
+                            reconnect_ready(result, cleaned, Some(terminal)),
+                            cleaned && recoverable
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn native_presentation_and_control_clock_faults_cannot_reopen_the_owner() {
+    use fr_client::input::{
+        Error as ClientInput, StopReason, presentation::Error as View, viewport::Error as Viewport,
+    };
+    use fr_media::freshness::Error as Freshness;
+    use frd::{
+        display_selection::Error as Display, input_quic::Error as Input,
+        media::ReceiverFeedbackError as Feedback,
+    };
+
+    let regression = ClientInput::Stopped(StopReason::ClockRegression);
+    let mut terminals = vec![
+        ObserverError::Display(Display::Clock),
+        ObserverError::Input(Input::Clock),
+        ObserverError::Streaming(StreamingViewerError::Feedback(Feedback::Clock)),
+        ObserverError::Streaming(StreamingViewerError::Control(ControlledViewerError::Input(
+            Input::Clock,
+        ))),
+        ObserverError::Streaming(StreamingViewerError::Control(ControlledViewerError::View(
+            View::Input(regression),
+        ))),
+        ObserverError::Streaming(StreamingViewerError::Control(ControlledViewerError::Viewport(
+            Viewport::Input(regression),
+        ))),
+    ];
+    for error in [Freshness::InvalidClock, Freshness::ClockRegression, Freshness::ClockOverflow] {
+        terminals.push(ObserverError::Streaming(StreamingViewerError::Freshness(error)));
+        terminals.push(ObserverError::Streaming(StreamingViewerError::Control(
+            ControlledViewerError::View(View::Media(error)),
+        )));
+    }
+    for terminal in terminals {
+        assert!(!reconnect_ready(Err(Failure::Observation(terminal)), true, None));
+        assert!(!reconnect_ready(Err(Failure::Cancelled), true, Some(terminal)));
+    }
+    for session in [Error::Input(Input::Clock), Error::ReceiverFeedback(Feedback::Clock)] {
+        for failure in session_failures(session) {
+            assert!(!reconnect_ready(Err(failure), true, None));
+        }
+    }
+}
+
+#[test]
+fn stale_presentation_evidence_still_allows_explicit_recovery_after_cleanup() {
+    use fr_client::input::{
+        Error as ClientInput, StopReason, presentation::Error as View, viewport::Error as Viewport,
+    };
+    use fr_media::freshness::Error as Freshness;
+    use frd::{display_selection::Error as Display, input_quic::Error as Input};
+
+    let stale = ClientInput::Stopped(StopReason::ViewStale);
+    let mut terminals = vec![
+        ObserverError::Display(Display::Expired),
+        ObserverError::Input(Input::TicketExpired),
+        ObserverError::Streaming(StreamingViewerError::Control(ControlledViewerError::Input(
+            Input::TicketExpired,
+        ))),
+        ObserverError::Streaming(StreamingViewerError::Control(ControlledViewerError::View(
+            View::Input(stale),
+        ))),
+        ObserverError::Streaming(StreamingViewerError::Control(ControlledViewerError::Viewport(
+            Viewport::Input(stale),
+        ))),
+    ];
+    for error in [Freshness::ClockExpired, Freshness::SourceStale, Freshness::QueueExpired] {
+        terminals.push(ObserverError::Streaming(StreamingViewerError::Freshness(error)));
+        terminals.push(ObserverError::Streaming(StreamingViewerError::Control(
+            ControlledViewerError::View(View::Media(error)),
+        )));
+    }
+    for terminal in terminals {
+        for cleaned in [false, true] {
+            assert_eq!(reconnect_ready(Err(Failure::Observation(terminal)), cleaned, None), cleaned);
+            assert_eq!(reconnect_ready(Err(Failure::Cancelled), cleaned, Some(terminal)), cleaned);
+        }
+    }
+}

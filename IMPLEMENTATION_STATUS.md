@@ -1,5 +1,20 @@
 # Implementation status
 
+## Keep native clock failures terminal across session wrappers (2026-12-02)
+
+Persistent reconnect now preserves explicit invalid-clock failures through the
+initial observer, controlled viewer, transport, input and presentation owners.
+A nested clock rollback or overflow cannot become a fresh automatic connection
+merely because native cleanup subsequently succeeded or local close won a race.
+Ordinary deadline expiry, stale presentation and expired clock correlation keep
+their existing recovery behavior after positive original cleanup.
+
+Five focused regressions cover the actual typed wrappers and paired recoverable
+expiry cases. This continuation has independent source review; new package tests
+and pinned formatting remain pending while the executor is unavailable. Earlier
+portable-module results do not qualify these added completion-policy cases.
+Tracking: `fr-windows-reconnect-cleanup-n7cq`.
+
 ## Keep Windows control and clipboard privacy choices through reconnect (2026-12-01)
 
 An accepted Stop control is now retained by the exact original viewer before
