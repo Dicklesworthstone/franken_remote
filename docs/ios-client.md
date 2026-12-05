@@ -692,6 +692,7 @@ continues to request line scrolling only.
   control, edge swipes need a second swipe (deferred system gestures), and a
   session on screen keeps the device awake. A view-only session survives a
   hide.
+- Opening a desktop requires an active app. Opening Control Center or another foreground surface cancels a queued connection, including waits for directory lookup or earlier file cleanup. Return to the picker and select the machine again.
 - Backgrounding, loss of connectivity and changes in active network interface
   types close the original session. The picker offers **Resume viewing** when
   online. Resume keeps the original destination and pin, waits for successful

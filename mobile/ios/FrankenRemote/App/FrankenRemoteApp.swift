@@ -5,15 +5,16 @@ struct FrankenRemoteApp: App {
     @StateObject private var model = AppModel()
     @Environment(\.scenePhase) private var scenePhase
 
+    #if DEBUG
+    @State private var appliedLaunchArguments = false
+    #endif
+
     var body: some Scene {
         WindowGroup {
             MachinePickerView()
                 .environmentObject(model)
                 .environmentObject(model.store)
                 .environmentObject(model.settings)
-                #if DEBUG
-                .task { model.applyDebugLaunchArguments(ProcessInfo.processInfo.arguments) }
-                #endif
                 .fullScreenCover(item: Binding(
                     get: { model.session.map(ActiveSession.init) },
                     set: { [original = model.session] value in
@@ -26,8 +27,14 @@ struct FrankenRemoteApp: App {
                         .environmentObject(model.settings)
                 }
         }
-        .onChange(of: scenePhase) { _, phase in
+        .onChange(of: scenePhase, initial: true) { _, phase in
             model.scenePhaseChanged(phase)
+            #if DEBUG
+            if phase == .active, !appliedLaunchArguments {
+                appliedLaunchArguments = true
+                model.applyDebugLaunchArguments(ProcessInfo.processInfo.arguments)
+            }
+            #endif
         }
     }
 }

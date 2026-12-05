@@ -116,7 +116,7 @@ final class AppModel: ObservableObject {
     @Published var reconnectOffer: ReconnectOffer?
     /// Retains the same closed owner if cleanup is interrupted a second time.
     private var resuming: ReconnectOffer?
-    private var sceneAllowsResume = true
+    private var sceneIsActive = false
     @Published var startError: String?
     @Published private(set) var online = true
     @Published private(set) var pathDescription = ""
@@ -172,6 +172,9 @@ final class AppModel: ObservableObject {
 
     private func connect(_ host: SavedHost, control: Bool, receiveFiles: Bool, after offer: ReconnectOffer?,
                          retryViewing: Bool = false) {
+        // A delayed picker action cannot consume a handoff or open a service
+        // while another scene owns the foreground.
+        guard sceneIsActive else { return }
         let observeFirst = offer != nil || retryViewing
         cancelDisplaySwitch()
         reconnectOffer = nil
@@ -339,6 +342,10 @@ final class AppModel: ObservableObject {
     /// action; it never carries selected files or the auto-control preference.
     func releaseControl(_ original: RemoteSession) {
         guard session === original, original.phase == .controlled, !switchingDisplay else { return }
+        guard sceneIsActive else {
+            disconnect(original)
+            return
+        }
         changeDisplay(original)
         if switchingDisplay { releasingControl = true }
     }
@@ -347,7 +354,7 @@ final class AppModel: ObservableObject {
     /// host, after the old service has actually cleaned up. No saved catalog
     /// or input intent survives; control remains available as a fresh action.
     func changeDisplay(_ original: RemoteSession) {
-        guard session === original, original.phase.isViewing, !switchingDisplay else { return }
+        guard sceneIsActive, session === original, original.phase.isViewing, !switchingDisplay else { return }
         guard let host = original.displaySwitchHost() else {
             original.notice = "The current machine's identity is unavailable. Disconnect before opening another viewing session."
             return
@@ -451,7 +458,7 @@ final class AppModel: ObservableObject {
     /// A new authenticated observation of the original destination. An
     /// interrupted control-capable session needs a new physical Control tap.
     func reconnect(_ offer: ReconnectOffer) {
-        guard reconnectOffer?.id == offer.id, online, sceneAllowsResume else { return }
+        guard reconnectOffer?.id == offer.id, online, sceneIsActive else { return }
         connect(offer.host, control: offer.controlCapable, receiveFiles: false, after: offer)
     }
 
@@ -472,7 +479,7 @@ final class AppModel: ObservableObject {
     /// Only the terminal card that is still on screen can request another
     /// attempt. Its tap authorizes fresh viewing of that same destination.
     func retryEndedSession(_ original: RemoteSession, viewOnly: Bool = false) {
-        guard session === original, online, sceneAllowsResume,
+        guard session === original, online, sceneIsActive,
               case .ended(let end) = original.phase, end.canRetry else { return }
         let host = original.displaySwitchHost() ?? original.host
         trackRetirement(original)
@@ -552,24 +559,24 @@ final class AppModel: ObservableObject {
     func scenePhaseChanged(_ phase: ScenePhase) {
         switch phase {
         case .background:
-            sceneAllowsResume = false
+            sceneIsActive = false
             interruptViewing(reason: "FrankenRemote went into the background.")
         case .inactive:
-            sceneAllowsResume = false
+            sceneIsActive = false
             if let offer = resuming {
-                cancelStart()
                 reconnectOffer = offer.renewed(reason: "FrankenRemote left the foreground.")
             }
+            // This also fences ordinary starts waiting on the directory,
+            // original receiver cleanup or local file preparation.
+            cancelStart()
             // A scheduled replacement must not open behind Control Center,
             // a notification, or another app, even if the scene stays loaded.
             cancelDisplaySwitch()
-            // A prepared receive destination never starts a session behind a
-            // permission sheet, Control Center or another foreground owner.
-            if starting?.receiveFiles == true { cancelStart() }
         case .active:
-            sceneAllowsResume = true
+            sceneIsActive = true
         @unknown default:
-            break
+            sceneIsActive = false
+            interruptViewing(reason: "FrankenRemote lost its active scene.")
         }
     }
 }

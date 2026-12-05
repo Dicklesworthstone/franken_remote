@@ -24,6 +24,7 @@ final class SessionInterruptionTests: XCTestCase {
         let store = HostStore(defaults: defaults, isValidName: { _ in true })
         let host = try XCTUnwrap(store.add("work.tailtest.ts.net", port: 8443))
         let model = AppModel(store: store, settings: AppSettings(defaults: defaults), monitor: nil)
+        model.scenePhaseChanged(.active)
         model.pathChanged(wifi)
         model.connect(host, control: true, receiveFiles: true)
         XCTAssertTrue(model.starting?.receiveFiles == true)
@@ -66,6 +67,7 @@ final class SessionInterruptionTests: XCTestCase {
         let model = AppModel(store: HostStore(defaults: defaults, isValidName: { _ in true }),
                              settings: AppSettings(defaults: defaults), monitor: nil)
         let host = SavedHost(id: UUID(), name: "work.tailtest.ts.net", port: 8443)
+        model.scenePhaseChanged(.active)
         model.pathChanged(wifi)
         model.connect(host, control: true, receiveFiles: true)
         model.scenePhaseChanged(.background)
@@ -99,6 +101,7 @@ final class SessionInterruptionTests: XCTestCase {
         let name = "fr-ios-interruption.tail00000.ts.net"
         let host = SavedHost(id: UUID(), name: name, port: 18443,
                              pin: "fr-pin-v1 \(name) 100.64.0.9")
+        model.scenePhaseChanged(.active)
         model.pathChanged(wifi)
         model.connect(host, control: true, receiveFiles: true)
         model.pathChanged(cellular)
@@ -159,6 +162,7 @@ final class SessionInterruptionTests: XCTestCase {
         let name = "fr-ios-interruption.tail00000.ts.net"
         let host = SavedHost(id: UUID(), name: name, port: 18443,
                              pin: "fr-pin-v1 \(name) 100.64.0.9")
+        model.scenePhaseChanged(.active)
         model.pathChanged(wifi)
         model.connect(host, control: false)
         let original = try XCTUnwrap(model.session)
@@ -168,6 +172,40 @@ final class SessionInterruptionTests: XCTestCase {
         model.connect(host, control: false)
         XCTAssertNil(model.session)
         XCTAssertNotNil(model.starting)
+        model.scenePhaseChanged(.inactive)
+        XCTAssertNil(model.starting, "an ordinary picker start cannot keep waiting behind Control Center")
+        model.scenePhaseChanged(.active)
+        XCTAssertNil(model.starting)
+        XCTAssertNil(model.session)
+        model.connect(host, control: false)
+        XCTAssertNotNil(model.starting, "a new picker gesture can wait for the original service")
+        model.disconnect()
+    }
+
+    @MainActor
+    func testPickerCannotOpenOrReplaceAnOfferOutsideAnActiveScene() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+        let model = AppModel(store: HostStore(defaults: defaults, isValidName: { _ in true }),
+                             settings: AppSettings(defaults: defaults), monitor: nil)
+        let host = SavedHost(id: UUID(), name: "work.tailtest.ts.net", port: 8443)
+        model.connect(host, control: true)
+        XCTAssertNil(model.session, "launch alone supplies no active-scene evidence")
+        XCTAssertNil(model.startError)
+        model.scenePhaseChanged(.active)
+        model.connect(host, control: true, receiveFiles: true)
+        model.scenePhaseChanged(.background)
+        let original = try XCTUnwrap(model.reconnectOffer)
+
+        for receive in [false, true] {
+            model.connect(host, control: true, receiveFiles: receive)
+            XCTAssertNil(model.session)
+            XCTAssertNil(model.starting)
+            XCTAssertEqual(model.reconnectOffer?.id, original.id)
+        }
+        model.scenePhaseChanged(.active)
+        XCTAssertNil(model.session)
+        model.reconnect(original)
+        XCTAssertTrue(model.starting?.receiveFiles == false)
         model.disconnect()
     }
 }
