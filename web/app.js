@@ -231,8 +231,13 @@
         elDisplayPicker.classList.remove("hidden");
     }
 
+    function sameDimensions(a, b) {
+        return a?.width === b?.width && a?.height === b?.height;
+    }
+
     function project(snapshot, actions) {
-        if (!connectionAttempt) return;
+        const original = connectionAttempt;
+        if (!original) return;
         const labels = {
             bootstrapping: "Connecting...",
             awaiting_transport: "Connecting secure transport...",
@@ -245,20 +250,38 @@
             closed: "Disconnected",
             disconnected: "Disconnected",
         };
-        viewing = snapshot.state_label === "viewing";
-        pictureSize(snapshot);
-        viewport.update(connectionAttempt, viewing);
-        badge(elConnection, labels[snapshot.state_label] || "Awaiting session authorization",
-            viewing ? "badge-ok" : "badge-neutral");
-        badge(elTransport, "Transport: WSS (Degraded)", "badge-warn");
-        badge(elAuthority, "Role: View-Only", "badge-neutral");
-        badge(elFreshness, snapshot.view_fresh ? "View: Current" : "View: Unverified",
-            snapshot.view_fresh ? "badge-ok" : "badge-neutral");
-        elBanner.textContent =
-            "View-only desktop over WSS. Video shares one TCP media connection; control and authorization use a separate connection.";
-        elBanner.classList.remove("hidden");
+        // Packet and timer callbacks still reach Rust's authority, cursor and
+        // media owners. Only project changes that affect this page's controls.
+        const previous = original.snapshot;
+        original.snapshot = snapshot;
+        const pictureChanged = !previous || !sameDimensions(previous.picture, snapshot.picture)
+            || previous.picture?.display_width !== snapshot.picture?.display_width
+            || previous.picture?.display_height !== snapshot.picture?.display_height;
+        if (pictureChanged || !sameDimensions(previous?.requested_picture, snapshot.requested_picture)) {
+            pictureSize(snapshot);
+        }
+        const nowViewing = snapshot.state_label === "viewing";
+        const layoutChanged = viewing !== nowViewing || pictureChanged;
+        viewing = nowViewing;
+        if (!previous || previous.state_label !== snapshot.state_label) {
+            badge(elConnection, labels[snapshot.state_label] || "Awaiting session authorization",
+                viewing ? "badge-ok" : "badge-neutral");
+        }
+        if (!previous || previous.view_fresh !== snapshot.view_fresh) {
+            badge(elFreshness, snapshot.view_fresh ? "View: Current" : "View: Unverified",
+                snapshot.view_fresh ? "badge-ok" : "badge-neutral");
+        }
+        if (!previous) {
+            badge(elTransport, "Transport: WSS (Degraded)", "badge-warn");
+            badge(elAuthority, "Role: View-Only", "badge-neutral");
+            elBanner.textContent =
+                "View-only desktop over WSS. Video shares one TCP media connection; control and authorization use a separate connection.";
+            elBanner.classList.remove("hidden");
+        }
         projectDisplays(snapshot, actions);
-        buttons();
+        // Layout can synchronously recheck the cursor and end observation.
+        // Let the terminal projection be the last writer in that case.
+        if (layoutChanged) viewport.update(original, viewing);
     }
 
     const client = new global.FrankenWss.FrankenWssClient({
@@ -272,12 +295,14 @@
                 browser_audio_user_stopped: "Host audio stopped. Connect again to enable it for a new session.",
                 browser_audio_cleanup_incomplete: "Audio cleanup is pending. Reconnect stays blocked until it completes.",
             };
-            hostAudioStatus.textContent = !state.requested ? "Host audio is off."
+            const message = !state.requested ? "Host audio is off."
                 : state.refusal_code ? messages[state.refusal_code] || "Host audio stopped (" + state.refusal_code + "). Desktop viewing can continue."
                     : state.state_label === "ready" || state.state_label === "playing" || state.state_label === "streaming"
                         ? "Host audio is enabled."
                         : "Preparing host audio…";
-            stopAudio.disabled = !state.requested || state.state_label === "stopped" || state.state_label === "disabled";
+            if (hostAudioStatus.textContent !== message) hostAudioStatus.textContent = message;
+            const disabled = !state.requested || state.state_label === "stopped" || state.state_label === "disabled";
+            if (stopAudio.disabled !== disabled) stopAudio.disabled = disabled;
         },
         onClosed: (reason) => closeConnection(reason),
         onRefused: (error) => {
@@ -289,7 +314,10 @@
     function closeConnection(reason, label) {
         const original = connectionAttempt;
         connectionAttempt = null;
-        if (original) viewport.end(original);
+        if (original) {
+            original.snapshot = null;
+            viewport.end(original);
+        }
         connecting = false;
         viewing = false;
         pictureSize();
@@ -323,9 +351,6 @@
         buttons();
         try {
             await client.connect("observer", { audio: wantAudio.checked, picture: attempt.picture });
-            if (connectionAttempt !== attempt || client.closed) return;
-            // Only the Rust owner's subsequent state can authorize observation.
-            badge(elConnection, "Awaiting session authorization", "badge-neutral");
         } catch (error) {
             if (connectionAttempt !== attempt) return;
             closeConnection("connection_refused", "Refused");

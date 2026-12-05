@@ -189,3 +189,61 @@ test("unmeasurable or too small viewports never silently request native video", 
         try { assert.ok(await openUi(f)); } finally { f.click("btn-disconnect"); }
     }
 });
+
+test("repeated snapshots leave live regions and layout quiet while changes still reach the viewer", async () => {
+    const f = uiFixture(), writes = [];
+    const core = await openUi(f);
+    const snapshot = { attempt: 1, state_label: "viewing", view_fresh: true,
+        picture: { width: 800, height: 600, display_width: 800, display_height: 600 } };
+    core.snapshot = () => JSON.stringify(snapshot);
+    f.tick(200);
+    for (const id of ["connection-state", "transport-badge", "authority-badge", "freshness-badge",
+        "video-size-status", "host-audio-status", "degradation-banner", "view-notice"]) {
+        const element = f.element(id);
+        let value = element.textContent;
+        Object.defineProperty(element, "textContent", {
+            get: () => value, set: (next) => { value = next; writes.push(id); },
+        });
+    }
+    try {
+        for (let i = 1; i <= 20; ++i) f.tick(200 + 100 * i);
+        assert.deepEqual(writes, []);
+        snapshot.view_fresh = false;
+        f.tick(2300);
+        assert.deepEqual(writes, ["freshness-badge"]);
+        assert.equal(f.element("freshness-badge").textContent, "View: Unverified");
+        snapshot.picture.display_width = 1600;
+        f.tick(2400);
+        assert.equal(f.element("btn-pixels").textContent, "Picture pixels");
+        assert.match(f.element("video-size-status").textContent, /1600 × 600/);
+        f.surface.source(800, 600);
+        f.surface.resize(450, 300);
+        assert.equal(parseFloat(f.surface.canvas.style.width), 400);
+        snapshot.state_label = "awaiting_media";
+        f.tick(2500);
+        assert.equal(f.element("btn-fit").disabled, true);
+        assert.equal(f.element("connection-state").textContent, "Preparing desktop video...");
+        f.click("btn-disconnect");
+        await openUi(f);
+        assert.equal(f.element("connection-state").textContent, "Awaiting session authorization");
+        assert.equal(f.element("btn-pixels").textContent, "Actual pixels");
+    } finally { f.click("btn-disconnect"); }
+});
+
+test("a disconnect during a layout callback cannot reannounce the retired observation", async () => {
+    const f = uiFixture();
+    try {
+        const core = await openUi(f);
+        core.snapshot = () => JSON.stringify({ attempt: 1, state_label: "viewing", view_fresh: true,
+            picture: { width: 320, height: 240, display_width: 320, display_height: 240 } });
+        f.surface.canvas.addEventListener("frankenviewportchange", () => f.click("btn-disconnect"));
+        // The decoded bitmap changed, but its MutationObserver has not yet run.
+        f.surface.canvas.width = 320;
+        f.surface.canvas.height = 240;
+        f.tick(200);
+        assert.equal(f.element("connection-state").textContent, "Disconnected");
+        assert.equal(f.element("freshness-badge").textContent, "View: Unverified");
+        assert.equal(f.element("btn-fit").disabled, true);
+        assert.equal(core.freed, 1);
+    } finally { f.click("btn-disconnect"); }
+});
