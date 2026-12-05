@@ -12,6 +12,7 @@
             this.pending = new Map();
             this.outputs = new Set();
             this.nextStart = 0;
+            this.lastSampleEnd = null;
             this.ready = this.configuring = this.retired = this.closing = false;
             this.closed = this.disposed = this.cleanupFailed = this.started = false;
             this.failure = this.timer = null;
@@ -80,7 +81,9 @@
             }
             if (!p || !/^[1-9][0-9]{0,19}$/.test(p.generation)
                 || ![1, 2].includes(p.channels) || p.sampleRate !== RATE
-                || ![10, 20].includes(p.frameDurationMs)) {
+                || ![10, 20].includes(p.frameDurationMs)
+                || !Number.isInteger(p.jitterTargetMs) || p.jitterTargetMs <= 0
+                || p.jitterTargetMs + p.frameDurationMs > MAX_HORIZON_MS) {
                 this._fail("browser_audio_configuration_invalid");
                 return;
             }
@@ -115,6 +118,8 @@
             const config = this.configuration;
             if (!p || !Number.isSafeInteger(p.callback) || p.callback <= 0
                 || !Number.isSafeInteger(p.timestampUs) || p.timestampUs < 0
+                || typeof p.timestampSamples !== "string" || !/^(0|[1-9][0-9]{0,19})$/.test(p.timestampSamples)
+                || BigInt(p.timestampSamples) > 0xffffffffffffffffn
                 || p.durationUs !== config.frameDurationMs * 1000
                 || p.generation !== config.generation
                 || p.channels !== config.channels || p.sampleRate !== RATE
@@ -127,7 +132,7 @@
                 this._fail("browser_audio_packet_invalid");
                 return false;
             }
-            const entry = { packet: p, source: null, started: false, ended: false };
+            const entry = { packet: p, sample: BigInt(p.timestampSamples), source: null, started: false, ended: false };
             this.pending.set(p.timestampUs, entry);
             try {
                 const admitted = this.media.canPlay(p.callback, 0);
@@ -145,6 +150,23 @@
                 this._fail("browser_audio_decoder_failed");
                 return false;
             }
+        }
+        _startTime(sample, current) {
+            // The host sample counter and device clock have unrelated origins.
+            // Subtract as integers before converting a bounded gap to seconds.
+            if (this.lastSampleEnd !== null) {
+                const gap = sample - this.lastSampleEnd;
+                if (gap < 0n) return null;
+                if (current - this.nextStart < MAX_HORIZON_MS / 1000) {
+                    // At most one horizon may have elapsed plus one still ahead.
+                    if (gap > BigInt(2 * MAX_HORIZON_MS * RATE / 1000)) return null;
+                    const start = this.nextStart + Number(gap) / RATE;
+                    return start >= current ? start : null;
+                }
+            }
+            // First sound or a drained timeline. Rebuffer once; final authority
+            // still has to cover this packet's full original playback deadline.
+            return current + this.configuration.jitterTargetMs / 1000;
         }
         _closeFrame(frame) {
             try {
@@ -192,13 +214,15 @@
                 source.buffer = buffer;
                 source.connect(this.context.destination);
                 const current = this.context.currentTime;
-                const start = Math.max(current + 0.005, this.nextStart);
-                const end = start + entry.packet.durationUs / 1000000;
-                const horizon = (end - current) * 1000;
+                const start = this._startTime(entry.sample, current);
+                const end = start === null ? null : start + entry.packet.durationUs / 1000000;
+                // Compare the horizon in device time first. Subtracting a
+                // full 100 ms slot can produce 100.00000000000009 ms.
+                const horizon = end === null || end > current + MAX_HORIZON_MS / 1000
+                    ? 0 : Math.min(MAX_HORIZON_MS, (end - current) * 1000);
                 // Final authorization follows native preparation and covers the
                 // complete scheduled duration, not just the call to start().
-                const authorized = Number.isFinite(current) && Number.isFinite(horizon)
-                    && horizon > 0 && horizon <= MAX_HORIZON_MS
+                const authorized = Number.isFinite(current) && Number.isFinite(horizon) && horizon > 0
                     && this.media.canPlay(entry.packet.callback, horizon);
                 if (this.retired) return;
                 if (!authorized) {
@@ -212,6 +236,7 @@
                 source.start(start);
                 entry.started = true;
                 this.nextStart = end;
+                this.lastSampleEnd = entry.sample + BigInt(entry.packet.frames);
             } catch (_) { this._fail("browser_audio_output_failed"); }
         }
         _ended(entry) {

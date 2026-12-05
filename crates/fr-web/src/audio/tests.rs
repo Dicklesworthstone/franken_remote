@@ -109,6 +109,7 @@ fn configured_owner(queued: bool) -> AudioOwner {
         ),
         (2, 48_000, 20)
     );
+    assert_eq!(config.jitter_target_ms, 40);
     assert!(owner.take_configuration(NOW).unwrap().is_none());
     owner.configured(&config.generation, true, NOW).unwrap();
     if queued {
@@ -182,9 +183,10 @@ fn bounded_opus_roundtrip_returns_credit_only_after_original_native_disposal() {
         owner.receive(&packet(seq, 50_000), &auth, NOW).unwrap();
     }
     let mut callbacks = Vec::new();
-    for _ in 0..4 {
+    for seq in 0..4 {
         let chunk = owner.take_packet(NOW).unwrap().unwrap();
         assert_eq!(chunk.timestamp_us, chunk.callback);
+        assert_eq!(chunk.timestamp_samples, (seq * 960).to_string());
         assert_eq!(
             (chunk.frames, chunk.duration_us, chunk.channels),
             (960, 20_000, 2)

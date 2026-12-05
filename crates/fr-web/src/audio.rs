@@ -81,6 +81,7 @@ pub struct Configuration {
     pub channels: u8,
     pub sample_rate: u32,
     pub frame_duration_ms: u16,
+    pub jitter_target_ms: u16,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -89,6 +90,8 @@ pub struct Packet {
     pub generation: String,
     /// Non-reused local `WebCodecs` callback identity, not a cross-host timestamp.
     pub timestamp_us: u64,
+    /// Exact host sample counter, independent of the local callback identity.
+    pub timestamp_samples: String,
     pub duration_us: u32,
     pub channels: u8,
     pub frames: u32,
@@ -97,6 +100,7 @@ pub struct Packet {
 }
 struct Slot {
     callback: u64,
+    timestamp_samples: u64,
     until: u64,
     payload: Option<Vec<u8>>,
     escaped: bool,
@@ -450,6 +454,7 @@ impl AudioOwner {
                 self.next_callback = callback;
                 self.slots.push(Slot {
                     callback,
+                    timestamp_samples: packet.timestamp_samples,
                     until,
                     payload: Some(packet.payload.to_vec()),
                     escaped: false,
@@ -485,6 +490,7 @@ impl AudioOwner {
             channels: config.channels as u8,
             sample_rate: config.sample_rate,
             frame_duration_ms: config.frame_duration_ms,
+            jitter_target_ms: config.jitter_target_ms,
         }))
     }
     pub fn configured(
@@ -562,6 +568,7 @@ impl AudioOwner {
             return Ok(Some(Packet {
                 callback: slot.callback,
                 timestamp_us: slot.callback,
+                timestamp_samples: slot.timestamp_samples.to_string(),
                 generation: config.generation.as_raw().to_string(),
                 duration_us: u32::from(config.frame_duration_ms) * 1000,
                 channels: config.channels as u8,

@@ -132,7 +132,7 @@ function attached(options) {
 function configured(options) {
     const f = attached(options), { adapter, attempt } = f;
     assert.deepEqual(JSON.parse(adapter.takeAudioConfiguration(attempt, 10)), {
-        generation: "1", channels: 2, sampleRate: 48000, frameDurationMs: 20,
+        generation: "1", channels: 2, sampleRate: 48000, frameDurationMs: 20, jitterTargetMs: 20,
     });
     adapter.audioConfigured(attempt, "1", true, 10.1);
     const acknowledgement = adapter.takeAudioControl(attempt, 10.2);
@@ -152,8 +152,8 @@ function received(f, sequence = 1, now = 21, capture = 20000) {
     return JSON.parse(f.adapter.takeAudioPacket(f.attempt, now + 0.1));
 }
 
-test("actual WASM exposes ABI8 audio operations and tolerates polling before host negotiation", () => {
-    assert.equal(bindings.browserAbiVersion(), 8);
+test("actual WASM exposes ABI9 audio operations and tolerates polling before host negotiation", () => {
+    assert.equal(bindings.browserAbiVersion(), 9);
     assert.equal(bindings.maxAudioRecordBytes(), 2048);
     const f = owner();
     try {
@@ -188,6 +188,7 @@ test("actual WASM authorizes immediate decode and complete scheduled output; cre
         const p = received(f);
         assert.equal(p.generation, "1");
         assert.equal(p.timestampUs, p.callback);
+        assert.equal(p.timestampSamples, "0");
         assert.equal(p.frames, 960);
         assert.deepEqual(p.payload, [0xf8, 0xff, 0xfe]);
         assert.equal(f.adapter.audioCanPlay(f.attempt, p.callback, 22, 0), true);

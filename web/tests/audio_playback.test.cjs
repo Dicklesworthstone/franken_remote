@@ -57,8 +57,8 @@ function fixture(options = {}) {
         },
         released(callback) { released.push(callback); }, disposed() { disposed++; },
     };
-    const parameters = { generation: "1", channels: 2, sampleRate: 48000, frameDurationMs: 20 };
-    const packet = (id = 1) => ({ callback: id, generation: "1", timestampUs: id, durationUs: 20000, channels: 2, frames: 960, sampleRate: 48000, payload: [0xf8, 0xff, 0xfe] });
+    const parameters = { generation: "1", channels: 2, sampleRate: 48000, frameDurationMs: 20, jitterTargetMs: 20 };
+    const packet = (id = 1) => ({ callback: id, generation: "1", timestampUs: id, timestampSamples: String((id - 1) * 960), durationUs: 20000, channels: 2, frames: 960, sampleRate: 48000, payload: [0xf8, 0xff, 0xfe] });
     function output(id = 1, fields = {}) {
         const frame = {
             timestamp: id, numberOfFrames: 960, numberOfChannels: 2, sampleRate: 48000,
@@ -281,4 +281,66 @@ test("reentrant retirement during final authorization prevents source start", as
     f.player.submit(f.packet()); f.output();
     assert.equal(f.sources[0].started, false);
     await nextTurn(); assert.equal(f.disposed, 1);
+});
+
+test("the output device preserves source gaps and the negotiated startup lead", async () => {
+    const f = fixture(); await f.ready();
+    const base = (1n << 63n) + 3n;
+    f.player.submit({ ...f.packet(), timestampSamples: String(base) }); f.output();
+    assert.equal(f.sources[0].at, 1.02);
+    f.contexts[0].currentTime += 0.009; // decode callbacks need not track source time
+    f.player.submit({ ...f.packet(2), timestampSamples: String(base + 1920n) }); f.output(2);
+    assert.ok(Math.abs(f.sources[1].at - 1.06) < 0.000001);
+    assert.deepEqual(f.released, []);
+});
+
+test("out-of-order decoder output cannot play older sound after newer sound", async () => {
+    const f = fixture(); await f.ready();
+    f.player.submit(f.packet()); f.player.submit(f.packet(2));
+    f.output(2); f.output();
+    assert.equal(f.sources.filter((s) => s.started).length, 1);
+    assert.deepEqual(f.released, [1]);
+});
+
+test("a missed device slot is dropped without sliding later sound or replaying a backlog", async () => {
+    const f = fixture(); await f.ready();
+    f.player.submit(f.packet()); f.output();
+    f.sources[0].onended();
+    f.contexts[0].currentTime = 1.05;
+    f.player.submit(f.packet(2)); f.output(2); // its slot began at 1.04
+    f.player.submit(f.packet(3)); f.output(3);
+    assert.deepEqual(f.released, [1, 2]);
+    const starts = f.sources.filter((s) => s.started).map((s) => s.at);
+    assert.equal(starts.length, 2);
+    assert.ok(Math.abs(starts[1] - 1.06) < 0.000001);
+});
+
+test("large gaps cannot queue distant sound and a drained graph can start fresh", async () => {
+    const f = fixture(); await f.ready();
+    f.player.submit(f.packet()); f.output();
+    f.player.submit(f.packet(300)); f.output(300);
+    assert.deepEqual(f.released, [300]);
+    f.sources[0].onended();
+    f.contexts[0].currentTime = 7;
+    f.player.submit(f.packet(301)); f.output(301);
+    const starts = f.sources.filter((s) => s.started).map((s) => s.at);
+    assert.deepEqual(starts, [1.02, 7.02]);
+});
+
+test("an impossible startup lead is refused before acknowledging the decoder", async () => {
+    const f = fixture();
+    f.player.start(); f.player.bind(f.media); await nextTurn();
+    f.player.configure({ ...f.parameters, jitterTargetMs: 100 });
+    await nextTurn();
+    assert.equal(f.decoders.length, 0);
+    assert.deepEqual(f.errors, ["browser_audio_configuration_invalid"]);
+});
+
+test("four contiguous 20 ms packets fit the full 100 ms output horizon", async () => {
+    const f = fixture(); await f.ready();
+    for (let id = 1; id <= 4; id++) {
+        f.player.submit(f.packet(id)); f.output(id);
+    }
+    assert.equal(f.sources.filter((source) => source.started).length, 4);
+    assert.ok(f.checks.at(-1).horizon <= 100);
 });
