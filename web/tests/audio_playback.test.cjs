@@ -236,3 +236,49 @@ test("an interrupted output graph fences scheduled PCM and cannot resume its old
     assert.equal(f.disposed, 1);
     assert.deepEqual(f.errors, ["browser_audio_output_suspended"]);
 });
+
+test("decoder close failure still stops scheduled sound and closes its graph", async () => {
+    let reject = true;
+    const f = fixture({ decoderClose() { if (reject) throw Error("decoder retained"); } });
+    await f.ready();
+    f.player.submit(f.packet()); f.output();
+    f.player.close(); await nextTurn();
+    assert.equal(f.sources[0].stopped, true);
+    assert.equal(f.contexts[0].state, "closed");
+    assert.equal(f.disposed, 0);
+    assert.deepEqual(f.released, []);
+    reject = false;
+    f.player.close(true); await nextTurn();
+    assert.equal(f.decoders[0].state, "closed");
+    assert.equal(f.disposed, 1);
+});
+
+test("retained AudioData cannot keep earlier PCM playing during cleanup", async () => {
+    let reject = true;
+    const f = fixture(); await f.ready();
+    f.player.submit(f.packet()); f.output();
+    f.player.submit(f.packet(2));
+    const frame = f.output(2, { close() {
+        if (reject) throw Error("frame retained");
+        this.closed = true;
+    } });
+    await nextTurn();
+    assert.equal(f.sources[0].stopped, true);
+    assert.equal(f.contexts[0].state, "closed");
+    assert.equal(f.disposed, 0);
+    reject = false;
+    f.player.close(true); await nextTurn();
+    assert.equal(frame.closed, true);
+    assert.equal(f.disposed, 1);
+});
+
+test("reentrant retirement during final authorization prevents source start", async () => {
+    const f = fixture({ canPlay(_id, horizon) {
+        if (horizon > 0) f.player.close();
+        return true;
+    } });
+    await f.ready();
+    f.player.submit(f.packet()); f.output();
+    assert.equal(f.sources[0].started, false);
+    await nextTurn(); assert.equal(f.disposed, 1);
+});

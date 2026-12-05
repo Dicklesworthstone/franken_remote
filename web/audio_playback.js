@@ -130,7 +130,9 @@
             const entry = { packet: p, source: null, started: false, ended: false };
             this.pending.set(p.timestampUs, entry);
             try {
-                if (!this.media.canPlay(p.callback, 0)) {
+                const admitted = this.media.canPlay(p.callback, 0);
+                if (this.retired) return false;
+                if (!admitted) {
                     this._release(entry);
                     return true;
                 }
@@ -162,7 +164,7 @@
                 const p = entry.packet;
                 if (frame.sampleRate !== p.sampleRate || frame.numberOfChannels !== p.channels
                     || frame.numberOfFrames !== p.frames) { invalid = true; return; }
-                if (!this.media.canPlay(p.callback, 0)) return;
+                if (!this.media.canPlay(p.callback, 0) || this.retired) return;
                 buffer = this.context.createBuffer(p.channels, p.frames, RATE);
                 for (let channel = 0; channel < p.channels; channel++) {
                     const data = buffer.getChannelData(channel);
@@ -195,8 +197,11 @@
                 const horizon = (end - current) * 1000;
                 // Final authorization follows native preparation and covers the
                 // complete scheduled duration, not just the call to start().
-                if (!Number.isFinite(current) || !Number.isFinite(horizon) || horizon <= 0
-                    || horizon > MAX_HORIZON_MS || !this.media.canPlay(entry.packet.callback, horizon)) {
+                const authorized = Number.isFinite(current) && Number.isFinite(horizon)
+                    && horizon > 0 && horizon <= MAX_HORIZON_MS
+                    && this.media.canPlay(entry.packet.callback, horizon);
+                if (this.retired) return;
+                if (!authorized) {
                     source.disconnect();
                     source.buffer = null;
                     entry.source = null;
@@ -239,9 +244,13 @@
             this.cleanupFailed = false;
             this.closing = true;
             try {
-                if (this.decoder && this.decoder.state !== "closed") this.decoder.close();
+                // Attempt each independent native release. A retained decoder or
+                // AudioData must never keep already scheduled sound playing.
+                if (this.decoder && this.decoder.state !== "closed") {
+                    try { this.decoder.close(); } catch (_) { /* still owned until closed */ }
+                }
                 for (const frame of this.outputs) {
-                    if (!this._closeFrame(frame)) throw new Error("audio data retained");
+                    this._closeFrame(frame);
                 }
                 for (const entry of this.pending.values()) {
                     if (entry.source) {
@@ -257,7 +266,9 @@
                     ? this.context.close() : Promise.resolve();
                 Promise.resolve(operation).then(() => {
                     if (this.context && this.context.state !== "closed") throw new Error("audio graph retained");
-                    if (this.configuring || this.outputs.size) return;
+                    if (this.outputs.size || (this.decoder && this.decoder.state !== "closed"))
+                        throw new Error("audio decoder or data retained");
+                    if (this.configuring) return;
                     if (this.media && !this.disposed) {
                         this.media.disposed();
                         this.disposed = true;
