@@ -141,16 +141,34 @@
     function selectedPicture() {
         if (videoSize.value === "1080p") return { width: 1920, height: 1080 };
         if (videoSize.value === "720p") return { width: 1280, height: 720 };
-        return null;
+        if (videoSize.value !== "viewport") return null;
+
+        // Measure the stage, which excludes the local controls and letterboxing
+        // of the previous canvas. Pinch zoom is a local view transformation.
+        const stage = element("viewport-stage").getBoundingClientRect();
+        const width = Math.floor(stage.width * global.devicePixelRatio);
+        const height = Math.floor(stage.height * global.devicePixelRatio);
+        if (![width, height].every((axis) => Number.isSafeInteger(axis) && axis >= 64)) {
+            throw new Error("Enlarge the desktop viewing area or choose a fixed video size.");
+        }
+        // The HEVC profile accepts at most 8192 on an axis and 16 Mi pixels.
+        // This is a request box only. Rust fits and admits the actual picture.
+        const boundedWidth = Math.min(width, 8192);
+        const boundedHeight = Math.min(height, 8192);
+        const scale = Math.min(1, Math.sqrt(16_777_216 / (boundedWidth * boundedHeight)));
+        return { width: Math.floor(boundedWidth * scale), height: Math.floor(boundedHeight * scale) };
     }
 
     function pictureSize(snapshot) {
         picture = snapshot?.picture || null;
-        const requested = snapshot?.requested_picture || selectedPicture();
+        const fitViewport = videoSize.value === "viewport";
+        const requested = snapshot?.requested_picture || connectionAttempt?.picture
+            || (!fitViewport && selectedPicture());
         videoSizeStatus.textContent = picture
             ? `Video ${picture.width} × ${picture.height} · Full display ${picture.display_width} × ${picture.display_height}`
             : requested ? `Up to ${requested.width} × ${requested.height} ${connecting ? "requested" : "selected"}.`
-                : `Native resolution ${connecting ? "requested" : "selected"}.`;
+                : fitViewport ? "Video will fit the desktop viewing area measured at Connect."
+                    : `Native resolution ${connecting ? "requested" : "selected"}.`;
     }
 
     function viewButtons() {
@@ -288,9 +306,15 @@
 
     btnConnect.addEventListener("click", async () => {
         if (connecting) return;
+        let requestedPicture;
+        try { requestedPicture = selectedPicture(); }
+        catch (error) {
+            videoSizeStatus.textContent = error.message;
+            return;
+        }
         if (probe) probe.cancel();
         audioProbe?.cancel();
-        const attempt = {};
+        const attempt = { picture: requestedPicture };
         connectionAttempt = attempt;
         viewport.begin(attempt);
         connecting = true;
@@ -298,7 +322,7 @@
         badge(elConnection, "Connecting...", "badge-neutral");
         buttons();
         try {
-            await client.connect("observer", { audio: wantAudio.checked, picture: selectedPicture() });
+            await client.connect("observer", { audio: wantAudio.checked, picture: attempt.picture });
             if (connectionAttempt !== attempt || client.closed) return;
             // Only the Rust owner's subsequent state can authorize observation.
             badge(elConnection, "Awaiting session authorization", "badge-neutral");

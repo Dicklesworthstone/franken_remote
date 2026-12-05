@@ -139,3 +139,53 @@ test("unsupported host size gives an actionable refusal without silently choosin
         assert.equal(f.cores[0].freed, 1);
     } finally { f.click("btn-disconnect"); }
 });
+
+test("viewport size uses the stage's backing pixels and is frozen until reconnect", async () => {
+    const f = uiFixture();
+    f.element("video-size").value = "viewport";
+    f.window.devicePixelRatio = 1.5;
+    f.surface.resize(375, 809);
+    f.window.visualViewport.scale = 2;
+    try {
+        const core = await openUi(f);
+        const sizes = (adapter) => adapter.calls.filter((call) => call[0] === "requestPicture")
+            .map((call) => call.slice(2, 4));
+        assert.deepEqual(sizes(core), [[562, 1213]]);
+        f.surface.resize(1000, 500);
+        f.window.devicePixelRatio = 2;
+        f.tick(120);
+        assert.deepEqual(sizes(core), [[562, 1213]]);
+        assert.match(f.element("video-size-status").textContent, /562 × 1213 requested/);
+        f.click("btn-disconnect");
+        assert.deepEqual(sizes(await openUi(f)), [[2000, 1000]]);
+    } finally { f.click("btn-disconnect"); }
+});
+
+test("very large viewports respect the axis and total pixel budgets", async () => {
+    for (const [width, height, expected] of [[10000, 256, [8192, 256]], [8000, 8000, [4096, 4096]]]) {
+        const f = uiFixture();
+        f.element("video-size").value = "viewport";
+        f.surface.resize(width, height);
+        try {
+            const core = await openUi(f);
+            assert.deepEqual(core.calls.find((call) => call[0] === "requestPicture").slice(2, 4), expected);
+        } finally { f.click("btn-disconnect"); }
+    }
+});
+
+test("unmeasurable or too small viewports never silently request native video", async () => {
+    for (const [ratio, height] of [[NaN, 600], [0, 600], [1, 0], [1, 63]]) {
+        const f = uiFixture();
+        f.element("video-size").value = "viewport";
+        f.surface.resize(800, height);
+        f.window.devicePixelRatio = ratio;
+        await f.click("btn-connect");
+        assert.equal(f.requests.length, 0);
+        assert.equal(f.cores.length, 0);
+        assert.equal(f.element("video-size").disabled, false);
+        assert.match(f.element("video-size-status").textContent, /Enlarge the desktop/);
+        f.window.devicePixelRatio = 1;
+        f.surface.resize(800, 600);
+        try { assert.ok(await openUi(f)); } finally { f.click("btn-disconnect"); }
+    }
+});
