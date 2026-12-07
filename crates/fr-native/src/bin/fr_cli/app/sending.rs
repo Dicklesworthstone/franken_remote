@@ -95,6 +95,31 @@ pub(super) fn notice(pending: Option<&Sending>, previous: Option<&str>) -> Optio
     })
 }
 
+/// Both consents must fit before truncating an older outcome. Concatenating
+/// the single-job notices would hide the receiving choice in the picker.
+pub(super) fn dual_notice(
+    source: &Sending,
+    receive: (u64, JobMode),
+    previous: Option<&str>,
+) -> String {
+    let scope = |mode| {
+        if mode == JobMode::Recursive {
+            "nested trees"
+        } else {
+            "files"
+        }
+    };
+    notice_text(&format!(
+        "Folder jobs: upload {} ({}) via {}; download {} ({}) via Receive files. Choose View and control. Accept each independently for this connection only; new versions keep both on conflicts. File drops and Choose files now stay off. {}",
+        source.job_id,
+        scope(source.mode),
+        consent_label(),
+        receive.0,
+        scope(receive.1),
+        previous.unwrap_or_default(),
+    ))
+}
+
 /// Spend a configured source before validation or launch, including decline.
 /// The named file-sending control is standing-job consent for this choice; it does
 /// not also grant generic drop intake. A later picker starts with no source.

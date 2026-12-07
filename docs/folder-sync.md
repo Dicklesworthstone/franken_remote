@@ -91,7 +91,9 @@ receiver handle both directions.
 
 The source exclusively owns the upload direction. Ordinary sends, upload
 pickers, drops and local upload commands cannot share it. The host destination
-excludes another `--files` directory or `--sync-source` job.
+excludes another `--files` directory. It may share the connection with an
+independently selected outgoing job using a distinct ID and disjoint root, as
+described below.
 Directory clones share one-use job consent, and a consumed job cannot fall back
 to ordinary receiving on another session.
 
@@ -162,9 +164,63 @@ still fences the parent connection. Control and renewal continue through the
 existing priority and alternating bulk-service rules. The macOS source handoff retains the originally pinned download
 destination, including a native chooser result.
 
-Two standing jobs on one connection remain refused, including after either
-job has ended. This combination does not implement bidirectional folder
-reconciliation or automatic reconnect resumption.
+### Standing jobs in both directions
+
+Linux and macOS can run two independently selected standing jobs on the
+original controlled connection. Each endpoint selects an outgoing source and
+a separate incoming destination. The IDs must be distinct; each receiving ID
+must match the other endpoint's outgoing ID and flat or recursive scope.
+
+For example, the host sends job 42 and receives job 41:
+
+```sh
+frd run --once --input-agent /absolute/fr-input-agent \
+  --sync-source /private/host-outgoing --sync-tree-job 42 \
+  --sync-destination /private/host-incoming --receive-sync-tree-job 41 \
+  --files-conflict keep-both
+```
+
+The controller sends job 41 and receives job 42:
+
+```sh
+fr connect NODE_ID --control --experimental-native --display only \
+  --sync-source /private/controller-outgoing --sync-tree-job 41 \
+  --receive /private/controller-incoming --receive-conflict keep-both \
+  --receive-sync-tree-job 42
+```
+
+Use `--sync-job` or `--receive-sync-job` for flat-file scope. The two jobs may
+use different scopes as long as each sender matches its receiver. Existing
+single-job commands retain their original meaning. With an outgoing source,
+`--sync-job` and `--sync-tree-job` always identify that source; the explicit
+`--receive-sync-*` option identifies the incoming job.
+
+Both local roots are pinned before connecting. Equal roots and roots nested
+inside each other are rejected using their open directory identities. The
+source owner retains the receiving-root guard and checks it during later
+scans, so moving a selected directory cannot silently include incoming
+publications in the outgoing job. These are separate one-way jobs: they do
+not reconcile edits in a shared folder, mirror deletions, or resume across
+connections. Keep-both publication, original deadlines, per-direction
+cancellation, and cumulative receipts apply independently to each job.
+
+The native app accepts the same local folder options:
+
+```sh
+fr app --sync-source /private/controller-outgoing --sync-tree-job 41 \
+  --receive /private/controller-incoming --receive-conflict keep-both \
+  --receive-sync-tree-job 42
+```
+
+Its picker identifies both jobs within the notice. Choose **View and control**,
+then accept sending and receiving independently. Declining one leaves the
+other's identity and consent intact. Both configured choices are consumed by
+that confirmed machine selection, including a decline or failed launch.
+
+The completion record reports `upload_folder_job` and `folder_job` separately.
+A publication or cleanup failure in one direction preserves the other
+direction's known receipts. A terminated job cannot be replaced or silently
+reapproved on the original connection.
 
 ### Receive nested directories
 

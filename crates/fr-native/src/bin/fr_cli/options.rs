@@ -226,22 +226,19 @@ impl Connection {
     /// Native setup also validates programmatic options before pinning roots.
     /// A standing source must never silently discard another local selection.
     pub fn validate_folder_source(&self) -> Result<(), Failure> {
+        sync_source::check_receive(self.upload.sync_source.as_ref(), self.receive.as_ref())?;
         if self.upload.sync_source.is_some()
             && (!self.control
                 || !self.upload.paths.is_empty()
                 || self.upload.choose_files
                 || self.upload.file_drop
                 || self.upload.file_commands
-                || self
-                    .receive
-                    .as_ref()
-                    .is_some_and(|receive| receive.sync_job.is_some())
                 || (self.receive.is_some() && self.choose_receive_directory)
                 || self.pick.is_some())
         {
             return Err(Failure::new(
                 "files_sync_selection_conflict",
-                "A standing folder upload requires its original controlling connection and exclusive upload selection. An independently selected ordinary download may share the connection.",
+                "A standing folder upload requires its original controlling connection and exclusive upload selection. An independently selected download or receiving folder job may share the connection with a separate destination.",
                 2,
             ));
         }
@@ -872,6 +869,7 @@ fn parse_command(
     let mut file_commands = false;
     let mut receive = None;
     let mut sync_job = None;
+    let mut receive_sync_job = None;
     let mut sync_source = None;
     let mut choose_receive_directory = false;
     let (mut receive_max_file_bytes, mut receive_max_session_bytes, mut receive_keep_both) =
@@ -979,6 +977,15 @@ fn parse_command(
                 let id = receive::job_id(next_arg(args, &mut index)?)?;
                 sync_job = Some((id, JobMode::from_recursive(flag == "--sync-tree-job")));
             }
+            "--receive-sync-job" | "--receive-sync-tree-job"
+                if connect && receive_sync_job.is_none() =>
+            {
+                let id = receive::job_id(next_arg(args, &mut index)?)?;
+                receive_sync_job = Some((
+                    id,
+                    JobMode::from_recursive(flag == "--receive-sync-tree-job"),
+                ));
+            }
             "--choose-receive-directory" if connect => choose_receive_directory = true,
             "--receive-max-file-bytes" if connect => {
                 receive_max_file_bytes = Some(receive::bytes(next_arg(args, &mut index)?)?);
@@ -1026,6 +1033,7 @@ fn parse_command(
                 || file_commands
                 || choose_receive_directory
                 || sync_job.is_some()
+                || receive_sync_job.is_some()
                 || sync_source.is_some()
                 || receive.is_some()))
     {
@@ -1036,6 +1044,7 @@ fn parse_command(
             || receive_max_file_bytes.is_some()
             || receive_max_session_bytes.is_some()
             || (sync_job.is_some() && sync_source.is_none())
+            || receive_sync_job.is_some()
             || receive_keep_both.is_some())
     {
         return Err(usage());
@@ -1055,11 +1064,15 @@ fn parse_command(
     let receive = receive::accept_job(
         receive,
         if sync_source.is_some() {
-            None
+            receive_sync_job
         } else {
-            sync_job
+            if sync_job.is_some() && receive_sync_job.is_some() {
+                return Err(usage());
+            }
+            receive_sync_job.or(sync_job)
         },
     )?;
+    sync_source::check_receive(sync_source.as_ref(), receive.as_ref())?;
     if (hosts_file.is_some() && !saved) || (choose_host && (saved || by_name)) {
         return Err(usage());
     }

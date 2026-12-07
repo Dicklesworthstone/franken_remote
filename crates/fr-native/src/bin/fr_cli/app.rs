@@ -98,13 +98,15 @@ hour unused, fr app quits.\n\n\
                file drops (macOS) to accept it; leave that choice off to decline.\n\
                File drops and Choose files now are excluded. The source and\n\
                consent are consumed by that choice and never saved or replayed.\n\
-               Receive files may independently accept ordinary host downloads.\n\
+               Receive files may independently accept host downloads or another job.\n\
 --sync-tree-job ID  accept nested directories as atomic versions for this job.\n\
 --sync-job ID  without --sync-source, accept this host-configured download job\n\
                on the next controlling connection. Requires --receive DIR and\n\
                --receive-conflict keep-both. Choose Receive files to accept it.\n\
                With --sync-source, the ID always names the upload job; receiving\n\
-               then remains ordinary file receiving, with its own consent.\n\
+               use --receive-sync-job OTHER_ID or --receive-sync-tree-job OTHER_ID\n\
+               for a second standing job. Both roots must be disjoint; select\n\
+               Receive files independently. Each job requires its own ID.\n\
 --microphone-source NAME  use this explicit local source on the next selected\n\
                connection only; choose Show microphone controls, then Allow and Talk.\n\
                Linux requires a named PulseAudio source. macOS can pin default.\n\
@@ -222,7 +224,9 @@ fn app_command(args: &[String]) -> Result<AppCommand, Failure> {
             "--receive"
             | "--receive-max-file-bytes"
             | "--receive-max-session-bytes"
-            | "--receive-conflict" => {
+            | "--receive-conflict"
+            | "--receive-sync-job"
+            | "--receive-sync-tree-job" => {
                 receive_args.push(arg.clone());
                 receive_args.push(rest.next().ok_or_else(invalid)?.clone());
             }
@@ -241,8 +245,9 @@ fn app_command(args: &[String]) -> Result<AppCommand, Failure> {
     {
         return Err(invalid());
     }
-    // The job marker belongs to the explicit source when present. Receiving
-    // then remains ordinary independent file consent, never a second job.
+    // The legacy job marker belongs to the explicit source when present.
+    // Receiving-job flags retain their own identity even if the source is
+    // declined before launch; one consent cannot change the other's meaning.
     if source_seen {
         source_args.extend(job_args);
     } else {
@@ -250,6 +255,15 @@ fn app_command(args: &[String]) -> Result<AppCommand, Failure> {
     }
     let sending = Sending::parse(source_args)?;
     let receiving = Receiving::parse(receive_args)?;
+    if let (Some(source), Some(receiver)) = (&sending, &receiving)
+        && receiver.sync_job() == Some(source.job_id())
+    {
+        return Err(Failure::new(
+            "files_sync_selection_conflict",
+            "Use distinct job IDs for the outgoing and incoming folders.",
+            2,
+        ));
+    }
     let microphone = Microphone::parse(microphone_args)?;
     match (action, port) {
         (None, port) => Ok(AppCommand::Open {
@@ -590,6 +604,18 @@ fn picker_report_with_microphone(
 }
 
 /// Printable ASCII within the pickers' label bound.
+fn folder_notice(
+    sending: Option<&Sending>,
+    receiving: Option<&Receiving>,
+    previous: Option<&str>,
+) -> Option<String> {
+    if let (Some(source), Some(scope)) = (sending, receiving.and_then(Receiving::sync_scope)) {
+        return Some(sending::dual_notice(source, scope, previous));
+    }
+    let receiving_notice = receiving::notice(receiving, previous);
+    sending::notice(sending, receiving_notice.as_deref().or(previous)).or(receiving_notice)
+}
+
 fn notice_text(text: &str) -> String {
     let mut clean: String = text
         .chars()
@@ -889,6 +915,9 @@ fn session_notice_with_jobs(
         upload.preserve(&mut failure);
         failure
     })?;
+    if let (Some(upload), Some(download)) = (upload.folder_notice(), receive.folder_notice()) {
+        return Ok(notice_text(&format!("{upload} {download} {notice}")));
+    }
     Ok(upload.with_session_notice(receive.with_session_notice(notice)))
 }
 
@@ -1120,20 +1149,13 @@ fn application(
     let mut idle_expiries = 0_u8;
     loop {
         let mut settings = load(&path);
-        let receiving_notice = receiving::notice(receiving.as_ref(), notice.as_deref());
-        let source_notice = sending::notice(
-            sending.as_ref(),
-            receiving_notice.as_deref().or(notice.as_deref()),
-        );
+        let scoped_notice = folder_notice(sending.as_ref(), receiving.as_ref(), notice.as_deref());
         // A picker reopened only because the last one expired unused stays
         // behind whatever the user is doing.
         let picked = launcher.run(
             &probed_pick_args(
                 &settings,
-                source_notice
-                    .as_deref()
-                    .or(receiving_notice.as_deref())
-                    .or(notice.as_deref()),
+                scoped_notice.as_deref().or(notice.as_deref()),
                 port,
                 receiving::available(receiving.as_ref()),
                 probe,

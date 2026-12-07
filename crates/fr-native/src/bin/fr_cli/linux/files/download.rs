@@ -28,6 +28,10 @@ pub(in crate::linux) fn select(options: Option<&ReceiveOptions>) -> Result<Optio
 }
 
 impl Local {
+    pub(in crate::linux) fn pending_request(&self) -> Option<&ReceiveRequest> {
+        self.request.as_ref()
+    }
+
     pub(in crate::linux) fn folder_sync_available(&self) -> bool {
         self.request
             .as_ref()

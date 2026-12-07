@@ -31,6 +31,7 @@ fr connect NODE_ID --view-only|--control --experimental-native
     [--receive /absolute/private-directory | --choose-receive-directory]
     [--receive-conflict reject|keep-both] [--receive-max-file-bytes N]
     [--receive-max-session-bytes N] [--sync-job POSITIVE_ID]
+    [--receive-sync-job POSITIVE_ID|--receive-sync-tree-job POSITIVE_ID]
     [--sync-source /absolute/private-directory --sync-job POSITIVE_ID]
     [--audio [--audio-server /absolute/pulse/native] [--audio-sink NAME]
      [--audio-volume 0..100] [--audio-muted]]
@@ -168,11 +169,18 @@ Host-to-controller: --control --receive DIR --receive-conflict keep-both;
 host: --sync-source DIR --sync-job ID.
 Controller-to-host: --control --sync-source DIR --sync-job ID;
 host: --sync-destination DIR --sync-job ID --files-conflict keep-both.
-The reverse source excludes --send, file pickers/drops/commands and downloads.
+The reverse source excludes --send and upload pickers/drops/commands. A separately
+selected download may share the original connection. For two standing jobs,
+add --receive DIR --receive-conflict keep-both --receive-sync-job OTHER_ID
+(or --receive-sync-tree-job for nested trees). The host uses --sync-source DIR
+--sync-job OTHER_ID and --sync-destination DIR --receive-sync-job ID with
+--files-conflict keep-both. Both jobs require distinct IDs and disjoint local
+source/destination folders; neither root may contain the other. Each direction
+keeps its own consent, limits, cancellation and receipts.
 Source is pinned once; scans require matching host advertisement and original
 control authority. Peers never supply paths. Scans admit up to 256 flat regular
 files, delivered in fair rounds of 32 within cumulative byte/transfer/time limits.
-No deletion/overwrite/recursion/bidirectional jobs/reconnect replay.
+No deletion, overwrite, same-folder reconciliation or reconnect replay.
 Editing/deleting received copies never resends acknowledged versions. Closing/
 cancelling that file owner ends the job. upload_folder_job terminal output keeps
 confirmed publication totals, settled rounds, original stop reason and cleanup.

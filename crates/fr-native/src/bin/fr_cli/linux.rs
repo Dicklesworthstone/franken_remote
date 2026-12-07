@@ -547,6 +547,9 @@ fn connect(
                 connection.upload.file_commands,
             )?
         };
+        if let (Some(sends), Some(downloads)) = (&sends, &downloads) {
+            sends.check_receive(downloads)?;
+        }
         let configuration = desktop_configuration(cx, connection)?;
         let audio_output = audio::resolve(connection.audio.as_ref())?;
         let microphone =

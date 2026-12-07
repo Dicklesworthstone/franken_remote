@@ -23,10 +23,15 @@ const MAX_RESULTS: usize = 65;
 #[derive(Default)]
 pub(super) struct Inspection {
     notice: Option<String>,
+    folder_notice: Option<String>,
     evidence: Option<FileReceiveReport>,
 }
 
 impl Inspection {
+    pub(super) fn folder_notice(&self) -> Option<&str> {
+        self.folder_notice.as_deref()
+    }
+
     pub(super) fn preserve(&self, failure: &mut Failure) {
         if failure.files_receive.is_none()
             && let Some(evidence) = &self.evidence
@@ -125,6 +130,10 @@ pub(super) fn inspect_job(
     }
     Ok(if record.requested {
         Inspection {
+            folder_notice: record
+                .folder_job
+                .as_ref()
+                .map(|job| job.compact_notice("download")),
             notice: Some(record.notice()),
             evidence: Some(evidence),
         }

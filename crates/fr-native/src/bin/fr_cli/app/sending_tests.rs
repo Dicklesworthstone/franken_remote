@@ -249,6 +249,107 @@ fn upload_job_and_ordinary_download_keep_independent_app_consent() {
 }
 
 #[test]
+fn two_folder_jobs_spend_each_original_app_consent_independently() {
+    for upload_consent in [false, true] {
+        for download_consent in [false, true] {
+            let AppCommand::Open {
+                mut sending,
+                mut receiving,
+                ..
+            } = parse(&[
+                "app",
+                "--sync-source",
+                "/private/Original source",
+                "--sync-tree-job",
+                "41",
+                "--receive",
+                "/private/Original destination",
+                "--receive-conflict",
+                "keep-both",
+                "--receive-sync-job",
+                "42",
+            ])
+            .unwrap()
+            else {
+                panic!("original app invocation")
+            };
+            assert_eq!(receiving.as_ref().and_then(Receiving::sync_job), Some(42));
+            let scoped = folder_notice(
+                sending.as_ref(),
+                receiving.as_ref(),
+                Some(&"previous ".repeat(100)),
+            )
+            .unwrap();
+            assert!(scoped.contains("upload 41 (nested trees)"));
+            assert!(scoped.contains("download 42 (files)"));
+            assert!(scoped.contains(sending::consent_label()) && scoped.contains("Receive files"));
+            assert!(scoped.contains("each independently") && scoped.contains("connection only"));
+            assert!(scoped.contains("File drops and Choose files now stay off"));
+            assert!(!scoped.contains("/private") && scoped.len() <= MAX_APP_NOTICE);
+            let (arguments, upload_job) = choose(
+                &mut sending,
+                &Settings::default(),
+                UploadChoices {
+                    file_drop: upload_consent,
+                    choose_files: false,
+                },
+            )
+            .unwrap();
+            let arguments =
+                receiving::take_for_app_choice(&mut receiving, arguments, download_consent)
+                    .unwrap();
+            assert!(sending.is_none() && receiving.is_none());
+            let viewer = connection(&arguments);
+            viewer.validate_folder_source().unwrap();
+            assert_eq!(upload_job, upload_consent.then_some(41));
+            assert_eq!(
+                viewer
+                    .upload
+                    .sync_source
+                    .map(|source| (source.job_id, source.mode)),
+                upload_consent.then_some((41, JobMode::Recursive))
+            );
+            assert_eq!(
+                viewer.receive.and_then(|receive| receive.sync_job),
+                download_consent.then_some((42, JobMode::Flat))
+            );
+            let (next, next_job) =
+                choose(&mut sending, &Settings::default(), UploadChoices::default()).unwrap();
+            let next = receiving::take_for_app_choice(&mut receiving, next, false).unwrap();
+            let viewer = connection(&next);
+            assert!(
+                next_job.is_none()
+                    && viewer.upload.sync_source.is_none()
+                    && viewer.receive.is_none()
+            );
+            assert!(!next.iter().any(|arg| arg.contains("/private")));
+        }
+    }
+}
+
+#[test]
+fn two_app_folder_jobs_require_distinct_unambiguous_identities() {
+    for receiving_flags in [
+        vec!["--receive-sync-job", "41"],
+        vec!["--receive-sync-job", "42", "--receive-sync-tree-job", "43"],
+    ] {
+        let mut arguments = vec![
+            "app",
+            "--sync-source",
+            "/private/outgoing",
+            "--sync-job",
+            "41",
+            "--receive",
+            "/private/incoming",
+            "--receive-conflict",
+            "keep-both",
+        ];
+        arguments.extend(receiving_flags);
+        assert!(parse(&arguments).is_err());
+    }
+}
+
+#[test]
 fn source_arguments_are_validated_before_settings_discovery_or_source_access() {
     for args in [
         vec!["app", "--sync-source", "/private/source"],

@@ -134,6 +134,24 @@ pub(super) fn select_folder(
 }
 
 impl Local {
+    /// Validate the original pinned pair before any connection. The source
+    /// owner retains this guard and checks it again before each later scan.
+    pub(super) fn check_receive(&self, download: &download::Local) -> Result<(), Failure> {
+        if let Some(source) = &self.sync_source {
+            let request = download.pending_request().ok_or_else(|| Failure::new(
+                "files_sync_selection_conflict",
+                "The original receive selection is no longer available. Start a new connection with separate source and destination folders.",
+                2,
+            ))?;
+            source.check_receive(request).map_err(|_| Failure::new(
+                "files_sync_selection_conflict",
+                "Choose disjoint source and destination folders and distinct job IDs for sending and receiving. No connection was made.",
+                2,
+            ))?;
+        }
+        Ok(())
+    }
+
     pub(super) fn can_configure_upload(&self) -> bool {
         self.selection.is_some()
             || self

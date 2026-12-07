@@ -214,23 +214,29 @@ impl Files {
         })
     }
 
-    /// Select one standing reverse job before connecting. An ordinary download
-    /// retains its separate destination, authority and receipts. Another upload
-    /// or standing download refuses before either local source is consumed.
+    /// Select one standing reverse job before connecting. A download retains
+    /// its separate destination, job identity, authority and receipts. Both
+    /// pinned roots must be disjoint before either source can be scanned.
     pub fn with_folder_upload(mut self, selection: UploadSelection) -> Result<Self, Absence> {
         if self.upload.is_some()
-            || self.download.as_ref().is_some_and(|download| {
-                download.outcome.is_some()
-                    || download
-                        .pending
-                        .as_ref()
-                        .is_none_or(|request| request.sync_job_id().is_some())
-            })
+            || self
+                .download
+                .as_ref()
+                .is_some_and(|download| download.outcome.is_some() || download.pending.is_none())
             || self.commands.is_some()
             || self.selections.is_some()
             || !selection.is_available()
         {
             return Err(Absence::Unavailable);
+        }
+        if let Some(request) = self
+            .download
+            .as_ref()
+            .and_then(|download| download.pending.as_ref())
+        {
+            selection
+                .check_receive(request)
+                .map_err(|_| Absence::Unavailable)?;
         }
         self.upload = Some(Direction::new(Upload::Folder(selection)));
         Ok(self)
@@ -627,7 +633,7 @@ mod tests {
     }
 
     #[test]
-    fn reverse_job_consent_is_explicit_and_never_replaces_an_upload_or_download_job() {
+    fn reverse_job_consent_refuses_competing_uploads_and_overlapping_roots() {
         let fixture = Fixture::new();
         let selection = UploadSelection::folder_job(&fixture.0, 41).unwrap();
         for files in [
@@ -727,6 +733,58 @@ mod tests {
                 "configuration has not consumed the source"
             );
             assert!(files.upload_folder_job_status().is_none());
+        }
+    }
+
+    #[test]
+    fn two_standing_jobs_preserve_independent_offers_and_cancellation() {
+        use fr_wire::sync_job_state::JobMode;
+        let source = Fixture::new();
+        let destination = Fixture::new();
+        for upload_mode in [JobMode::Flat, JobMode::Recursive] {
+            for download_mode in [JobMode::Flat, JobMode::Recursive] {
+                for cancel_upload in [false, true] {
+                    let selection =
+                        UploadSelection::folder_job_mode(&source.0, 41, upload_mode).unwrap();
+                    let request = ReceiveRequest::new(
+                        &destination
+                            .download()
+                            .with_conflict_policy(frd::native_files::ConflictPolicy::KeepBoth),
+                    )
+                    .with_sync_job_mode(42, download_mode)
+                    .unwrap();
+                    let mut files = Files::from_requests(None, Some(request))
+                        .unwrap()
+                        .with_folder_upload(selection.clone())
+                        .unwrap();
+                    assert!(files.folder_upload_available() && files.folder_sync_available());
+                    assert_eq!(files.upload_status(), Some(Status::NotStarted));
+                    assert_eq!(files.download_status(), Some(Status::NotStarted));
+                    let offer = fr_client::native::with_folder_sync_upload_mode(
+                        fr_client::native::with_folder_sync_mode(files.offer(false), download_mode)
+                            .unwrap(),
+                        upload_mode,
+                    )
+                    .unwrap();
+                    assert!(has(&offer, fr_wire::files::DUPLEX_CAPABILITY));
+                    assert!(has(&offer, fr_wire::sync_job_state::CAPABILITY));
+                    assert!(has(&offer, fr_wire::sync_job_state::UPLOAD_CAPABILITY));
+                    if cancel_upload {
+                        files.cancel_upload();
+                        assert!(!files.folder_upload_available() && files.folder_sync_available());
+                        assert_eq!(files.download_status(), Some(Status::NotStarted));
+                    } else {
+                        files.cancel_download();
+                        assert!(files.folder_upload_available() && !files.folder_sync_available());
+                        assert_eq!(files.upload_status(), Some(Status::NotStarted));
+                    }
+                    assert!(!has(&files.offer(false), fr_wire::files::DUPLEX_CAPABILITY));
+                    assert!(
+                        selection.is_available(),
+                        "preflight and cancellation never scan or spend the source"
+                    );
+                }
+            }
         }
     }
 

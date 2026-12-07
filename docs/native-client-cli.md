@@ -255,8 +255,14 @@ nor its consent is saved in preferences or repeated after reconnect.
 Ordinary host downloads can accompany this source: select **Receive files** for
 a fresh directory chooser, or pass an explicit `--receive DIR` and receive
 policy to `fr app`. With `--sync-source`, the job flag always belongs to
-the upload; it never creates a standing download job. The source and download
-keep separate local consent and results on the negotiated duplex connection.
+the upload. Add `--receive-sync-job OTHER_ID` or `--receive-sync-tree-job OTHER_ID`
+to the explicit receiving options to accept a second standing job. Both jobs
+need distinct IDs and disjoint local roots; each ID and scope must match its
+peer. The picker names both jobs, and either sending or receiving can be
+declined independently. The source and download keep separate local consent,
+limits, cancellation and results on the negotiated duplex connection. See
+[two standing folder jobs](folder-sync.md#standing-jobs-in-both-directions)
+for complete host and client commands.
 
 After a folder-upload session, the app reports its original job ID, settled
 rounds, cumulative confirmed publications, conflict copies and source cleanup.
@@ -1043,13 +1049,16 @@ chooses the local destination. `--receive-max-file-bytes`,
 same native receive policy as Linux. The default conflict policy is reject;
 nothing here enables overwrite, automatic resume or general filesystem access.
 
-Linux and macOS controllers can also explicitly accept one host-configured
-standing folder job by adding `--sync-job ID` to an explicit `--receive DIR
+Linux and macOS controllers can also explicitly accept a host-configured
+standing folder job by adding `--receive-sync-job ID` to an explicit `--receive DIR
 --receive-conflict keep-both` connection. The host selects the matching positive
 ID with `frd run --once --input-agent PATH --sync-source DIR --sync-job ID`.
 The job delivers later source versions over the original download attachment;
 it preserves occupied names and does not recreate consent after a reconnect.
-This is bounded one-way delivery of flat regular files. See
+Without an outgoing source, the existing `--sync-job ID` spelling also accepts
+that receiving job. Use `--receive-sync-tree-job ID` for nested directories,
+with matching scope on the host. An outgoing standing job can share the
+connection with a distinct ID and a disjoint source. See
 [folder synchronization](folder-sync.md) for complete commands, limits,
 cancellation semantics and the remaining native qualification scope.
 

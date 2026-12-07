@@ -1,6 +1,7 @@
 //! Content-free original folder-job evidence shared by both native app directions.
 //! These counters describe confirmed deliveries, never directory equality.
 use serde_json::{Value, json};
+use std::fmt::Write as _;
 
 pub(super) const MAX_FOLDER_PUBLICATIONS: u64 = 512;
 pub(super) const MAX_FOLDER_RESULTS: usize = 513;
@@ -19,6 +20,23 @@ pub(super) struct FolderJob {
 }
 
 impl FolderJob {
+    /// A pair of terminal summaries fits the picker before the session text.
+    /// Full receipts and settled-round counts remain in the completion record.
+    pub(super) fn compact_notice(&self, direction: &str) -> String {
+        let mut notice = format!(
+            "Folder {direction} job {}: {}, {} published",
+            self.id, self.phase, self.confirmed_publications,
+        );
+        if let Some(conflicts) = self.confirmed_conflicts {
+            let _ = write!(notice, ", {conflicts} conflicts");
+        }
+        if let Some(failure) = self.failure {
+            let _ = write!(notice, "; {failure}");
+        }
+        let _ = write!(notice, "; cleanup {}.", self.cleanup);
+        notice
+    }
+
     pub(super) fn parse(value: Option<&Value>) -> Result<Option<Self>, ()> {
         let Some(value) = value else {
             return Ok(None);

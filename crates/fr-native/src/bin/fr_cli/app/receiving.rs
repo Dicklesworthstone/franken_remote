@@ -66,6 +66,10 @@ impl Receiving {
         self.sync_job.map(|(id, _)| id)
     }
 
+    pub(super) const fn sync_scope(&self) -> Option<(u64, JobMode)> {
+        self.sync_job
+    }
+
     fn into_session_args(self, mut arguments: Vec<String>) -> Result<Vec<String>, Failure> {
         arguments.extend(self.arguments);
         // Revalidate the actual selected role and complete child invocation.

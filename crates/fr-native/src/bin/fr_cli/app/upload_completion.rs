@@ -29,10 +29,15 @@ const SOURCE_FIELDS: [&str; 5] = [
 #[derive(Default)]
 pub(super) struct Inspection {
     notice: Option<String>,
+    folder_notice: Option<String>,
     evidence: Option<ControlHistory>,
 }
 
 impl Inspection {
+    pub(super) fn folder_notice(&self) -> Option<&str> {
+        self.folder_notice.as_deref()
+    }
+
     pub(super) fn preserve(&self, failure: &mut Failure) {
         if let Some(evidence) = &self.evidence {
             preserve(evidence, failure);
@@ -159,6 +164,10 @@ pub(super) fn inspect_job(
     }
     Ok(if expected {
         Inspection {
+            folder_notice: record
+                .folder_job
+                .as_ref()
+                .map(|job| job.compact_notice("upload")),
             notice: Some(match (record.folder_job.as_ref(), expected_job) {
                 (None, Some(id)) => format!(
                     "Folder upload job {id} did not start ({}).",

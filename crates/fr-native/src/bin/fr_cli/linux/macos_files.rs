@@ -80,7 +80,7 @@ pub(super) fn select(
             .map_err(|absence| {
                 Failure::new(
                     upload::absence_code(absence),
-                    "The original folder source conflicts with another upload or folder job. Start a new controlling connection for this job.",
+                    "Choose disjoint source and destination folders and distinct job IDs, without another upload selection. Start a new controlling connection for these choices.",
                     2,
                 )
             });

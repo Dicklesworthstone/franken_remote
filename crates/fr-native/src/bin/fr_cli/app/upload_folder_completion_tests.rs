@@ -85,6 +85,55 @@ fn receiving(value: &mut Value, cleanup: &str) {
 }
 
 #[test]
+fn dual_job_completion_preserves_both_identities_and_independent_failures() {
+    for macos in [false, true] {
+        let mut value = completed(macos);
+        receiving(&mut value, "finished");
+        value["folder_job"] = json!({
+            "id":42, "phase":"cancelled", "revision":2, "rounds_settled":1,
+            "confirmed_publications":1, "confirmed_conflicts":0,
+            "failure":"sync_cancelled", "cleanup":"finished",
+        });
+        value["files_receive_cancel_requested"] = json!(true);
+        value["files_receive_ended"] = json!("receive_cancelled");
+        let inspect = |value: &Value| {
+            session_notice_with_jobs(
+                &capture(value),
+                "workstation",
+                true,
+                UploadChoices {
+                    file_drop: true,
+                    choose_files: false,
+                },
+                true,
+                FolderJobs {
+                    upload: Some(41),
+                    download: Some(42),
+                },
+            )
+        };
+        let notice = inspect(&value).unwrap();
+        assert!(notice.contains("upload job 41") && notice.contains("download job 42"));
+        assert!(notice.len() <= crate::options::MAX_APP_NOTICE);
+        for field in ["upload_folder_job", "folder_job"] {
+            let mut failed = value.clone();
+            failed[field]["phase"] = json!("failed");
+            failed[field]["failure"] = json!("sync_publication_unknown");
+            let output = retained(inspect(&failed).unwrap_err());
+            assert_eq!(output["upload_folder_job"], failed["upload_folder_job"]);
+            assert_eq!(output["folder_job"], failed["folder_job"]);
+            assert_eq!(output["files_received"], failed["files_received"]);
+        }
+        let mut swapped = value.clone();
+        swapped["folder_job"]["id"] = json!(41);
+        assert_eq!(
+            inspect(&swapped).unwrap_err().code,
+            "app_receive_outcome_unknown"
+        );
+    }
+}
+
+#[test]
 fn cumulative_folder_publications_survive_zero_initial_paths_and_last_round_snapshots() {
     for macos in [false, true] {
         let value = completed(macos);

@@ -1,5 +1,5 @@
 //! Explicit local source consent for one reverse folder job; never saved or replayed.
-use super::Failure;
+use super::{Failure, ReceiveOptions};
 use fr_wire::sync_job_state::JobMode;
 use std::path::{Component, PathBuf};
 
@@ -7,6 +7,22 @@ pub struct FolderSource {
     pub path: PathBuf,
     pub job_id: u64,
     pub mode: JobMode,
+}
+
+pub(super) fn check_receive(
+    source: Option<&FolderSource>,
+    receive: Option<&ReceiveOptions>,
+) -> Result<(), Failure> {
+    if let (Some(source), Some(receive)) = (source, receive)
+        && receive.sync_job.is_some_and(|(id, _)| id == source.job_id)
+    {
+        return Err(Failure::new(
+            "files_sync_selection_conflict",
+            "Use distinct job IDs for the outgoing and incoming folders, with a separate local destination for receiving.",
+            2,
+        ));
+    }
+    Ok(())
 }
 
 pub(super) fn accept(
@@ -28,7 +44,7 @@ pub(super) fn accept(
     if !control || conflicting_selection {
         return Err(Failure::new(
             "files_sync_selection_conflict",
-            "A standing upload requires --control and its own --sync-source. Omit ordinary sends, upload pickers, drops and commands. An independently selected ordinary download may share the connection.",
+            "A standing upload requires --control and its own --sync-source. Omit ordinary sends, upload pickers, drops and commands. A separately selected download or receiving folder job may share the connection.",
             2,
         ));
     }
@@ -173,8 +189,86 @@ mod tests {
     }
 
     #[test]
+    fn two_standing_jobs_keep_independent_modes_ids_and_receive_limits() {
+        for send_flag in ["--sync-job", "--sync-tree-job"] {
+            for receive_flag in ["--receive-sync-job", "--receive-sync-tree-job"] {
+                let Command::Connect(connection) = command(&format!(
+                    "--control --receive /private/incoming {receive_flag} 42 \
+                     --sync-source /private/outgoing {send_flag} 41 \
+                     --receive-conflict keep-both --receive-max-file-bytes 1024 \
+                     --receive-max-session-bytes 4096",
+                ))
+                .unwrap()
+                .command
+                else {
+                    panic!("connection");
+                };
+                connection.validate_folder_source().unwrap();
+                let source = connection.upload.sync_source.unwrap();
+                assert_eq!(source.path, Path::new("/private/outgoing"));
+                assert_eq!(source.job_id, 41);
+                assert_eq!(
+                    source.mode,
+                    super::JobMode::from_recursive(send_flag == "--sync-tree-job")
+                );
+                let receive = connection.receive.unwrap();
+                assert_eq!(receive.directory, Path::new("/private/incoming"));
+                assert_eq!(
+                    receive.sync_job,
+                    Some((
+                        42,
+                        super::JobMode::from_recursive(receive_flag == "--receive-sync-tree-job")
+                    ))
+                );
+                assert!(receive.keep_both);
+                assert_eq!(receive.max_file_bytes, Some(1024));
+                assert_eq!(receive.max_session_bytes, Some(4096));
+            }
+        }
+    }
+
+    #[test]
+    fn explicit_receiving_identity_does_not_depend_on_upload_consent() {
+        for flag in ["--receive-sync-job", "--receive-sync-tree-job"] {
+            let Command::Connect(connection) = command(&format!(
+                "--control --receive /private/incoming --receive-conflict keep-both {flag} 42",
+            ))
+            .unwrap()
+            .command
+            else {
+                panic!("connection");
+            };
+            assert!(!connection.uploads());
+            assert_eq!(
+                connection.receive.unwrap().sync_job,
+                Some((
+                    42,
+                    super::JobMode::from_recursive(flag == "--receive-sync-tree-job")
+                ))
+            );
+        }
+    }
+
+    #[test]
+    fn receiving_job_cannot_borrow_missing_or_ambiguous_consent() {
+        for extra in [
+            "--control --receive-sync-job 42",
+            "--control --receive /private/incoming --receive-sync-job 42",
+            "--control --choose-receive-directory --receive-sync-job 42",
+            "--view-only --receive /private/incoming --receive-conflict keep-both --receive-sync-job 42",
+            "--control --receive /private/incoming --receive-conflict keep-both --receive-sync-job 0",
+            "--control --receive /private/incoming --receive-conflict keep-both --receive-sync-job 42 --receive-sync-tree-job 42",
+            "--control --receive /private/incoming --receive-conflict keep-both --receive-sync-tree-job 42 --receive-sync-job 42",
+            "--control --receive /private/incoming --receive-conflict keep-both --receive-sync-job 42 --sync-job 42",
+            "--control --sync-source /private/outgoing --sync-job 41 --receive /private/incoming --receive-conflict keep-both --receive-sync-job 41",
+        ] {
+            assert!(command(extra).is_err(), "{extra}");
+        }
+    }
+
+    #[test]
     fn programmatic_native_options_cannot_discard_another_selection() {
-        for conflict in 0..7 {
+        for conflict in 0..6 {
             let Command::Connect(mut connection) =
                 command("--control --sync-source /private/source --sync-job 41")
                     .unwrap()
@@ -189,7 +283,7 @@ mod tests {
                 2 => connection.upload.choose_files = true,
                 3 => connection.upload.file_drop = true,
                 4 => connection.upload.file_commands = true,
-                5 => {
+                _ => {
                     let Command::Connect(other) =
                         command("--control --receive /private/destination")
                             .unwrap()
@@ -199,17 +293,6 @@ mod tests {
                     };
                     connection.receive = other.receive;
                     connection.choose_receive_directory = true;
-                }
-                _ => {
-                    let Command::Connect(other) = command(
-                        "--control --receive /private/destination --receive-conflict keep-both --sync-job 42",
-                    )
-                    .unwrap()
-                    .command
-                    else {
-                        panic!("connection");
-                    };
-                    connection.receive = other.receive;
                 }
             }
             assert!(connection.validate_folder_source().is_err());
