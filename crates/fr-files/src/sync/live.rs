@@ -17,9 +17,11 @@ use std::{fmt, path::Path, time::Duration};
 mod host;
 mod paging;
 mod receiver;
+mod roots;
 mod scan;
 pub use host::HostJob;
 pub use receiver::ControllerJob;
+pub use roots::SourceRoot;
 
 /// A pinned local source for either positively negotiated one-way direction.
 pub type SourceConfig = HostConfig;
@@ -232,6 +234,7 @@ pub(super) fn state(
 pub struct HostConfig {
     pub(super) job_id: u64,
     pub(super) root: DropDirectory,
+    pub(super) roots: SourceRoot,
     pub(super) limits: SyncLimits,
     pub(super) recursive: bool,
     pub(super) interval_us: u64,
@@ -269,6 +272,7 @@ impl HostConfig {
         .map_err(|error| LiveError::Source(SyncError::Receive(error)))?;
         Ok(Self {
             job_id,
+            roots: SourceRoot::new(job_id, root.clone()),
             root,
             limits,
             recursive: false,
@@ -298,6 +302,11 @@ impl HostConfig {
     }
     pub const fn job_id(&self) -> u64 {
         self.job_id
+    }
+    /// Retain this original source's root guard while its configuration moves
+    /// to a pending or active owner. The guard grants no file or job authority.
+    pub fn root_guard(&self) -> SourceRoot {
+        self.roots.clone()
     }
     /// Locally configured scan pacing; a new round never overlaps its prior
     /// scan, transfer, publication proof, source cleanup or state exchange.

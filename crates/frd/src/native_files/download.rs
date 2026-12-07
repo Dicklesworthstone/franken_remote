@@ -56,6 +56,24 @@ impl HostSelection {
             _ => None,
         }
     }
+    /// Check an explicitly selected source and receiving job without consuming
+    /// either one-use choice. Ordinary sends or destinations remain independent.
+    pub fn check_destination(
+        &self,
+        directory: &Directory,
+    ) -> Result<(), fr_files::sync::LiveError> {
+        if !directory.requires_sync_job() {
+            return Ok(());
+        }
+        let selected = self.lock();
+        let Some(SelectionKind::Sync(source)) = selected.as_ref() else {
+            return Ok(());
+        };
+        let id = directory
+            .sync_job_id()
+            .ok_or(fr_files::sync::LiveError::InvalidConfig)?;
+        source.root_guard().check_destination(id, &directory.root)
+    }
     pub fn select(paths: &[PathBuf]) -> Result<Self, SelectRefusal> {
         let request = Selection::select(paths)?.request()?;
         let selected = SelectionKind::Initial(request);

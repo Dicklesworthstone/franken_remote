@@ -57,6 +57,7 @@ impl Scan {
         scope: ScanScope,
     ) -> Result<Self, LiveError> {
         let root = config.root.clone();
+        let roots = config.roots.clone();
         let limits = config.limits;
         let recursive = config.recursive;
         let clock = scope.cx.timer_driver().ok_or(LiveError::Clock)?;
@@ -74,16 +75,17 @@ impl Scan {
                     if now >= scope.until || scope.authority.check(now).is_err() {
                         return Err(SyncError::AuthorityRevoked);
                     }
-                    Ok(())
+                    roots.check()
                 };
                 #[cfg(unix)]
                 {
                     if recursive {
-                        return recursive::prepare(
+                        return recursive::prepare_with_roots(
                             root.root_fd(),
                             limits,
                             &ledger,
                             after.as_deref(),
+                            Some(&roots),
                             &mut check,
                         );
                     }

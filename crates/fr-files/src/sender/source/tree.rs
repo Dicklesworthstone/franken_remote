@@ -33,6 +33,7 @@ pub(super) struct Selection {
     names: usize,
     nodes: usize,
     maximum_nodes: usize,
+    roots: Option<crate::sync::SourceRoot>,
 }
 impl Selection {
     pub(super) fn new(
@@ -53,6 +54,18 @@ impl Selection {
         maximum_nodes: usize,
         check: &mut impl FnMut() -> Result<(), Error>,
     ) -> Result<Self, Error> {
+        Self::with_node_limit_and_roots(file, name, directory, maximum, maximum_nodes, None, check)
+    }
+
+    pub(super) fn with_node_limit_and_roots(
+        file: File,
+        name: &str,
+        directory: bool,
+        maximum: u64,
+        maximum_nodes: usize,
+        roots: Option<&crate::sync::SourceRoot>,
+        check: &mut impl FnMut() -> Result<(), Error>,
+    ) -> Result<Self, Error> {
         check()?;
         let m = file.metadata()?;
         let original = identity(&m);
@@ -63,11 +76,13 @@ impl Selection {
             names: name.len(),
             nodes: 0,
             maximum_nodes: maximum_nodes.min(MAX_TREE_NODES),
+            roots: roots.cloned(),
         };
         if directory {
             if !m.is_dir() {
                 return Err(Error::Source);
             }
+            selection.check_directory(&file)?;
             selection.directories.push((file, original));
             selection.visit(0, "", maximum, check)?;
             selection.entries.sort_by(|a, b| a.path.cmp(&b.path));
@@ -141,6 +156,7 @@ impl Selection {
                 if !m.is_dir() {
                     return Err(Error::SourceChanged);
                 }
+                self.check_directory(&file)?;
                 let index = self.directories.len();
                 self.directories.push((file, original));
                 self.visit(index, &path, maximum, check)?;
@@ -178,6 +194,7 @@ impl Selection {
     pub(super) fn check(&self, check: &mut impl FnMut() -> Result<(), Error>) -> Result<(), Error> {
         check()?;
         for (fd, original) in &self.directories {
+            self.check_directory(fd)?;
             unchanged(fd, original)?;
         }
         for entry in &self.entries {
@@ -186,6 +203,15 @@ impl Selection {
             }
         }
         check()
+    }
+    fn check_directory(&self, file: &File) -> Result<(), Error> {
+        #[cfg(unix)]
+        if let Some(roots) = &self.roots {
+            roots.check_directory(file).map_err(|_| Error::Source)?;
+        }
+        #[cfg(not(unix))]
+        let _ = (file, &self.roots);
+        Ok(())
     }
     pub(super) fn total_bytes(&self) -> u64 {
         self.bytes

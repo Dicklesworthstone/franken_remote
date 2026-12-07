@@ -5,6 +5,91 @@ use super::*;
 use std::fs;
 
 #[test]
+fn a_paired_receiver_cannot_be_a_recursive_source_under_another_name() {
+    fixture(|path, _cx| {
+        let source_path = path.join("source");
+        let destination_path = path.join("destination");
+        fs::create_dir(&source_path).unwrap();
+        fs::create_dir(&destination_path).unwrap();
+        fs::write(destination_path.join("received"), b"received content").unwrap();
+        let roots = crate::sync::SourceConfig::open(&source_path, 41)
+            .unwrap()
+            .root_guard();
+        let destination = crate::receive::DropDirectory::open(
+            &destination_path,
+            crate::receive::Limits {
+                max_file_bytes: 1024,
+                max_reserved_bytes: 1024,
+                max_transfers: 1,
+            },
+        )
+        .unwrap();
+        roots.pair_destination(42, &destination).unwrap();
+        assert!(matches!(
+            snapshot_selected_with_roots(
+                File::open(&destination_path).unwrap(),
+                "alias",
+                true,
+                1024,
+                8,
+                Some(&roots),
+                &mut || Ok(()),
+            ),
+            Err(Error::Source)
+        ));
+        // The traversal check independently refuses a nested alias even when
+        // its ordinary authority callback has no view of root ancestry.
+        fs::rename(&destination_path, source_path.join("nested-alias")).unwrap();
+        assert!(matches!(
+            snapshot_selected_with_roots(
+                File::open(&source_path).unwrap(),
+                "selected",
+                true,
+                1024,
+                8,
+                Some(&roots),
+                &mut || Ok(()),
+            ),
+            Err(Error::Source)
+        ));
+    });
+}
+
+#[test]
+fn recursive_directory_recheck_observes_pairing_after_selection() {
+    fixture(|path, _cx| {
+        let source_path = path.join("source");
+        let destination_path = path.join("destination");
+        fs::create_dir(&source_path).unwrap();
+        fs::create_dir(&destination_path).unwrap();
+        let roots = crate::sync::SourceConfig::open(&source_path, 41)
+            .unwrap()
+            .root_guard();
+        let destination = crate::receive::DropDirectory::open(
+            &destination_path,
+            crate::receive::Limits {
+                max_file_bytes: 1024,
+                max_reserved_bytes: 1024,
+                max_transfers: 1,
+            },
+        )
+        .unwrap();
+        let selected = tree::Selection::with_node_limit_and_roots(
+            File::open(&destination_path).unwrap(),
+            "alias",
+            true,
+            1024,
+            8,
+            Some(&roots),
+            &mut || Ok(()),
+        )
+        .unwrap();
+        roots.pair_destination(42, &destination).unwrap();
+        assert_eq!(selected.check(&mut || Ok(())), Err(Error::Source));
+    });
+}
+
+#[test]
 fn subtree_snapshot_matches_independent_sender_manifest_and_descendant_count() {
     fixture(|path, cx| {
         fs::create_dir_all(path.join("nested/empty")).unwrap();

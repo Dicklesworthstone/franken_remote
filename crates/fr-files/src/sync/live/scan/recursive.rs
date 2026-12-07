@@ -21,6 +21,7 @@ struct Entry {
     key: String,
 }
 
+#[cfg(test)]
 pub(super) fn prepare(
     root: BorrowedFd<'_>,
     limits: SyncLimits,
@@ -28,8 +29,19 @@ pub(super) fn prepare(
     after: Option<&str>,
     check: &mut impl FnMut() -> Result<(), SyncError>,
 ) -> Result<PreparedRound, LiveError> {
+    prepare_with_roots(root, limits, ledger, after, None, check)
+}
+
+pub(super) fn prepare_with_roots(
+    root: BorrowedFd<'_>,
+    limits: SyncLimits,
+    ledger: &BTreeMap<String, String>,
+    after: Option<&str>,
+    roots: Option<&crate::sync::SourceRoot>,
+    check: &mut impl FnMut() -> Result<(), SyncError>,
+) -> Result<PreparedRound, LiveError> {
     limits.validate().map_err(LiveError::Source)?;
-    let entries = inspect(root, limits, check)?;
+    let entries = inspect(root, limits, roots, check)?;
     let page = paging::select(
         entries
             .iter()
@@ -72,6 +84,7 @@ pub(super) fn prepare(
 fn inspect(
     root: BorrowedFd<'_>,
     limits: SyncLimits,
+    roots: Option<&crate::sync::SourceRoot>,
     check: &mut impl FnMut() -> Result<(), SyncError>,
 ) -> Result<BTreeMap<String, Entry>, LiveError> {
     let names = source::entry_names(root, limits, check).map_err(LiveError::Source)?;
@@ -97,12 +110,13 @@ fn inspect(
         let remaining =
             usize::try_from(limits.max_entries - inspected).map_err(|_| LiveError::Resource)?;
         let mut authority_failure = None;
-        let snapshot = sender::snapshot_selected(
+        let snapshot = sender::snapshot_selected_with_roots(
             file,
             &name,
             directory,
             limits.max_file_bytes.min(remaining_bytes),
             remaining,
+            roots,
             &mut || {
                 check().map_err(|error| {
                     authority_failure = Some(error);

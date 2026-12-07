@@ -500,13 +500,36 @@ pub(crate) struct SourceSnapshot {
 /// Inspect one already pinned selection under the original scanner's callback.
 /// All traversal descriptors close before returning. A later sender must still
 /// independently prepare and match this exact version before offering any bytes.
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 pub(crate) fn snapshot_selected(
     file: File,
     name: &str,
     directory: bool,
     maximum_bytes: u64,
     maximum_nodes: usize,
+    check: &mut impl FnMut() -> Result<(), Error>,
+) -> Result<SourceSnapshot, Error> {
+    snapshot_selected_with_roots(
+        file,
+        name,
+        directory,
+        maximum_bytes,
+        maximum_nodes,
+        None,
+        check,
+    )
+}
+
+/// A standing job keeps its paired receiving directory out of every recursive
+/// snapshot, including aliases reached through a nested mount.
+#[cfg(unix)]
+pub(crate) fn snapshot_selected_with_roots(
+    file: File,
+    name: &str,
+    directory: bool,
+    maximum_bytes: u64,
+    maximum_nodes: usize,
+    roots: Option<&crate::sync::SourceRoot>,
     check: &mut impl FnMut() -> Result<(), Error>,
 ) -> Result<SourceSnapshot, Error> {
     check()?;
@@ -516,12 +539,13 @@ pub(crate) fn snapshot_selected(
     {
         return Err(Error::Name);
     }
-    let mut selected = tree::Selection::with_node_limit(
+    let mut selected = tree::Selection::with_node_limit_and_roots(
         file,
         name,
         directory,
         maximum_bytes,
         maximum_nodes,
+        roots,
         check,
     )?;
     let (manifest, _) = prepare(&mut selected, name.to_owned(), directory, check)?;

@@ -41,6 +41,7 @@ use std::path::Path;
 pub mod live;
 pub use live::{
     ControllerJob, HostConfig, HostJob, JobStatus, LiveError, ReceiverJob, SourceConfig, SourceJob,
+    SourceRoot,
 };
 
 #[cfg(unix)]
