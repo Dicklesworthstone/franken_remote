@@ -233,7 +233,7 @@
             this.closed = false;
             try {
                 if (global.location.protocol !== "https:") throw failure("browser_https_required");
-                if (attempt.audioRequested) this._startAudio(attempt);
+                if (attempt.audioRequested) this._startAudio(attempt, preferences?.audioGain);
                 attempt.loadingTimer = global.setTimeout(() => {
                     this._end(attempt, failure("browser_client_load_timeout"), true);
                 }, CLIENT_LOAD_TIMEOUT_MS);
@@ -444,7 +444,7 @@
         }
 
 
-        _startAudio(attempt) {
+        _startAudio(attempt, initialGain) {
             const progress = () => {
                 if (this._owns(attempt)) {
                     this._pumpAudio(attempt);
@@ -455,7 +455,9 @@
                 onProgress: progress,
                 onError: (code) => this._stopAudio(attempt, code),
             });
-            if (!attempt.audio || !attempt.audio.start()) {
+            attempt.setGain = (level) => this._owns(attempt) && !attempt.audioStopped
+                && !!attempt.audio?.setGain(level);
+            if (!attempt.audio || !attempt.audio.start(initialGain)) {
                 this._stopAudio(attempt, attempt.audioFailure || "browser_audio_unavailable");
             }
         }
@@ -482,7 +484,7 @@
                 catch (_) {}
             }
             if (attempt.audioFailure) state = { ...state, state_label: "stopped", refusal_code: attempt.audioFailure };
-            this.callbacks.onAudioState(state);
+            this.callbacks.onAudioState(state, attempt.setGain);
         }
 
         _stopAudio(attempt, code) {

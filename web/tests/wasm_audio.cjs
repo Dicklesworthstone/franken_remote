@@ -274,6 +274,7 @@ test("production playback with actual WASM keeps credit until native source comp
         AudioContext: class {
             constructor() { this.state = "running"; this.currentTime = 1; }
             resume() { return Promise.resolve(); }
+            createGain() { return { gain: { value: 1 }, connect() {} }; }
             createBuffer(_channels, frames) { return { getChannelData: () => new Float32Array(frames) }; }
             createBufferSource() {
                 const source = { connect() {}, disconnect() {}, stop() {},

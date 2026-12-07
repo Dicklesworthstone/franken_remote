@@ -23,7 +23,6 @@
                 <button id="btn-audio-probe" type="button">Play test tone</button>
                 <button id="btn-request-control" type="button" disabled>Request Control</button>
                 <button id="btn-release-control" type="button" disabled>Release Control</button>
-                <button id="btn-disconnect" type="button" disabled>Disconnect</button>
             </div>
         </header>
         <div id="degradation-banner" class="banner hidden" role="alert"></div>
@@ -51,8 +50,6 @@
         </section>
         <section class="audio-controls" aria-label="Host playback audio">
             <label><input id="enable-host-audio" type="checkbox"> Play host audio when connecting</label>
-            <button id="btn-stop-audio" type="button" disabled>Stop audio</button>
-            <span id="host-audio-status" role="status" aria-live="polite">Host audio is off.</span>
         </section>
         <p id="audio-probe-status" class="notice hidden" role="status" aria-live="polite"></p>
         <section id="display-picker" class="display-picker hidden" aria-labelledby="display-picker-title">
@@ -72,7 +69,14 @@
                 <button id="btn-fit" type="button" aria-pressed="true" disabled>Fit</button>
                 <button id="btn-pixels" type="button" aria-pressed="false" disabled>Actual pixels</button>
                 <button id="btn-fullscreen" type="button" disabled>Fullscreen</button>
+                <button id="btn-disconnect" type="button" disabled>Disconnect</button>
                 <span id="view-notice">Connect to view the desktop.</span>
+            </div>
+            <div class="audio-controls" role="group" aria-label="Local host audio playback">
+                <label>Volume <input id="audio-volume" type="range" min="0" max="100" value="100" aria-valuetext="100 percent" disabled></label>
+                <button id="btn-mute-audio" type="button" aria-pressed="false" disabled>Mute</button>
+                <button id="btn-stop-audio" type="button" disabled>Stop audio</button>
+                <span id="host-audio-status" role="status" aria-live="polite">Host audio is off.</span>
             </div>
         </main>
     </div>

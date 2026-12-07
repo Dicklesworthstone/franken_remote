@@ -20,8 +20,14 @@ function fixture(options = {}) {
             close() { options.decoderClose?.(); this.state = "closed"; }
         },
         AudioContext: class {
-            constructor() { this.state = "running"; this.currentTime = 1; contexts.push(this); }
+            constructor() { this.state = "running"; this.currentTime = 1; this.destination = {}; contexts.push(this); }
             resume() { this.resumed = true; return options.resume || Promise.resolve(); }
+            createGain() {
+                assert.equal(this.gainNode, undefined, "one gain stage per output context");
+                const gain = { value: 1 };
+                this.gainNode = { gain, connect(destination) { this.destination = destination; } };
+                return this.gainNode;
+            }
             createBuffer(channels, frames, rate) {
                 assert.ok(channels === 1 || channels === 2);
                 assert.ok(frames === 480 || frames === 960);
@@ -32,7 +38,7 @@ function fixture(options = {}) {
             createBufferSource() {
                 const source = {
                     started: false, stopped: false, disconnected: false,
-                    connect() { options.connect?.(() => { now = 500; }); },
+                    connect(destination) { this.destination = destination; options.connect?.(() => { now = 500; }); },
                     start(at) { options.sourceStart?.(); this.started = true; this.at = at; },
                     stop() { options.sourceStop?.(); this.stopped = true; },
                     disconnect() { options.sourceDisconnect?.(); this.disconnected = true; },
@@ -343,4 +349,31 @@ test("four contiguous 20 ms packets fit the full 100 ms output horizon", async (
     }
     assert.equal(f.sources.filter((source) => source.started).length, 4);
     assert.ok(f.checks.at(-1).horizon <= 100);
+});
+
+test("local gain covers scheduled and future audio without changing packet credit", async () => {
+    const f = fixture();
+    f.player.start(0);
+    const context = f.contexts[0], gainNode = context.gainNode;
+    assert.equal(gainNode.destination, context.destination);
+    assert.equal(gainNode.gain.value, 0, "a remembered mute applies before playback starts");
+    f.player.bind(f.media);
+    await nextTurn(); f.player.configure(f.parameters); await nextTurn();
+    f.player.submit(f.packet()); f.output();
+    assert.equal(f.sources[0].destination, gainNode);
+    assert.equal(f.player.setGain(0.3), true);
+    assert.equal(gainNode.gain.value, 0.3);
+    for (const invalid of [-1, 1.01, Infinity, NaN, "0"]) {
+        assert.equal(f.player.setGain(invalid), false);
+        assert.equal(gainNode.gain.value, 0.3);
+    }
+    f.player.submit(f.packet(2)); f.output(2);
+    assert.equal(f.sources[1].destination, gainNode);
+    assert.equal(f.player.setGain(0), true);
+    assert.deepEqual(f.released, []);
+    for (const source of f.sources) source.onended();
+    assert.deepEqual(f.released, [1, 2]);
+    f.player.close();
+    assert.equal(f.player.setGain(1), false);
+    await nextTurn(); assert.equal(f.disposed, 1);
 });

@@ -9,13 +9,13 @@ function fixture(options = {}) {
     let core;
     const f = ioFixture(undefined, {
         deferSocketClose: options.deferSocketClose,
-        createAdapter: async () => ({
-            core, maxBootstrapBytes: 4096, maxControlRecordBytes: 65536,
-            maxVideoRecordBytes: 65536, maxAudioRecordBytes: 2048,
-        }),
+        createAdapter: async () => {
+            if (core.freed) core = createCore();
+            return { core, maxBootstrapBytes: 4096, maxControlRecordBytes: 65536,
+                maxVideoRecordBytes: 65536, maxAudioRecordBytes: 2048 };
+        },
     });
-    core = new f.AdapterStub();
-    Object.assign(core, {
+    const createCore = () => Object.assign(new f.AdapterStub(), {
         audioState: "waiting", audioRequested: false, audioDisposedCount: 0, attachments: 0,
         requestAudio(_token, enabled) { this.audioRequested = enabled; },
         audioSnapshot() { return JSON.stringify({
@@ -36,10 +36,13 @@ function fixture(options = {}) {
         audioDisposed() { this.audioDisposedCount++; },
         receiveControl() { return undefined; },
     });
+    core = createCore();
     const players = [], states = [], terminal = [];
+    let setGain;
     f.window.FrankenAudio = { Playback: class {
         constructor(callbacks) { this.callbacks = callbacks; this.closed = false; players.push(this); }
-        start() { this.started = true; return true; }
+        start(level) { this.started = true; this.gain = level; return true; }
+        setGain(level) { this.gain = level; return true; }
         bind(media) { this.media = media; }
         close() {
             this.retired = true;
@@ -54,16 +57,17 @@ function fixture(options = {}) {
         }
     } };
     const client = f.makeClient({
-        onAudioState: (s) => states.push(s),
+        onAudioState: (s, change) => { states.push(s); setGain = change; },
         onClosed: (code) => terminal.push(code),
         onRefused: (error) => terminal.push(error.code),
     });
-    return { ...f, core, client, players, states, terminal,
-        async connect(enabled = true) {
-            const pending = client.connect("observer", { audio: enabled });
-            if (enabled) assert.equal(players[0].started, true, "context started before first await");
+    return { ...f, get core() { return core; }, client, players, states, terminal,
+        get setGain() { return setGain; },
+        async connect(enabled = true, audioGain = 1) {
+            const pending = client.connect("observer", { audio: enabled, audioGain });
+            if (enabled) assert.equal(players.at(-1).started, true, "context started before first await");
             await nextTurn();
-            f.sockets[0].open(); await pending;
+            f.sockets.at(-1).open(); await pending;
         },
         attach() {
             core.audioState = "ready";
@@ -158,5 +162,25 @@ test("audio progress during adapter creation cannot query an unassigned attempt"
     assert.equal(f.core.audioRequested, true);
     assert.equal(f.players[0].retired, undefined);
     assert.equal(f.client.connectionAttempt.audioStopped, false);
+    f.client.disconnect();
+});
+
+test("local gain belongs to the requested playback owner through stop and reconnect", async () => {
+    const f = fixture(); await f.connect(false);
+    assert.equal(f.setGain, undefined);
+    f.client.disconnect();
+    await f.connect(true, 0);
+    const original = f.setGain;
+    assert.equal(f.players[0].gain, 0);
+    assert.equal(original(0.4), true);
+    assert.equal(f.players[0].gain, 0.4);
+    f.client.stopAudio();
+    assert.equal(original(1), false);
+    f.client.disconnect();
+    await f.connect(true, 0.5);
+    assert.equal(original(0), false);
+    assert.equal(f.players[1].gain, 0.5);
+    assert.equal(f.setGain(0.25), true);
+    assert.equal(f.players[1].gain, 0.25);
     f.client.disconnect();
 });

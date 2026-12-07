@@ -8,7 +8,7 @@
         constructor(callbacks, options) {
             this.callbacks = callbacks || {};
             this.nowMs = options?.nowMs || (() => global.performance.now());
-            this.media = this.context = this.decoder = this.configuration = null;
+            this.media = this.context = this.gainNode = this.decoder = this.configuration = null;
             this.pending = new Map();
             this.outputs = new Set();
             this.nextStart = 0;
@@ -25,8 +25,19 @@
             }
             this.close();
         }
+        // One gain stage also controls PCM already scheduled on this graph.
+        setGain(level) {
+            if (this.retired || !this.gainNode || !Number.isFinite(level) || level < 0 || level > 1) return false;
+            try {
+                this.gainNode.gain.value = level;
+                return true;
+            } catch (_) {
+                this._fail("browser_audio_output_failed");
+                return false;
+            }
+        }
         // Synchronous in Connect's click, before module or network awaits.
-        start() {
+        start(level = 1) {
             if (this.started || this.retired) return false;
             this.started = true;
             if (!global.isSecureContext || typeof global.AudioDecoder !== "function"
@@ -41,6 +52,12 @@
             try {
                 const context = new global.AudioContext({ sampleRate: RATE, latencyHint: "interactive" });
                 this.context = context;
+                this.gainNode = context.createGain();
+                if (!this.setGain(level)) {
+                    this._fail("browser_audio_output_failed");
+                    return false;
+                }
+                this.gainNode.connect(context.destination);
                 context.onstatechange = () => {
                     if (this.context !== context || this.retired || !this.ready) return;
                     // An interrupted graph can retain scheduled PCM. Retire it
@@ -212,7 +229,7 @@
                 const source = this.context.createBufferSource();
                 entry.source = source;
                 source.buffer = buffer;
-                source.connect(this.context.destination);
+                source.connect(this.gainNode);
                 const current = this.context.currentTime;
                 const start = this._startTime(entry.sample, current);
                 const end = start === null ? null : start + entry.packet.durationUs / 1000000;
@@ -300,7 +317,7 @@
                     }
                     this.pending.clear();
                     if (this.context) this.context.onstatechange = null;
-                    this.decoder = this.context = null;
+                    this.decoder = this.context = this.gainNode = null;
                     this.closed = true;
                 }).catch(() => {
                     this.cleanupFailed = true;

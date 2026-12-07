@@ -418,3 +418,49 @@ test("Cursor overlay cleanup retries its original layer after native removal thr
     assert.equal(calls, 2, "positive disposal makes subsequent close idempotent");
     f.viewport.dispose();
 });
+
+test("fullscreen keeps local audio controls and disconnect inside the viewed surface", () => {
+    const html = require("node:fs").readFileSync(require("node:path").join(__dirname, "../index.html"), "utf8");
+    const main = html.match(/<main id="viewport-wrap">([\s\S]*?)<\/main>/)[1];
+    for (const id of ["btn-disconnect", "audio-volume", "btn-mute-audio", "btn-stop-audio"]) {
+        assert.ok(main.includes('id="' + id + '"'), id);
+    }
+});
+
+test("local volume changes during mute apply on unmute and survive a reconnect", async () => {
+    const f = surfaceFixture({ createViewport: false });
+    let callbacks;
+    const gains = [], preferences = [];
+    f.window.FrankenWss = { FrankenWssClient: class {
+        constructor(events) { callbacks = events; }
+        connect(_role, options) { preferences.push(options); }
+        lifecycle() {}
+        disconnect() {}
+    } };
+    f.loadApp();
+    const element = (id) => f.document.getElementById(id);
+    element("enable-host-audio").checked = true;
+    const volume = element("audio-volume"), mute = element("btn-mute-audio");
+    f.event(element("btn-connect"), "click"); await turn();
+    const active = { requested: true, selected: true, state_label: "ready" };
+    const change = (gain) => { gains.push(gain); return true; };
+    callbacks.onAudioState({ ...active, selected: false }, change);
+    assert.equal(volume.disabled, true);
+    f.event(mute, "click");
+    assert.deepEqual(gains, []);
+    callbacks.onAudioState(active, change);
+    volume.value = "40"; f.event(volume, "input");
+    f.event(mute, "click");
+    assert.equal(mute.getAttribute("aria-pressed"), "true");
+    volume.value = "15"; f.event(volume, "input");
+    assert.equal(volume.getAttribute("aria-valuetext"), "15 percent");
+    f.event(element("btn-disconnect"), "click");
+    assert.equal(mute.disabled, true);
+    f.event(mute, "click");
+    f.event(element("btn-connect"), "click"); await turn();
+    assert.equal(preferences[1].audioGain, 0);
+    callbacks.onAudioState(active, change);
+    f.event(mute, "click");
+    assert.deepEqual(gains, [0.4, 0, 0, 0.15]);
+    assert.equal(mute.getAttribute("aria-pressed"), "false");
+});

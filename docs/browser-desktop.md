@@ -191,6 +191,12 @@ when the original resources are released. Stale packets are discarded rather
 than played as a backlog. This profile does not promise synchronized A/V or
 remove TCP head-of-line blocking within the audio socket.
 
+**Volume** and **Mute** adjust the browser's local output, including already
+scheduled audio. While muted, changing the volume sets the level for unmute.
+The page remembers both choices across connections until reload. They apply
+only when the viewer selects host audio and the host offers it. Volume, Mute,
+Stop audio and Disconnect are also available in fullscreen.
+
 **Stop audio** retires playback while desktop viewing continues. An unavailable
 monitor, unsupported Opus decoder, malformed audio record, failed audio
 socket or observed output-context interruption also stops that lane. Re-enabling requires a new explicit connection.

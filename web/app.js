@@ -20,6 +20,10 @@
     let viewState = { ready: false, mode: "fit" };
     const btnDisconnect = element("btn-disconnect");
     const wantAudio = element("enable-host-audio");
+    const volume = element("audio-volume");
+    const muteAudio = element("btn-mute-audio");
+    let volumePercent = 100, muted = false;
+    let setGain = null;
     const stopAudio = element("btn-stop-audio");
     const hostAudioStatus = element("host-audio-status");
     const videoSize = element("video-size");
@@ -286,7 +290,7 @@
 
     const client = new global.FrankenWss.FrankenWssClient({
         onState: project,
-        onAudioState: (state) => {
+        onAudioState: (state, changeGain) => {
             const messages = {
                 browser_audio_unavailable: "This browser has no supported Opus playback path.",
                 browser_audio_not_offered: "Host audio is disabled. Enable audio on the host before connecting.",
@@ -303,6 +307,8 @@
             if (hostAudioStatus.textContent !== message) hostAudioStatus.textContent = message;
             const disabled = !state.requested || state.state_label === "stopped" || state.state_label === "disabled";
             if (stopAudio.disabled !== disabled) stopAudio.disabled = disabled;
+            setGain = !disabled && state.selected ? changeGain : null;
+            if (volume.disabled !== !setGain) volume.disabled = muteAudio.disabled = !setGain;
         },
         onClosed: (reason) => closeConnection(reason),
         onRefused: (error) => {
@@ -321,7 +327,8 @@
         connecting = false;
         viewing = false;
         pictureSize();
-        stopAudio.disabled = true;
+        setGain = null;
+        volume.disabled = muteAudio.disabled = stopAudio.disabled = true;
         hostAudioStatus.textContent = "Host audio is off.";
         client.disconnect(reason);
         clearRefusal();
@@ -350,7 +357,9 @@
         badge(elConnection, "Connecting...", "badge-neutral");
         buttons();
         try {
-            await client.connect("observer", { audio: wantAudio.checked, picture: attempt.picture });
+            await client.connect("observer", {
+                audio: wantAudio.checked, audioGain: muted ? 0 : volumePercent / 100, picture: attempt.picture,
+            });
         } catch (error) {
             if (connectionAttempt !== attempt) return;
             closeConnection("connection_refused", "Refused");
@@ -360,6 +369,20 @@
 
     btnDisconnect.addEventListener("click", () => closeConnection("user_requested"));
     stopAudio.addEventListener("click", () => client.stopAudio());
+    muteAudio.addEventListener("click", () => {
+        if (setGain?.(muted ? volumePercent / 100 : 0)) {
+            muted = !muted;
+            muteAudio.setAttribute("aria-pressed", String(muted));
+        }
+    });
+    volume.addEventListener("input", () => {
+        const percent = Number(volume.value);
+        if (Number.isInteger(percent) && percent >= 0 && percent <= 100
+            && setGain?.(muted ? 0 : percent / 100)) {
+            volumePercent = percent;
+            volume.setAttribute("aria-valuetext", percent + " percent");
+        } else volume.value = String(volumePercent);
+    });
     videoSize.addEventListener("change", () => { if (!connecting) pictureSize(); });
     btnFit.addEventListener("click", () => viewport.setMode("fit"));
     btnPixels.addEventListener("click", () => viewport.setMode("pixels"));

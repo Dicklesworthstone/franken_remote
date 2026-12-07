@@ -137,7 +137,7 @@ button:disabled {
     border-top: 1px solid #2a313d;
 }
 
-#view-controls button[aria-pressed="true"] {
+#view-controls button[aria-pressed="true"], .audio-controls button[aria-pressed="true"] {
     background: #21416b;
     border-color: #6a9ad7;
 }
