@@ -40,6 +40,25 @@ The native encoder and decoder in
 profile-1 bytes and absent nonce. The native decoder refuses this browser
 hello; browser framing cannot accidentally enter the native negotiation path.
 
+## Bootstrap availability
+
+The installed host distinguishes a temporarily occupied browser slot from an
+unavailable browser desktop. An origin-checked bootstrap from a verified
+observer may receive `desktop_available: false` with
+`refusal_code: "browser_session_busy"` while the original session is preparing,
+active or still retaining cleanup. This response contains the same observer
+role, WSS profile 3/version 0 and transport label as a successful bootstrap,
+but **no nonce or expiry fields**. It neither starts capture nor releases the
+previous owner's reservation.
+
+A closed or unregistered service, unsupported role or unverified transport
+continues to return `browser_session_unavailable`. A poisoned service lock is
+also unavailable. The client recognizes busy only after validating the exact
+role/profile envelope and absence of credentials; malformed busy responses
+are terminal protocol refusals. A later attempt obtains a fresh origin-checked
+bootstrap and follows ordinary authentication, admission and local consent.
+Busy is not observation authority or proof that cleanup has completed.
+
 ## Authentication ownership
 
 The caller obtains the unpredictable, short-lived, one-use nonce through the

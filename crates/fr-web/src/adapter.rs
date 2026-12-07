@@ -50,6 +50,7 @@ pub enum BrowserAdapterError {
     InvalidBootstrap,
     UnsupportedProfile,
     DesktopUnavailable,
+    HostBusy,
     InvalidState,
     Expired,
     ObservationExpired,
@@ -82,6 +83,7 @@ impl BrowserAdapterError {
             Self::InvalidBootstrap => "browser_bootstrap_invalid",
             Self::UnsupportedProfile => "browser_transport_profile_unsupported",
             Self::DesktopUnavailable => "browser_session_unavailable",
+            Self::HostBusy => "browser_session_busy",
             Self::InvalidState => "browser_connection_state_invalid",
             Self::Expired => "browser_handshake_expired",
             Self::ObservationExpired => "browser_observation_expired",
@@ -356,6 +358,24 @@ impl BrowserConnectionAdapter {
             return self.fail(BrowserAdapterError::InvalidBootstrap);
         };
         if response.desktop_available != Some(true) {
+            if response.desktop_available == Some(false)
+                && response.refusal_code == Some(BrowserAdapterError::HostBusy.code())
+            {
+                // Retryable busy is an exact protocol response from the original
+                // observer bootstrap, never a generic unavailable or malformed
+                // host. It cannot carry credentials or alter the chosen role.
+                if self.role != BootstrapRole::Observer
+                    || response.role != Some(BootstrapRole::Observer)
+                    || response.profile_id != Some(browser::WSS_PROFILE)
+                    || response.profile_version != Some(browser::PROFILE_VERSION)
+                    || response.transport_profile != Some(TRANSPORT.diagnostic_label())
+                    || response.nonce_hex.is_some()
+                    || response.expires_in_ms.is_some()
+                {
+                    return self.fail(BrowserAdapterError::InvalidBootstrap);
+                }
+                return self.fail(BrowserAdapterError::HostBusy);
+            }
             return self.fail(BrowserAdapterError::DesktopUnavailable);
         }
         if response.profile_id != Some(browser::WSS_PROFILE)

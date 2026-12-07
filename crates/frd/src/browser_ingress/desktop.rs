@@ -101,6 +101,12 @@ pub(super) struct Service {
     slot: Mutex<Slot>,
     closed: AtomicBool,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Availability {
+    Available,
+    Busy,
+    Unavailable,
+}
 #[derive(Default)]
 struct Slot {
     preparing: bool,
@@ -155,12 +161,19 @@ impl Service {
         }
         Ok(offer)
     }
-    pub(super) fn available(&self) -> bool {
-        !self.closed.load(Ordering::Acquire)
-            && self
-                .slot
-                .lock()
-                .is_ok_and(|s| !s.preparing && s.session.is_none())
+    pub(super) fn availability(&self) -> Availability {
+        let Ok(slot) = self.slot.lock() else {
+            return Availability::Unavailable;
+        };
+        if self.closed.load(Ordering::Acquire) {
+            Availability::Unavailable
+        } else if slot.preparing || slot.session.is_some() {
+            // The original reservation or retained cleanup still owns this
+            // slot. A retry may wait for it, but cannot release or replace it.
+            Availability::Busy
+        } else {
+            Availability::Available
+        }
     }
     fn reserve(&self) -> io::Result<Reservation<'_>> {
         let mut s = self.slot.lock().map_err(|_| failed())?;
@@ -872,16 +885,17 @@ mod tests {
     fn one_capture_preparation_slot_survives_refusal_and_stops_new_admission() {
         let calls = Arc::new(AtomicUsize::new(0));
         let service = Service::new(unavailable_factory(calls.clone()));
-        assert!(service.available());
+        assert_eq!(service.availability(), Availability::Available);
         let reservation = service.reserve().unwrap();
-        assert!(!service.available());
+        assert_eq!(service.availability(), Availability::Busy);
         assert!(service.reserve().is_err());
         drop(reservation);
-        assert!(service.available());
+        assert_eq!(service.availability(), Availability::Available);
         let reservation = service.reserve().unwrap();
         service.close();
+        assert_eq!(service.availability(), Availability::Unavailable);
         drop(reservation);
-        assert!(!service.available());
+        assert_eq!(service.availability(), Availability::Unavailable);
         assert!(service.reserve().is_err());
         assert_eq!(calls.load(Ordering::SeqCst), 0);
     }
@@ -982,6 +996,9 @@ mod tests {
                 "host.example.ts.net", 8443, HostBootId::from_raw(1), OsSessionId::from_raw(2),
                 fr_core::limits::ProtocolLimits::ABSOLUTE,
             )).with_desktop(unavailable_factory(calls.clone()));
+            // An unverified connection cannot learn even the transient
+            // availability of a registered service or obtain a retry hint.
+            let reservation = ingress.desktop.as_ref().unwrap().reserve().unwrap();
             let body = br#"{"role":"observer"}"#;
             let request = format!(
                 "POST /api/session/bootstrap HTTP/1.1\r\nHost: host.example.ts.net:8443\r\nOrigin: https://host.example.ts.net:8443\r\nSec-Fetch-Site: same-origin\r\nContent-Length: {}\r\n\r\n",
@@ -996,9 +1013,12 @@ mod tests {
             let response = String::from_utf8(bytes).unwrap();
             assert!(response.starts_with("HTTP/1.1 200"));
             assert!(response.contains("\"desktop_available\":false"));
+            assert!(response.contains("\"refusal_code\":\"browser_session_unavailable\""));
+            assert!(!response.contains("browser_session_busy"));
             assert!(!response.contains("\"nonce_hex\""));
             assert_eq!(calls.load(Ordering::SeqCst), 0);
             assert_eq!(ingress.policy.with_nonce_manager(|m| m.pending_count()).unwrap(), 0);
+            drop(reservation);
         });
     }
 

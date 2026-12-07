@@ -711,14 +711,16 @@ impl BrowserIngress {
         // still performs local observation admission before SessionOpened or
         // creating a capture child. No query string ever carries this secret.
         #[cfg(target_os = "linux")]
-        let available = role == BrowserSessionRole::Observer
-            && verified.is_some()
-            && self
-                .desktop
-                .as_ref()
-                .is_some_and(desktop::Service::available);
+        let availability = if role == BrowserSessionRole::Observer && verified.is_some() {
+            self.desktop.as_ref().map_or(
+                desktop::Availability::Unavailable,
+                desktop::Service::availability,
+            )
+        } else {
+            desktop::Availability::Unavailable
+        };
         #[cfg(target_os = "linux")]
-        let body = if available {
+        let body = if availability == desktop::Availability::Available {
             let peer = verified.ok_or_else(|| std::io::Error::other("missing browser peer"))?;
             peer.observe()
                 .map_err(|_| std::io::Error::other("browser peer unavailable"))?;
@@ -749,8 +751,13 @@ impl BrowserIngress {
                 browser::PROFILE_VERSION,
             )
         } else {
+            let refusal = if availability == desktop::Availability::Busy {
+                "browser_session_busy"
+            } else {
+                "browser_session_unavailable"
+            };
             format!(
-                "{{\"transport_profile\":\"{}\",\"profile_id\":{},\"profile_version\":{},\"role\":\"{role}\",\"desktop_available\":false,\"refusal_code\":\"browser_session_unavailable\"}}",
+                "{{\"transport_profile\":\"{}\",\"profile_id\":{},\"profile_version\":{},\"role\":\"{role}\",\"desktop_available\":false,\"refusal_code\":\"{refusal}\"}}",
                 self.transport_profile().diagnostic_label(),
                 browser::WSS_PROFILE,
                 browser::PROFILE_VERSION,

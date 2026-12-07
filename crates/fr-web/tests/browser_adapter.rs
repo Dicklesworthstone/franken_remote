@@ -776,3 +776,61 @@ fn supported_picture_selection_carries_the_original_ceiling_before_display_disco
     assert_eq!(adapter.snapshot().attempt, Some(attempt.get()));
     assert_no_authority(&adapter);
 }
+
+#[test]
+fn only_the_exact_observer_busy_response_is_retryable() {
+    let response = serde_json::json!({
+        "transport_profile": "wss_degraded_tcp_hol_dedicated",
+        "profile_id": 3,
+        "profile_version": 0,
+        "role": "observer",
+        "desktop_available": false,
+        "refusal_code": "browser_session_busy",
+    });
+    let mut adapter = BrowserConnectionAdapter::new();
+    let attempt = adapter.begin("observer", 1000).unwrap();
+    assert_eq!(
+        adapter.accept_bootstrap(attempt, &response.to_string(), 2000),
+        Err(Error::HostBusy)
+    );
+    assert_eq!(
+        adapter.snapshot().refusal_code,
+        Some("browser_session_busy")
+    );
+    assert_no_authority(&adapter);
+    assert_eq!(adapter.client_hello(attempt, 3000), Err(Error::Cancelled));
+
+    for (field, value) in [
+        ("role", serde_json::json!("controller")),
+        ("profile_id", serde_json::json!(1)),
+        ("profile_version", serde_json::json!(1)),
+        ("transport_profile", serde_json::json!("unknown")),
+        ("nonce_hex", serde_json::json!("a5".repeat(32))),
+        ("expires_in_ms", serde_json::json!(15_000)),
+    ] {
+        let mut invalid = response.clone();
+        invalid[field] = value;
+        let mut adapter = BrowserConnectionAdapter::new();
+        let attempt = adapter.begin("observer", 1000).unwrap();
+        assert_eq!(
+            adapter.accept_bootstrap(attempt, &invalid.to_string(), 2000),
+            Err(Error::InvalidBootstrap)
+        );
+        assert_no_authority(&adapter);
+    }
+
+    let mut adapter = BrowserConnectionAdapter::new();
+    let attempt = adapter.begin("controller", 1000).unwrap();
+    assert_eq!(
+        adapter.accept_bootstrap(attempt, &response.to_string(), 2000),
+        Err(Error::InvalidBootstrap)
+    );
+    let mut adapter = BrowserConnectionAdapter::new();
+    let attempt = adapter.begin("observer", 1000).unwrap();
+    let mut unavailable = response;
+    unavailable["refusal_code"] = serde_json::json!("browser_session_unavailable");
+    assert_eq!(
+        adapter.accept_bootstrap(attempt, &unavailable.to_string(), 2000),
+        Err(Error::DesktopUnavailable)
+    );
+}
