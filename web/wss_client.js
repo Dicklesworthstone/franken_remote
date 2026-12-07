@@ -78,6 +78,10 @@
             this.focused = true;
         }
 
+        get cleanupPending() { return this.retiredAttempt !== null; }
+
+        retryCleanup() { this._cleanupAttempt(this.retiredAttempt, true); }
+
         _owns(attempt) {
             return attempt !== null && this.connectionAttempt === attempt && !this.closed;
         }
@@ -762,6 +766,7 @@
                 && (!attempt.audio || attempt.audio.closed) && attempt.canvasCleared
                 && attempt.sockets.size === 0 && this.retiredAttempt === attempt) {
                 this.retiredAttempt = null;
+                this.callbacks.onCleanupComplete?.();
             }
         }
 
@@ -807,7 +812,7 @@
             this.audioSocket = null;
             this.closed = true;
             if (!attempt) {
-                this._cleanupAttempt(this.retiredAttempt, true);
+                this.retryCleanup();
                 return;
             }
             // Publish the original cleanup owner before any native or abort

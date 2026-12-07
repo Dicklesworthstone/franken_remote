@@ -37,6 +37,7 @@
     const elDisplayOptions = element("display-options");
     let connectionAttempt = null;
     let displayProjection = null;
+    let client = null;
     let connecting = false;
     let viewing = false;
     const viewport = new global.FrankenCursor.Viewport(elCanvas, (state) => {
@@ -71,7 +72,7 @@
         if (result === "closing") btnAudioProbe.disabled = true;
     }) : null;
     btnAudioProbe.addEventListener("click", () => {
-        if (!audioProbe || connecting || document.hidden || probe?.busy) return;
+        if (!audioProbe || viewerBusy() || document.hidden || probe?.busy) return;
         if (audioProbe.busy) audioProbe.cancel();
         else audioProbe.start();
     });
@@ -121,7 +122,7 @@
     }
 
     btnProbe.addEventListener("click", () => {
-        if (connecting || !probe || probe.busy || audioProbe?.busy) return;
+        if (viewerBusy() || document.hidden || !probe || probe.busy || audioProbe?.busy) return;
         element("probe-panel").classList.remove("hidden");
         probe.start();
     });
@@ -132,13 +133,17 @@
         el.className = "badge " + style;
     }
 
+    function viewerBusy() { return connecting || !!client?.cleanupPending; }
+
     function buttons() {
-        btnConnect.disabled = connecting || !!audioProbe?.busy;
+        const occupied = viewerBusy();
+        btnConnect.disabled = occupied || !!probe?.busy || !!audioProbe?.busy;
         wantAudio.disabled = connecting;
         videoSize.disabled = connecting;
-        btnProbe.disabled = connecting || !probe || probe.busy || !!audioProbe?.busy;
-        btnAudioProbe.disabled = connecting || !audioProbe || !!probe?.busy;
-        btnDisconnect.disabled = !connecting;
+        btnProbe.disabled = occupied || !probe || probe.busy || !!audioProbe?.busy;
+        btnAudioProbe.disabled = occupied || !audioProbe || !!probe?.busy;
+        btnDisconnect.disabled = !occupied;
+        btnDisconnect.textContent = !connecting && occupied ? "Retry viewer cleanup" : "Disconnect";
         // This host profile grants desktop observation only; input authority
         // is never inferred from decoder or transport readiness.
         btnReqControl.disabled = true;
@@ -295,8 +300,9 @@
         if (layoutChanged) viewport.update(original, viewing);
     }
 
-    const client = new global.FrankenWss.FrankenWssClient({
+    client = new global.FrankenWss.FrankenWssClient({
         onState: project,
+        onCleanupComplete: buttons,
         onAudioState: (state, changeGain) => {
             const messages = {
                 browser_audio_unavailable: "This browser has no supported Opus playback path.",
@@ -347,15 +353,13 @@
     }
 
     btnConnect.addEventListener("click", async () => {
-        if (connecting) return;
+        if (viewerBusy() || probe?.busy || audioProbe?.busy) return;
         let requestedPicture;
         try { requestedPicture = selectedPicture(); }
         catch (error) {
             videoSizeStatus.textContent = error.message;
             return;
         }
-        if (probe) probe.cancel();
-        audioProbe?.cancel();
         const attempt = { picture: requestedPicture };
         connectionAttempt = attempt;
         viewport.begin(attempt);
@@ -374,7 +378,10 @@
         }
     });
 
-    btnDisconnect.addEventListener("click", () => closeConnection("user_requested"));
+    btnDisconnect.addEventListener("click", () => {
+        if (!connecting && client.cleanupPending) client.retryCleanup();
+        else if (connecting) closeConnection("user_requested");
+    });
     stopAudio.addEventListener("click", () => client.stopAudio());
     muteAudio.addEventListener("click", () => {
         if (setGain?.(muted ? volumePercent / 100 : 0)) {

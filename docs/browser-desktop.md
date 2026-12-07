@@ -293,6 +293,11 @@ confirmed decoder cleanup can free its Rust owner while transport cleanup is
 pending, and confirmed socket closure cannot bypass outstanding media cleanup.
 Late callbacks acknowledge only their own original resources.
 
+Local video and tone tests share the viewer's browser media resources. Finish
+or cancel the current test before connecting. After disconnecting, the page
+enables the tests and Connect when disposal completes. If disposal needs
+another attempt, **Retry viewer cleanup** retries the original resources.
+
 When the original observation ends, the browser also clears its original
 desktop canvas before waiting for native socket or decoder cleanup. This
 applies to explicit disconnect and terminal host/lifecycle/refusal paths.

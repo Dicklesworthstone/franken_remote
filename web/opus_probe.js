@@ -139,6 +139,8 @@
                     run.source = null;
                 }
                 if (run.context && run.context.state !== "closed") await run.context.close();
+                if ((run.context && run.context.state !== "closed") ||
+                    (run.decoder && run.decoder.state !== "closed")) throw new Error("audio resources retained");
                 this.run = null;
                 this.report(run.result);
             } catch {
