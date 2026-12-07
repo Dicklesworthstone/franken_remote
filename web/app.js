@@ -16,6 +16,10 @@
     const btnFullscreen = element("btn-fullscreen");
     const btnFit = element("btn-fit");
     const btnPixels = element("btn-pixels");
+    const scaleButtons = [
+        [btnFit, "fit"], [btnPixels, "pixels"],
+        [element("btn-zoom2"), "zoom2"], [element("btn-zoom4"), "zoom4"],
+    ];
     const viewNotice = element("view-notice");
     let viewState = { ready: false, mode: "fit" };
     const btnDisconnect = element("btn-disconnect");
@@ -178,14 +182,17 @@
     function viewButtons() {
         const scaled = picture && (picture.width !== picture.display_width || picture.height !== picture.display_height);
         btnPixels.textContent = scaled ? "Picture pixels" : "Actual pixels";
-        btnFit.disabled = btnPixels.disabled = !viewState.ready;
-        btnFit.setAttribute("aria-pressed", String(viewState.mode === "fit"));
-        btnPixels.setAttribute("aria-pressed", String(viewState.mode === "pixels"));
+        for (const [button, mode] of scaleButtons) {
+            button.disabled = !viewState.ready;
+            button.setAttribute("aria-pressed", String(viewState.mode === mode));
+        }
         btnFullscreen.disabled = !viewState.ready || !viewState.fullscreenAvailable || viewState.fullscreenPending;
         btnFullscreen.textContent = viewState.fullscreen ? "Exit fullscreen" : "Fullscreen";
         viewNotice.textContent = viewState.fullscreenFailed
             ? "Fullscreen was not accepted. You can continue in this window."
             : !viewState.ready ? "Connect to view the desktop."
+                : viewState.mode === "zoom2" || viewState.mode === "zoom4"
+                    ? "Magnifying received picture pixels." + (viewState.pannable ? " Drag, scroll, or use arrow keys to pan." : "")
                 : viewState.pannable ? "Drag, scroll, or use arrow keys to pan. Ctrl/Cmd+wheel stays with your browser."
                     : viewState.mode === "pixels" ? scaled
                         ? "One video pixel per screen pixel. Connect with Native resolution for the full desktop detail."
@@ -384,8 +391,9 @@
         } else volume.value = String(volumePercent);
     });
     videoSize.addEventListener("change", () => { if (!connecting) pictureSize(); });
-    btnFit.addEventListener("click", () => viewport.setMode("fit"));
-    btnPixels.addEventListener("click", () => viewport.setMode("pixels"));
+    for (const [button, mode] of scaleButtons) {
+        button.addEventListener("click", () => viewport.setMode(mode));
+    }
     btnFullscreen.addEventListener("click", () => viewport.toggleFullscreen());
 
     client.lifecycle(document.hidden ? "hidden" : "visible");

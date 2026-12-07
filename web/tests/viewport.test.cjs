@@ -28,6 +28,41 @@ test("Fit preserves the full display aspect and native-pixel mode leaves the dec
     f.viewport.dispose();
 });
 
+test("Integer magnification keeps the inspected source center across zoom and monitor changes", () => {
+    const f = surfaceFixture({ ratio: 1.25 });
+    assert.equal(f.viewport.setMode("zoom2"), false);
+    f.ready();
+    f.viewport.setMode("pixels");
+    f.viewport.pan(100, 50);
+    const { centerX, centerY } = f.viewport;
+    for (const [mode, factor] of [["zoom2", 2], ["zoom4", 4], ["pixels", 1]]) {
+        down(f);
+        assert.equal(f.viewport.setMode(mode), true);
+        assert.equal(f.viewport.drag, null);
+        const v = f.viewport.layout;
+        near(v.imageWidth, f.canvas.width * factor / 1.25);
+        near(v.imageHeight, f.canvas.height * factor / 1.25);
+        near((v.panX + v.width / 2) / v.imageWidth, centerX);
+        near((v.panY + v.height / 2) / v.imageHeight, centerY);
+        assert.equal(f.canvas.style.imageRendering, "pixelated");
+    }
+    f.viewport.setMode("zoom4");
+    f.window.devicePixelRatio = 2;
+    f.event(f.queries.at(-1), "change");
+    near(f.viewport.layout.imageWidth, 7680);
+    f.event(f.canvas, "keydown", { key: "End" });
+    near(f.viewport.layout.panX, f.viewport.layout.maxX);
+    near(f.viewport.layout.panY, f.viewport.layout.maxY);
+    for (const mode of ["zoom8", "constructor", "__proto__"]) {
+        assert.equal(f.viewport.setMode(mode), false);
+    }
+    f.viewport.end(f.owner);
+    f.viewport.begin({});
+    assert.equal(f.viewport.mode, "fit");
+    assert.deepEqual(f.backingWrites, []);
+    f.viewport.dispose();
+});
+
 test("Fit does not enlarge a smaller display and correctly fits portrait desktops", () => {
     const f = surfaceFixture({ sourceWidth: 640, sourceHeight: 480, ratio: 2 });
     f.ready();
@@ -336,6 +371,12 @@ test("Production application wires view controls to the original observer and fu
     assert.equal(button("btn-pixels").getAttribute("aria-pressed"), "true");
     near(parseFloat(f.canvas.style.width), 1920);
     assert.equal(f.canvas.width, 3840);
+    f.event(button("btn-zoom4"), "click");
+    assert.equal(button("btn-zoom4").getAttribute("aria-pressed"), "true");
+    assert.equal(button("btn-pixels").getAttribute("aria-pressed"), "false");
+    near(parseFloat(f.canvas.style.width), 7680);
+    f.event(button("btn-zoom2"), "click");
+    near(parseFloat(f.canvas.style.width), 3840);
     f.event(button("btn-fullscreen"), "click");
     assert.equal(f.requests[0].element, f.root);
     f.requests[0].resolve(); await turn();

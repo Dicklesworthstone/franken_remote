@@ -6,6 +6,7 @@
     // A local CSS projection of the original decoded canvas. This owner never
     // accepts VideoFrames, resizes a backing store, or emits input/freshness
     // receipts. Native pixels refer to the browser's current device pixel ratio.
+    const pixelScales = new Map([["pixels", 1], ["zoom2", 2], ["zoom4", 4]]);
     class Viewport {
         constructor(canvas, changed = () => {}, fullscreenSurface = canvas.parentElement) {
             this.canvas = canvas;
@@ -104,7 +105,7 @@
             return true;
         }
         setMode(mode) {
-            if (!this._usable() || (mode !== "fit" && mode !== "pixels")) return false;
+            if (!this._usable() || (mode !== "fit" && !pixelScales.has(mode))) return false;
             this._releaseDrag();
             this.mode = mode;
             this.refresh();
@@ -113,7 +114,7 @@
         snapshot() {
             return {
                 ready: this._usable(), mode: this.mode,
-                pannable: this._usable() && this.mode === "pixels"
+                pannable: this._usable() && this.mode !== "fit"
                     && !!this.layout && (this.layout.maxX > 0 || this.layout.maxY > 0),
                 fullscreen: this.document.fullscreenElement === this.fullscreenSurface,
                 fullscreenAvailable: typeof this.fullscreenSurface.requestFullscreen === "function"
@@ -161,8 +162,9 @@
                     return;
                 }
                 const old = this.layout;
-                const scale = this.mode === "pixels" ? 1 / ratio
-                    : Math.min(1 / ratio, availableWidth / width, availableHeight / height);
+                const scale = this.mode === "fit"
+                    ? Math.min(1 / ratio, availableWidth / width, availableHeight / height)
+                    : pixelScales.get(this.mode) / ratio;
                 const imageWidth = width * scale, imageHeight = height * scale;
                 if (![scale, imageWidth, imageHeight].every((value) => Number.isFinite(value) && value > 0)) {
                     this._releaseDrag();
@@ -176,7 +178,7 @@
                 const panY = clamp(this.centerY * imageHeight - availableHeight / 2, maxY);
                 let left = maxX ? -panX : (availableWidth - imageWidth) / 2;
                 let top = maxY ? -panY : (availableHeight - imageHeight) / 2;
-                if (this.mode === "pixels") {
+                if (this.mode !== "fit") {
                     // Keep the bitmap origin on the browser's device-pixel grid.
                     // The enclosing surface clips a possible subpixel edge.
                     const rect = this.surface.getBoundingClientRect();
@@ -200,7 +202,7 @@
                     position: "absolute", maxWidth: "none", maxHeight: "none",
                     width: imageWidth + "px", height: imageHeight + "px",
                     left: left + "px", top: top + "px",
-                    imageRendering: this.mode === "pixels" ? "pixelated" : "auto",
+                    imageRendering: this.mode === "fit" ? "auto" : "pixelated",
                     cursor: this.snapshot().pannable ? (this.drag ? "grabbing" : "grab") : "",
                     touchAction: this.snapshot().pannable ? "pinch-zoom" : "auto",
                 };
@@ -218,7 +220,7 @@
             }
         }
         pan(dx, dy) {
-            if (!this._usable() || this.mode !== "pixels" || !this.layout
+            if (!this._usable() || this.mode === "fit" || !this.layout
                 || !Number.isFinite(dx) || !Number.isFinite(dy)) return false;
             const view = this.layout;
             const x = Math.max(0, Math.min(view.maxX, view.panX + dx));

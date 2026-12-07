@@ -138,7 +138,11 @@ aspect ratio preserved and does not enlarge a smaller desktop beyond its
 received browser-device-pixel size. **Actual pixels** (or **Picture pixels**
 for a reduced picture) maps each decoded video pixel to one browser device
 pixel at the current device pixel ratio. Browser
-pinch zoom remains a separate, local browser operation.
+pinch zoom remains a separate, local browser operation. Choose **2×** or **4×**
+to magnify each received picture pixel to a square of two or four device
+pixels per side. The viewer keeps your inspected position when switching
+scales, and the confirmed cursor follows the magnified image. You can pan
+at either magnification. A new connection starts in Fit.
 
 When the desktop is larger than the available view, drag the image, scroll, or
 focus the image and use the arrow keys to pan. Shift+scroll pans horizontally;

@@ -115,7 +115,7 @@ function surfaceFixture({ sourceWidth = 3840, sourceHeight = 2160, width = 1200,
     });
     const controls = new Element("view-controls");
     root.appendChild(controls);
-    for (const id of ["btn-fit", "btn-pixels", "btn-fullscreen", "view-notice"]) controls.appendChild(new Element(id, "button"));
+    for (const id of ["btn-fit", "btn-pixels", "btn-zoom2", "btn-zoom4", "btn-fullscreen", "view-notice"]) controls.appendChild(new Element(id, "button"));
     document.getElementById = (id) => elements.get(id) || new Element(id);
     document.createElement = (tag) => new Element("", tag);
     document.exitFullscreen = () => {
