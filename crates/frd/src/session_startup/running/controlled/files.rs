@@ -49,7 +49,7 @@ pub enum Cleanup {
 pub(super) struct Slot {
     used: bool,
     /// Retain the original choice after pending/active owners are retired.
-    folder_job: bool,
+    folder_job: Option<crate::native_files::JobRoot>,
     stopped: bool,
     pending: Option<Pending>,
     receiver: Option<HostReceiver>,

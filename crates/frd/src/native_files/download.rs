@@ -101,6 +101,12 @@ impl HostSelection {
             SelectionKind::Sync(config) => Ok(HostDownload::Sync(config)),
         }
     }
+    pub(crate) fn job_root(&self) -> Option<super::JobRoot> {
+        match self.lock().as_ref() {
+            Some(SelectionKind::Sync(source)) => Some(super::JobRoot::source(source)),
+            _ => None,
+        }
+    }
     fn lock(&self) -> MutexGuard<'_, Option<SelectionKind>> {
         self.0
             .lock()

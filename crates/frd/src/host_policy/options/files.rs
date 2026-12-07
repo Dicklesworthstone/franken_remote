@@ -54,16 +54,21 @@ impl RunOptions {
     fn validate_folder_sync(&self) -> Result<(), Error> {
         let directions =
             usize::from(self.sync_source.is_some()) + usize::from(self.sync_destination.is_some());
-        if directions > 1
-            || (directions == 1) != self.sync_job.is_some()
+        if (directions != 0) != self.sync_job.is_some()
+            || (directions == 2) != self.receive_sync_job.is_some()
+            || self
+                .receive_sync_job
+                .is_some_and(|job| job == 0 || Some(job) == self.sync_job)
             || (directions == 0
                 && self.sync_job_mode == fr_wire::sync_job_state::JobMode::Recursive)
+            || (directions != 2
+                && self.receive_sync_job_mode == fr_wire::sync_job_state::JobMode::Recursive)
         {
             return Err(Error::InvalidArgument);
         }
-        let Some(source) = self.sync_source.as_ref().or(self.sync_destination.as_ref()) else {
+        if directions == 0 {
             return Ok(());
-        };
+        }
         if self.sync_destination.is_some()
             && (self.files.is_some() || self.files_conflict != Some(ConflictPolicy::KeepBoth))
         {
@@ -75,11 +80,17 @@ impl RunOptions {
             || self.input_agent.is_none()
             || (self.sync_source.is_some()
                 && (!self.send.is_empty() || self.send_control.is_some()))
-            || !source.is_absolute()
-            || source.as_os_str().len() > 4096
-            || source
-                .components()
-                .any(|part| part == std::path::Component::ParentDir)
+            || self
+                .sync_source
+                .iter()
+                .chain(self.sync_destination.iter())
+                .any(|path| {
+                    !path.is_absolute()
+                        || path.as_os_str().len() > 4096
+                        || path
+                            .components()
+                            .any(|part| part == std::path::Component::ParentDir)
+                })
         {
             return Err(Error::InvalidArgument);
         }
@@ -122,9 +133,14 @@ impl RunOptions {
         };
         let directory = Directory::open(path, limits)?.with_conflict_policy(conflict);
         if self.sync_destination.is_some() {
-            let job_id = self.sync_job.ok_or(DirectoryRefusal::Limits)?;
+            let (job_id, mode) = if self.sync_source.is_some() {
+                (self.receive_sync_job, self.receive_sync_job_mode)
+            } else {
+                (self.sync_job, self.sync_job_mode)
+            };
+            let job_id = job_id.ok_or(DirectoryRefusal::Limits)?;
             directory
-                .with_sync_job_mode(job_id, self.sync_job_mode)
+                .with_sync_job_mode(job_id, mode)
                 .map(Some)
                 .map_err(|_| DirectoryRefusal::Limits)
         } else {

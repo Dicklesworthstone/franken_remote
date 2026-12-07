@@ -276,7 +276,7 @@ fn native_file_registration_keeps_one_job_and_each_independent_ordinary_choice()
 }
 
 #[test]
-fn native_file_registration_refuses_two_jobs_even_after_the_first_is_retired() {
+fn native_file_registration_admits_two_jobs_but_never_reopens_retired_consent() {
     for download_first in [false, true] {
         for retire in [false, true] {
             let source = Disk::new();
@@ -292,15 +292,57 @@ fn native_file_registration_refuses_two_jobs_even_after_the_first_is_retired() {
                 if retire {
                     lane.without_control();
                 }
+                let result = lane.add_folder_upload(upload, SendControl::new());
                 assert_eq!(
-                    lane.add_folder_upload(upload, SendControl::new()),
-                    Err(Absence::Unavailable)
+                    result,
+                    if retire {
+                        Err(Absence::Unavailable)
+                    } else {
+                        Ok(())
+                    }
                 );
             } else {
                 lane.add_folder_upload(upload, SendControl::new()).unwrap();
                 if retire {
                     lane.without_control();
                 }
+                let result = lane.add_receive(receive, ReceiveControl::new());
+                assert_eq!(
+                    result,
+                    if retire {
+                        Err(Absence::Unavailable)
+                    } else {
+                        Ok(())
+                    }
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn native_file_registration_refuses_shared_roots_or_ids_in_both_orders() {
+    for download_first in [false, true] {
+        for same_root in [false, true] {
+            let source = Disk::new();
+            let destination = Disk::new();
+            let root = if same_root { &source.0 } else { &destination.0 };
+            let directory = Directory::open(root, Limits::default())
+                .unwrap()
+                .with_conflict_policy(ConflictPolicy::KeepBoth);
+            let mut lane = Lane::default();
+            let upload = SourceConfig::open(&source.0, 41).unwrap();
+            let receive = ReceiveRequest::new(&directory)
+                .with_sync_job(if same_root { 42 } else { 41 })
+                .unwrap();
+            if download_first {
+                lane.add_receive(receive, ReceiveControl::new()).unwrap();
+                assert_eq!(
+                    lane.add_folder_upload(upload, SendControl::new()),
+                    Err(Absence::Unavailable)
+                );
+            } else {
+                lane.add_folder_upload(upload, SendControl::new()).unwrap();
                 assert_eq!(
                     lane.add_receive(receive, ReceiveControl::new()),
                     Err(Absence::Unavailable)
@@ -308,4 +350,84 @@ fn native_file_registration_refuses_two_jobs_even_after_the_first_is_retired() {
             }
         }
     }
+}
+
+#[test]
+fn host_registration_pairs_disjoint_jobs_and_preserves_refused_consent() {
+    use crate::native_files::{HostDownload, HostSelection};
+    use crate::session_startup::running::streaming::files::Lane as HostLane;
+
+    for download_first in [false, true] {
+        for overlap in [false, true] {
+            let source = Disk::new();
+            let destination = Disk::new();
+            let root = if overlap { &source.0 } else { &destination.0 };
+            let directory = Directory::open(root, Limits::default())
+                .unwrap()
+                .with_conflict_policy(ConflictPolicy::KeepBoth)
+                .with_sync_job(41)
+                .unwrap();
+            let mut lane = HostLane::default();
+            if download_first {
+                lane.add_host_download(HostDownload::Sync(
+                    SourceConfig::open(&source.0, 42).unwrap(),
+                ))
+                .unwrap();
+                let result = lane.add_upload(&directory);
+                assert_eq!(
+                    result,
+                    if overlap {
+                        Err(Absence::Unavailable)
+                    } else {
+                        Ok(())
+                    }
+                );
+                assert_eq!(
+                    directory.sync_job_id(),
+                    if overlap { Some(41) } else { None }
+                );
+            } else {
+                lane.add_upload(&directory).unwrap();
+                let selected = HostSelection::sync(&source.0, 42).unwrap();
+                let retained = selected.clone();
+                let result = lane.check_download(&selected);
+                assert_eq!(
+                    result,
+                    if overlap {
+                        Err(Absence::Unavailable)
+                    } else {
+                        Ok(())
+                    }
+                );
+                assert!(selected.is_available() && retained.is_available());
+                if !overlap {
+                    lane.add_host_download(HostDownload::Sync(
+                        SourceConfig::open(&source.0, 42).unwrap(),
+                    ))
+                    .unwrap();
+                    assert!(lane.has_upload() && lane.has_download());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn closed_native_registration_preserves_new_source_choices() {
+    use crate::native_files::{HostSelection, UploadSelection};
+    use crate::session_startup::running::streaming::files::Lane as HostLane;
+    let source = Disk::new();
+    let mut viewer = Lane::default();
+    viewer.without_control();
+    let selected = UploadSelection::folder_job(&source.0, 41).unwrap();
+    assert_eq!(
+        viewer.check_folder_upload(&selected.job_root().unwrap()),
+        Err(Absence::Unavailable)
+    );
+    assert!(selected.is_available());
+    let mut host = HostLane::default();
+    host.close();
+    let selected = HostSelection::sync(&source.0, 42).unwrap();
+    assert_eq!(host.check_download(&selected), Err(Absence::Unavailable));
+    assert!(selected.is_available());
 }

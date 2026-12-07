@@ -441,3 +441,144 @@ fn tree_jobs_require_a_single_explicit_host_scope_in_either_direction() {
         assert!(parse(&args).is_err());
     }
 }
+
+#[test]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn dual_folder_jobs_keep_independent_ids_and_modes() {
+    use fr_wire::sync_job_state::JobMode;
+    for source in ["--sync-job", "--sync-tree-job"] {
+        for destination in ["--receive-sync-job", "--receive-sync-tree-job"] {
+            let options = parse(&[
+                "--once",
+                "--input-agent",
+                "/local/agent",
+                "--sync-source",
+                "/local/source",
+                source,
+                "41",
+                "--sync-destination",
+                "/local/destination",
+                destination,
+                "42",
+                "--files-conflict",
+                "keep-both",
+            ])
+            .unwrap();
+            assert_eq!(options.sync_job, Some(41));
+            assert_eq!(options.receive_sync_job, Some(42));
+            assert_eq!(
+                options.sync_job_mode,
+                JobMode::from_recursive(source == "--sync-tree-job")
+            );
+            assert_eq!(
+                options.receive_sync_job_mode,
+                JobMode::from_recursive(destination == "--receive-sync-tree-job")
+            );
+            assert_eq!(options.sync_source, Some(PathBuf::from("/local/source")));
+            assert_eq!(
+                options.sync_destination,
+                Some(PathBuf::from("/local/destination"))
+            );
+            assert!(options.files.is_none() && options.send.is_empty());
+            assert!(options.send_control.is_none());
+        }
+    }
+}
+
+#[test]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn dual_folder_jobs_refuse_ambiguous_or_missing_receive_consent() {
+    for extra in [
+        vec![],
+        vec!["--receive-sync-job", "41"],
+        vec!["--receive-sync-tree-job", "41"],
+        vec!["--receive-sync-job", "0"],
+        vec!["--receive-sync-job"],
+        vec!["--receive-sync-job", "42", "--receive-sync-job", "43"],
+        vec!["--receive-sync-job", "42", "--receive-sync-tree-job", "42"],
+        vec!["--receive-sync-job", "42", "--send", "/local/selected"],
+        vec!["--receive-sync-job", "42", "--send-control", "desk"],
+        vec!["--receive-sync-job", "42", "--files", "/local/other"],
+    ] {
+        let mut args = vec![
+            "--once",
+            "--input-agent",
+            "/local/agent",
+            "--sync-source",
+            "/local/source",
+            "--sync-job",
+            "41",
+            "--sync-destination",
+            "/local/destination",
+            "--files-conflict",
+            "keep-both",
+        ];
+        args.extend(extra);
+        assert!(parse(&args).is_err(), "{args:?}");
+    }
+    for selector in ["--receive-sync-job", "--receive-sync-tree-job"] {
+        for direction in [None, Some("--sync-source"), Some("--sync-destination")] {
+            let mut args = vec!["--once", "--input-agent", "/local/agent"];
+            if let Some(direction) = direction {
+                args.extend([direction, "/local/folder", "--sync-job", "41"]);
+                if direction == "--sync-destination" {
+                    args.extend(["--files-conflict", "keep-both"]);
+                }
+            }
+            args.extend([selector, "42"]);
+            assert!(parse(&args).is_err(), "{args:?}");
+        }
+    }
+}
+
+#[test]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn dual_folder_jobs_recheck_both_roots_and_original_control_scope() {
+    use fr_wire::sync_job_state::JobMode;
+    let configured = || RunOptions {
+        once: true,
+        input_agent: Some(PathBuf::from("/local/agent")),
+        sync_source: Some(PathBuf::from("/local/source")),
+        sync_job: Some(41),
+        sync_destination: Some(PathBuf::from("/local/destination")),
+        receive_sync_job: Some(42),
+        files_conflict: Some(super::ConflictPolicy::KeepBoth),
+        ..RunOptions::default()
+    };
+    assert!(configured().validate_file_send().is_ok());
+    for path in [
+        PathBuf::from("relative"),
+        PathBuf::from("/local/../folder"),
+        PathBuf::from(format!("/{}", "a".repeat(4096))),
+    ] {
+        let mut options = configured();
+        options.sync_source = Some(path.clone());
+        assert!(options.validate_file_send().is_err());
+        let mut options = configured();
+        options.sync_destination = Some(path);
+        assert!(options.validate_file_send().is_err());
+        assert!(options.open_files().is_err());
+    }
+    let mut options = configured();
+    options.once = false;
+    assert!(options.validate_file_send().is_err());
+    options.once = true;
+    options.input_agent = None;
+    assert!(options.validate_file_send().is_err());
+    options.input_agent = Some(PathBuf::from("/local/agent"));
+    options.files_conflict = None;
+    assert!(options.validate_file_send().is_err());
+    options.files_conflict = Some(super::ConflictPolicy::KeepBoth);
+    options.receive_sync_job = Some(41);
+    assert!(options.validate_file_send().is_err());
+    options.receive_sync_job = Some(0);
+    assert!(options.validate_file_send().is_err());
+    options.receive_sync_job = None;
+    assert!(options.validate_file_send().is_err());
+    options.sync_destination = None;
+    options.files_conflict = None;
+    options.receive_sync_job_mode = JobMode::Recursive;
+    assert!(options.validate_file_send().is_err());
+    options.receive_sync_job_mode = JobMode::Flat;
+    assert!(options.validate_file_send().is_ok());
+}

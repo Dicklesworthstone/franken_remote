@@ -308,3 +308,95 @@ fn reverse_folder_destination_reaches_the_original_pinned_keep_both_owner() {
     );
     assert!(directory.with_sync_job(42).is_err());
 }
+
+#[test]
+fn dual_folder_configuration_pins_independent_job_ids_and_modes() {
+    use crate::native_files::HostSelection;
+    use fr_wire::sync_job_state::JobMode;
+    let source = Scratch::new();
+    let destination = Scratch::new();
+    for source_flag in ["--sync-job", "--sync-tree-job"] {
+        for destination_flag in ["--receive-sync-job", "--receive-sync-tree-job"] {
+            let options = parse(&[
+                "--once",
+                "--input-agent",
+                "/local/agent",
+                "--sync-source",
+                source.0.to_str().unwrap(),
+                source_flag,
+                "41",
+                "--sync-destination",
+                destination.0.to_str().unwrap(),
+                destination_flag,
+                "42",
+                "--files-conflict",
+                "keep-both",
+            ])
+            .unwrap();
+            let directory = options.open_files().unwrap().unwrap();
+            let selected = HostSelection::sync_mode(
+                options.sync_source.as_deref().unwrap(),
+                options.sync_job.unwrap(),
+                options.sync_job_mode,
+            )
+            .unwrap();
+            assert_eq!(directory.sync_job_id(), Some(42));
+            assert_eq!(
+                directory.sync_job_mode(),
+                Some(JobMode::from_recursive(
+                    destination_flag == "--receive-sync-tree-job"
+                ))
+            );
+            assert_eq!(selected.sync_job_id(), Some(41));
+            assert_eq!(
+                selected.sync_job_mode(),
+                Some(JobMode::from_recursive(source_flag == "--sync-tree-job"))
+            );
+            selected.check_destination(&directory).unwrap();
+            assert!(selected.is_available());
+            assert_eq!(directory.sync_job_id(), Some(42));
+            assert_eq!(
+                directory.configuration().directory.conflict_policy(),
+                ConflictPolicy::KeepBoth
+            );
+        }
+    }
+}
+
+#[test]
+fn dual_folder_startup_refuses_equal_or_nested_pinned_roots() {
+    use crate::native_files::HostSelection;
+    let outer = Scratch::new();
+    let inner = outer.0.join("nested");
+    fs::create_dir(&inner).unwrap();
+    fs::set_permissions(&inner, fs::Permissions::from_mode(0o700)).unwrap();
+    for (source, destination) in [(&outer.0, &outer.0), (&outer.0, &inner), (&inner, &outer.0)] {
+        let options = parse(&[
+            "--once",
+            "--input-agent",
+            "/local/agent",
+            "--sync-source",
+            source.to_str().unwrap(),
+            "--sync-tree-job",
+            "41",
+            "--sync-destination",
+            destination.to_str().unwrap(),
+            "--receive-sync-tree-job",
+            "42",
+            "--files-conflict",
+            "keep-both",
+        ])
+        .unwrap();
+        let directory = options.open_files().unwrap().unwrap();
+        let selected = HostSelection::sync_mode(
+            options.sync_source.as_deref().unwrap(),
+            options.sync_job.unwrap(),
+            options.sync_job_mode,
+        )
+        .unwrap();
+        assert!(selected.check_destination(&directory).is_err());
+        assert!(selected.is_available());
+        assert_eq!(directory.sync_job_id(), Some(42));
+        assert_eq!(fs::read_dir(&inner).unwrap().count(), 0);
+    }
+}

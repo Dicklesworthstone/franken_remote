@@ -447,13 +447,16 @@ impl ControlledViewer {
         timeout: Duration,
     ) -> Result<(), Error> {
         let download = matches!(destination, Destination::Receive(_, _, _));
-        let folder_job = matches!(
-            destination,
-            Destination::Sync(_, _) | Destination::Receive(_, _, Some(_))
-        );
-        if folder_job && self.files.slot(!download).folder_job {
-            return Err(Error::Busy);
-        }
+        let folder_job = match &destination {
+            Destination::Sync(source, _) => Some(crate::native_files::JobRoot::source(source)),
+            Destination::Receive(configuration, _, Some(job)) => {
+                Some(crate::native_files::JobRoot::receive(
+                    job.status().state.job_id,
+                    &configuration.directory,
+                ))
+            }
+            _ => None,
+        };
         let duplex = fr_wire::files::duplex_selected(&self.session.opened.selection);
         let slot = self.files.slot(download);
         let other = self.files.slot(!download);
@@ -467,6 +470,9 @@ impl ControlledViewer {
         let lifetime = u64::try_from(timeout.as_micros()).map_err(|_| Error::Limits)?;
         if !(1..=2_000_000).contains(&lifetime) {
             return Err(Error::Limits);
+        }
+        if let (Some(root), Some(other)) = (&folder_job, &self.files.slot(!download).folder_job) {
+            root.pair(other).map_err(|_| Error::Busy)?;
         }
         let cx = &self.session.cx;
         let last = cx.timer_driver().ok_or(Error::Clock)?.now().as_nanos() / 1000;

@@ -27,10 +27,9 @@ impl ControlledViewer {
         if !mode.upload_selected(&self.session.opened.selection) {
             return Err(Error::WrongRole);
         }
-        // An ordinary download keeps its independent receive authority. Two
-        // standing jobs still require a separate reconciliation contract.
-        if self.files.download.folder_job {
-            return Err(Error::Busy);
+        let root = crate::native_files::JobRoot::source(source.as_ref().ok_or(Error::Limits)?);
+        if let Some(other) = &self.files.download.folder_job {
+            root.pair(other).map_err(|_| Error::Busy)?;
         }
         self.expect_file_drop(Permission::new(true), Policy::default(), timeout)?;
         // No await or I/O separates the original expectation from its source
@@ -38,7 +37,7 @@ impl ControlledViewer {
         let pending = self.files.upload.pending.as_mut().ok_or(Error::Closed)?;
         pending.destination =
             super::negotiation::Destination::Sync(source.take().ok_or(Error::Closed)?, control);
-        self.files.upload.folder_job = true;
+        self.files.upload.folder_job = Some(root);
         Ok(())
     }
     pub fn file_upload_sync_status(&self) -> Option<JobStatus> {

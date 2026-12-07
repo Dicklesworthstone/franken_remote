@@ -382,13 +382,12 @@ fn ordinary_upload_capability_cannot_enable_a_standing_job() {
 }
 
 #[test]
-fn native_duplex_refuses_two_standing_jobs_before_spending_source_or_attachment() {
+fn native_duplex_refuses_overlapping_job_roots_before_spending_source_or_attachment() {
     for download_first in [false, true] {
         run(|c, h| async move {
             let mut state =
                 Box::pin(setup_upload(&c, &h, ClipboardMode::FolderSyncJobsDuplex)).await;
             let source = Disk::new();
-            let dest = Disk::new();
             fs::write(source.0.join("selected"), b"explicit local source").unwrap();
             let mut selected = Some(SourceConfig::open(&source.0, 41).unwrap());
             let mut download_request = request(&state);
@@ -398,7 +397,7 @@ fn native_duplex_refuses_two_standing_jobs_before_spending_source_or_attachment(
                 state
                     .viewer
                     .expect_file_download_with_sync(
-                        destination(&dest),
+                        destination(&source),
                         crate::native_files::ReceiveControl::new(),
                         Some((42, fr_wire::sync_job_state::JobMode::Flat)),
                         Duration::from_secs(2),
@@ -423,7 +422,7 @@ fn native_duplex_refuses_two_standing_jobs_before_spending_source_or_attachment(
                 assert_eq!(
                     state
                         .host
-                        .offer_folder_upload(request(&state), destination(&dest), 41),
+                        .offer_folder_upload(request(&state), destination(&source), 41),
                     Err(crate::session_startup::FileReceiveError::AlreadyAttached)
                 );
                 assert!(state.viewer.file_receive_negotiating());
@@ -441,12 +440,12 @@ fn native_duplex_refuses_two_standing_jobs_before_spending_source_or_attachment(
                     .unwrap();
                 state
                     .host
-                    .offer_folder_upload(request(&state), destination(&dest), 41)
+                    .offer_folder_upload(request(&state), destination(&source), 41)
                     .unwrap();
                 assert!(selected.is_none());
                 assert_eq!(
                     state.viewer.expect_file_download_with_sync(
-                        destination(&dest),
+                        destination(&source),
                         crate::native_files::ReceiveControl::new(),
                         Some((42, fr_wire::sync_job_state::JobMode::Flat)),
                         Duration::from_secs(2),
@@ -465,7 +464,10 @@ fn native_duplex_refuses_two_standing_jobs_before_spending_source_or_attachment(
                 assert!(!state.viewer.file_receive_negotiating());
                 assert!(!state.host.file_send_negotiating());
             }
-            assert_eq!(fs::read_dir(&dest.0).unwrap().count(), 0);
+            assert_eq!(
+                fs::read(source.0.join("selected")).unwrap(),
+                b"explicit local source"
+            );
             state.viewer.close();
             state.host.close();
             assert!(state.driver.take().unwrap().await.handoff_safe());
@@ -565,4 +567,57 @@ fn cancelling_before_or_during_attachment_never_starts_a_source_or_ends_input() 
     }
 }
 
+#[test]
+fn retired_host_directions_refuse_new_jobs_without_an_attachment() {
+    for (retire_download, duplex) in [(false, true), (true, true), (true, false)] {
+        run(|c, h| async move {
+            let mode = if duplex {
+                ClipboardMode::FolderSyncJobsDuplex
+            } else {
+                ClipboardMode::FolderSyncUpload
+            };
+            let mut state = Box::pin(setup_upload(&c, &h, mode)).await;
+            let source = Disk::new();
+            let dest = Disk::new();
+            fs::write(source.0.join("selected"), b"never scanned").unwrap();
+            let original_binding = state.host.next_channel_binding().unwrap();
+            let original_lease = state.viewer.input.binding().lease;
+            if retire_download {
+                state.host.retire_file_download().unwrap();
+            } else {
+                state.host.retire_file_upload().unwrap();
+            }
+            let offered = if retire_download && duplex {
+                state
+                    .host
+                    .offer_folder_sync(request(&state), SourceConfig::open(&source.0, 42).unwrap())
+            } else {
+                state
+                    .host
+                    .offer_folder_upload(request(&state), destination(&dest), 41)
+            };
+            assert_eq!(
+                offered,
+                Err(crate::session_startup::FileReceiveError::AlreadyAttached)
+            );
+            assert!(!state.host.file_send_negotiating());
+            assert!(!state.host.file_receive_negotiating());
+            assert!(state.host.file_sync_status().is_none());
+            assert!(state.host.file_upload_sync_status().is_none());
+            assert_eq!(state.host.next_channel_binding().unwrap(), original_binding);
+            assert_eq!(state.viewer.input.binding().lease, original_lease);
+            assert!(!state.viewer.is_closed() && !state.host.control().is_stopped());
+            assert_eq!(fs::read_dir(&dest.0).unwrap().count(), 0);
+            assert_eq!(
+                fs::read(source.0.join("selected")).unwrap(),
+                b"never scanned"
+            );
+            state.viewer.close();
+            state.host.close();
+            assert!(state.driver.take().unwrap().await.handoff_safe());
+        });
+    }
+}
+
+mod dual_jobs;
 mod duplex;

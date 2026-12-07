@@ -249,17 +249,22 @@ impl ControlledHost {
         target: Target,
     ) -> Result<(), Error> {
         let download = matches!(target, Target::Send { .. });
-        let folder_job = matches!(
-            target,
-            Target::Receive(_, Some(_)) | Target::Send { sync: Some(_), .. }
-        );
-        // Each completed direction owns separate authority and cancellation.
-        // This slice combines one job with ordinary transfers, not two jobs.
-        if folder_job && self.files.slot(!download).folder_job {
-            return Err(Error::AlreadyAttached);
-        }
+        let folder_job = match &target {
+            Target::Receive(configuration, Some(job)) => {
+                Some(crate::native_files::JobRoot::receive(
+                    job.status().state.job_id,
+                    &configuration.directory,
+                ))
+            }
+            Target::Send {
+                sync: Some(source), ..
+            } => Some(crate::native_files::JobRoot::source(source)),
+            _ => None,
+        };
         let duplex = files::duplex_selected(&self.session.opened.selected);
-        if self.files.slot(download).used || (!duplex && self.files.slot(!download).used) {
+        let slot = self.files.slot(download);
+        let other = self.files.slot(!download);
+        if slot.used || slot.stopped || (!duplex && (other.used || other.stopped)) {
             return Err(Error::AlreadyAttached);
         }
         self.session.check().map_err(|_| Error::Closed)?;
@@ -286,6 +291,9 @@ impl ControlledHost {
         }
         if !target.permission().is_approved() {
             return Err(Error::PermissionRequired);
+        }
+        if let (Some(root), Some(other)) = (&folder_job, &self.files.slot(!download).folder_job) {
+            root.pair(other).map_err(|_| Error::AlreadyAttached)?;
         }
         let cx = &self.session.opened.cx;
         let last = cx.timer_driver().ok_or(Error::Clock)?.now().as_nanos() / 1000;

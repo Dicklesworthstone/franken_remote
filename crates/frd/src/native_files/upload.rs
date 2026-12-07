@@ -50,6 +50,9 @@ impl UploadSelection {
     pub(crate) fn take(&self) -> Result<SourceConfig, Absence> {
         self.lock().take().ok_or(Absence::Unavailable)
     }
+    pub(crate) fn job_root(&self) -> Option<super::JobRoot> {
+        self.lock().as_ref().map(super::JobRoot::source)
+    }
     fn lock(&self) -> MutexGuard<'_, Option<SourceConfig>> {
         self.0
             .lock()

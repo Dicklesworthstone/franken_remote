@@ -26,8 +26,10 @@ impl SourceRoot {
     }
 
     /// Inspect an independently consented receiving job without consuming or
-    /// installing either choice. Same IDs, same roots and either containment
-    /// direction are refused. No pathname is reopened and no content is read.
+    /// installing either choice. Same IDs, same roots and containment through
+    /// either descriptor's parent chain are refused. No pathname is reopened
+    /// and no content is read. Recursive scanning also rejects aliases of the
+    /// receiving root encountered beneath its source.
     pub fn check_destination(&self, id: u64, destination: &DropDirectory) -> Result<(), LiveError> {
         if id == 0 || id == self.id {
             return Err(LiveError::InvalidConfig);

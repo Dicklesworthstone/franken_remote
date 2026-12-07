@@ -43,31 +43,63 @@ pub(in crate::session_startup) struct Lane {
     selection: Option<SendRequest>,
     interactive: Option<Box<Sending>>,
     sync: Option<fr_files::sync::HostConfig>,
+    upload_root: Option<crate::native_files::JobRoot>,
+    download_root: Option<crate::native_files::JobRoot>,
+    closed: bool,
 }
 impl Lane {
     pub(in crate::session_startup) fn has_upload(&self) -> bool {
-        self.configuration.is_some()
+        self.configuration.is_some() || self.upload_root.is_some()
     }
     pub(in crate::session_startup) fn has_download(&self) -> bool {
-        self.selection.is_some() || self.interactive.is_some() || self.sync.is_some()
+        self.selection.is_some()
+            || self.interactive.is_some()
+            || self.sync.is_some()
+            || self.download_root.is_some()
     }
-    pub(in crate::session_startup) fn has_upload_job(&self) -> bool {
-        self.configuration
-            .as_ref()
-            .is_some_and(|(_, job)| job.is_some())
+    pub(in crate::session_startup) fn check_download(
+        &self,
+        selection: &crate::native_files::HostSelection,
+    ) -> Result<(), crate::native_files::Absence> {
+        if self.closed || self.has_download() {
+            return Err(crate::native_files::Absence::Unavailable);
+        }
+        if let (Some(root), Some(other)) = (selection.job_root(), &self.upload_root) {
+            root.check_pair(other)
+                .map_err(|_| crate::native_files::Absence::Unavailable)?;
+        }
+        Ok(())
     }
     pub(in crate::session_startup) fn add_upload(
         &mut self,
         directory: &Directory,
     ) -> Result<(), crate::native_files::Absence> {
+        if self.closed || self.has_upload() {
+            return Err(crate::native_files::Absence::Unavailable);
+        }
+        let configuration = directory.configuration();
+        let root = directory
+            .sync_job_id()
+            .map(|id| crate::native_files::JobRoot::receive(id, &configuration.directory));
+        if let (Some(root), Some(other)) = (&root, &self.download_root) {
+            root.pair(other)
+                .map_err(|_| crate::native_files::Absence::Unavailable)?;
+        }
         let job = directory.take_sync_job()?;
-        self.configuration = Some((directory.configuration(), job));
+        self.configuration = Some((configuration, job));
+        self.upload_root = root;
         Ok(())
     }
     pub(in crate::session_startup) fn add_download(&mut self, selection: SendRequest) {
         self.selection = Some(selection);
     }
-    pub(in crate::session_startup) fn add_host_download(&mut self, selected: HostDownload) {
+    pub(in crate::session_startup) fn add_host_download(
+        &mut self,
+        selected: HostDownload,
+    ) -> Result<(), crate::native_files::Absence> {
+        if self.closed || self.has_download() {
+            return Err(crate::native_files::Absence::Unavailable);
+        }
         match selected {
             HostDownload::Initial(selection) => self.add_download(selection),
             HostDownload::Interactive(intake) => {
@@ -75,10 +107,20 @@ impl Lane {
                 sending.set_intake(intake);
                 self.interactive = Some(Box::new(sending));
             }
-            HostDownload::Sync(config) => self.sync = Some(config),
+            HostDownload::Sync(config) => {
+                let root = crate::native_files::JobRoot::source(&config);
+                if let Some(other) = &self.upload_root {
+                    root.pair(other)
+                        .map_err(|_| crate::native_files::Absence::Unavailable)?;
+                }
+                self.download_root = Some(root);
+                self.sync = Some(config);
+            }
         }
+        Ok(())
     }
     pub(in crate::session_startup) fn close(&mut self) {
+        self.closed = true;
         self.selection = None;
         self.sync = None;
         if let Some(sending) = &mut self.interactive {

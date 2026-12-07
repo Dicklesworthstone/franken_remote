@@ -9,7 +9,8 @@ use crate::{
 fn interactive(h: &Cx) -> (HostLane, HostSendIntake) {
     let (selection, intake) = HostSelection::interactive();
     let mut lane = HostLane::default();
-    lane.add_host_download(selection.take(h.clone()).unwrap());
+    lane.add_host_download(selection.take(h.clone()).unwrap())
+        .unwrap();
     (lane, intake)
 }
 fn selected(source: &Disk, name: &str) -> crate::native_files::SendRequest {
@@ -244,7 +245,8 @@ fn closing_the_host_command_surface_retires_queued_selection_without_a_source_or
         let (selection, intake) = HostSelection::interactive();
         let retained_selector = selection.clone();
         let mut lane = HostLane::default();
-        lane.add_host_download(selection.take(h.clone()).unwrap());
+        lane.add_host_download(selection.take(h.clone()).unwrap())
+            .unwrap();
         let view = state.host_media.binding();
         let mut next = 740_000_u128;
         let mut tickets = || nonce(&mut next);

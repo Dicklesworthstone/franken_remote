@@ -21,12 +21,14 @@ pub(in crate::session_startup) struct Lane {
     send: Option<Box<Sending>>,
     folder_upload: Option<Box<upload::Lane>>,
     receive: Option<Box<download::Lane>>,
-    /// The original receive choice survives handoff and cancellation.
-    receive_job: bool,
+    /// Both pinned identities survive handoff, cancellation and cleanup.
+    upload_root: Option<crate::native_files::JobRoot>,
+    receive_root: Option<crate::native_files::JobRoot>,
+    closed: bool,
 }
 impl Lane {
     pub(in crate::session_startup) fn has_send(&self) -> bool {
-        self.send.is_some() || self.folder_upload.is_some()
+        self.send.is_some() || self.has_folder_upload()
     }
     pub(in crate::session_startup) fn has_folder_upload(&self) -> bool {
         self.folder_upload.is_some()
@@ -34,17 +36,37 @@ impl Lane {
     pub(in crate::session_startup) fn has_receive(&self) -> bool {
         self.receive.is_some()
     }
+    #[cfg(test)]
     pub(in crate::session_startup) fn has_receive_job(&self) -> bool {
-        self.receive_job
+        self.receive_root.is_some()
+    }
+    pub(in crate::session_startup) fn check_folder_upload(
+        &self,
+        source: &crate::native_files::JobRoot,
+    ) -> Result<(), Absence> {
+        if self.closed || self.has_send() {
+            return Err(Absence::Unavailable);
+        }
+        if let Some(destination) = &self.receive_root {
+            source
+                .check_pair(destination)
+                .map_err(|_| Absence::Unavailable)?;
+        }
+        Ok(())
     }
     pub(in crate::session_startup) fn add_folder_upload(
         &mut self,
         source: fr_files::sync::SourceConfig,
         control: SendControl,
     ) -> Result<(), Absence> {
-        if self.has_send() || self.receive_job {
+        if self.has_send() || self.closed {
             return Err(Absence::Unavailable);
         }
+        let root = crate::native_files::JobRoot::source(&source);
+        if let Some(other) = &self.receive_root {
+            root.pair(other).map_err(|_| Absence::Unavailable)?;
+        }
+        self.upload_root = Some(root);
         self.folder_upload = Some(Box::new(upload::Lane::new(source, control)));
         Ok(())
     }
@@ -62,7 +84,7 @@ impl Lane {
         self.install(Sending::deferred(Policy::default(), control))
     }
     fn install(&mut self, sending: Sending) -> Result<(), Absence> {
-        if self.has_send() {
+        if self.has_send() || self.closed {
             return Err(Absence::Unavailable);
         }
         self.send = Some(Box::new(sending));
@@ -86,12 +108,17 @@ impl Lane {
         request: crate::native_files::ReceiveRequest,
         control: crate::native_files::ReceiveControl,
     ) -> Result<(), Absence> {
-        let folder_job = request.sync_job_id().is_some();
-        if self.receive.is_some() || (folder_job && self.has_folder_upload()) {
+        if self.receive.is_some() || self.closed {
             return Err(Absence::Unavailable);
         }
+        let root = request.sync_job.map(|(id, _)| {
+            crate::native_files::JobRoot::receive(id, &request.configuration.directory)
+        });
+        if let (Some(root), Some(other)) = (&root, &self.upload_root) {
+            root.pair(other).map_err(|_| Absence::Unavailable)?;
+        }
         self.receive = Some(Box::new(download::Lane::new(request, control)));
-        self.receive_job = folder_job;
+        self.receive_root = root;
         Ok(())
     }
     pub(in crate::session_startup) fn viewer(&mut self, viewer: &mut ControlledViewer) {
@@ -117,6 +144,7 @@ impl Lane {
         }
     }
     pub(in crate::session_startup) fn without_control(&mut self) {
+        self.closed = true;
         if let Some(lane) = &mut self.folder_upload {
             lane.without_control();
         }

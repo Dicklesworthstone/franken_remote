@@ -609,12 +609,7 @@ impl StreamingViewer {
         selection: &crate::native_files::UploadSelection,
     ) -> Result<crate::native_files::SendControl, crate::native_files::Absence> {
         use crate::native_files::Absence;
-        if self.served
-            || self
-                .files
-                .as_ref()
-                .is_some_and(|lane| lane.has_send() || lane.has_receive_job())
-        {
+        if self.served || self.files.as_ref().is_some_and(files::Lane::has_send) {
             return Err(Absence::Unavailable);
         }
         let (session, _) = self.peer.parts().map_err(|_| Absence::Unavailable)?;
@@ -628,6 +623,9 @@ impl StreamingViewer {
             && !fr_wire::files::duplex_selected(&session.opened.selection)
         {
             return Err(Absence::NotNegotiated);
+        }
+        if let Some(lane) = &self.files {
+            lane.check_folder_upload(&selection.job_root().ok_or(Absence::Unavailable)?)?;
         }
         let source = selection.take()?;
         let control = crate::native_files::SendControl::new();
@@ -730,11 +728,7 @@ impl StreamingViewer {
         request: crate::native_files::ReceiveRequest,
     ) -> Result<crate::native_files::ReceiveControl, crate::native_files::Absence> {
         use crate::native_files::Absence;
-        if self.served
-            || self.files.as_ref().is_some_and(|lane| {
-                lane.has_receive() || (request.sync_job_id().is_some() && lane.has_folder_upload())
-            })
-        {
+        if self.served || self.files.as_ref().is_some_and(files::Lane::has_receive) {
             return Err(Absence::Unavailable);
         }
         let (session, _) = self.peer.parts().map_err(|_| Absence::Unavailable)?;

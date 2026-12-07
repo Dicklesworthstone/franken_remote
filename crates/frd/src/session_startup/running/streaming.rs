@@ -224,9 +224,6 @@ impl StreamingHost {
             if !mode.upload_selected(&session.opened.selected) {
                 return Err(Absence::NotNegotiated);
             }
-            if self.files.as_ref().is_some_and(files::Lane::has_download) {
-                return Err(Absence::Unavailable);
-            }
         }
         if self.files.as_ref().is_some_and(files::Lane::has_download)
             && !fr_wire::files::duplex_selected(&session.opened.selected)
@@ -247,12 +244,7 @@ impl StreamingHost {
         selection: &crate::native_files::HostSelection,
     ) -> Result<(), crate::native_files::Absence> {
         use crate::native_files::Absence;
-        if self.stream.served
-            || self
-                .files
-                .as_ref()
-                .is_some_and(|lane| lane.has_download() || lane.has_upload_job())
-        {
+        if self.stream.served || self.files.as_ref().is_some_and(files::Lane::has_download) {
             return Err(Absence::Unavailable);
         }
         let session = self.host.session().map_err(|_| Absence::Unavailable)?;
@@ -271,9 +263,12 @@ impl StreamingHost {
         {
             return Err(Absence::NotNegotiated);
         }
+        if let Some(lane) = &self.files {
+            lane.check_download(selection)?;
+        }
         self.files
             .get_or_insert_with(files::Lane::default)
-            .add_host_download(selection.take(session.opened.cx.clone())?);
+            .add_host_download(selection.take(session.opened.cx.clone())?)?;
         Ok(())
     }
     /// Fence at call time, then observe the ORIGINAL disk worker joined under

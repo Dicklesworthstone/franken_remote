@@ -558,7 +558,9 @@ pub use intake::SendIntake;
 mod host_intake;
 pub use host_intake::HostSendIntake;
 mod download;
+mod standing;
 mod upload;
+pub(crate) use standing::JobRoot;
 pub use upload::UploadSelection;
 pub(crate) use upload::sync_send_error;
 #[cfg(any(target_os = "linux", target_os = "macos"))]

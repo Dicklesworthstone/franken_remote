@@ -103,9 +103,14 @@ pub struct RunOptions {
     pub sync_source: Option<PathBuf>,
     /// Explicit private destination for a controller-to-host folder job.
     pub sync_destination: Option<PathBuf>,
-    /// Nonzero host-configured job identifier that the controller must accept.
+    /// Nonzero host-configured source job, or the sole destination job when
+    /// no source is selected. The controller must explicitly accept this ID.
     pub sync_job: Option<u64>,
     pub sync_job_mode: JobMode,
+    /// Independent destination job when both standing directions are selected.
+    /// Never inferred from the source job or ordinary file-receive consent.
+    pub receive_sync_job: Option<u64>,
+    pub receive_sync_job_mode: JobMode,
     /// Local collision handling for both files and whole trees. Absent: reject.
     pub files_conflict: Option<ConflictPolicy>,
     /// Per-file byte limit for `--files` (default in `native_files`).
@@ -267,6 +272,11 @@ impl RunOptions {
                 "--sync-job" | "--sync-tree-job" => {
                     set(&mut options.sync_job, bytes(value)?)?;
                     options.sync_job_mode = JobMode::from_recursive(flag == "--sync-tree-job");
+                }
+                "--receive-sync-job" | "--receive-sync-tree-job" => {
+                    set(&mut options.receive_sync_job, bytes(value)?)?;
+                    options.receive_sync_job_mode =
+                        JobMode::from_recursive(flag == "--receive-sync-tree-job");
                 }
                 "--files-conflict" => {
                     set(&mut options.files_conflict, files::parse_conflict(value)?)?;

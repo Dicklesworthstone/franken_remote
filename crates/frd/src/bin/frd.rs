@@ -142,12 +142,22 @@ OPTIONS:
     --sync-destination DIR  Linux/macOS, with --once, --input-agent and explicit
                     --files-conflict keep-both: receive a standing controller-to-host
                     job into this private flat directory. The controller selects
-                    --sync-source DIR --sync-job ID. Cannot combine with --files,
-                    --send, --send-control or --sync-source. No reconnect replay.
+                    --sync-source DIR --sync-job ID. Cannot combine with --files.
+                    May receive alongside --send or --send-control, or alongside
+                    --sync-source with an independent --receive-sync-job ID.
+                    Both local standing roots must be disjoint (neither may contain
+                    the other). No reconnect replay.
     --sync-tree-job ID  Accept entire subdirectories as atomic versions. Both endpoints must
                     explicitly choose this mode with the same job ID.
     --sync-job ID   Nonzero local job identifier paired with --sync-source or
-                    --sync-destination. The controller explicitly accepts this ID.
+                    a sole --sync-destination. The controller explicitly accepts this ID.
+    --receive-sync-job ID  With both --sync-source and --sync-destination, the
+                    independent flat receiving job. Its nonzero ID must differ from
+                    --sync-job/--sync-tree-job; the controller accepts it with
+                    --sync-source and accepts the host source with --receive-sync-job.
+    --receive-sync-tree-job ID  As above, accepting atomic subdirectory versions.
+                    Each direction independently selects matching IDs and modes at
+                    both endpoints. Neither job enables the other direction.
     --files-conflict reject|keep-both  Taken destination names are refused by
                     default. keep-both publishes the complete verified file/tree
                     under a conflict-marked name; never merges or overwrites.
@@ -864,6 +874,17 @@ fn execute_run(args: &[String], json: bool) -> ExitCode {
         Ok(selection) => selection,
         Err(code) => return code,
     };
+    if let (Some(source), Some(destination)) = (file_send.as_ref(), files.as_ref())
+        && source.check_destination(destination).is_err()
+    {
+        return run_refusal(
+            json,
+            "files_sync_roots_conflict",
+            "Choose different folder job IDs and disjoint private source and destination \
+             roots; neither root may contain the other. No connection was started.",
+            2,
+        );
+    }
     // Keep the Xvfb owner alive for the whole run; dropping it stops the server
     // and removes its private cookie.
     let (display, xauthority, headless) = match select_desktop(&options, json) {
