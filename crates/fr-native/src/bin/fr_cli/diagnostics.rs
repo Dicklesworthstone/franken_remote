@@ -11,12 +11,11 @@ use crate::Failure;
     all(test, target_os = "linux")
 ))]
 use fr_client::diagnostics::{
-    CodecPathKind, DiagnosticEventKind, DiagnosticLimits, DiagnosticRing, NetworkPathKind,
-    NoteCategory, RecoveryEventKind, SurfaceCopyMode, TransportKind,
+    CodecPathKind, DiagnosticLimits, DiagnosticRing, NativeMediaSummary, TransportKind,
 };
 use fr_client::diagnostics::{
-    DiagnosticBundle, DiagnosticError, MAX_IMPORT_JSON_BYTES, SlownessCause, SlownessReport,
-    SlownessVerdict,
+    DiagnosticBundle, DiagnosticError, MAX_IMPORT_JSON_BYTES, NativeCompletion, SlownessCause,
+    SlownessReport, SlownessVerdict,
 };
 #[cfg(any(
     feature = "linux-desktop",
@@ -50,7 +49,9 @@ const REPLAY_SCOPE: &str = "controller_decisions_only_not_gpu_drivers";
 struct ReplayJsonOutput<'a> {
     schema_version: u16,
     replay_scope: &'static str,
-    deterministic: bool,
+    deterministic: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    native_completion: Option<&'a NativeCompletion>,
     steps_replayed: usize,
     matched_steps: usize,
     evicted_events: u64,
@@ -341,7 +342,8 @@ pub(crate) fn replay(path: &Path, json: bool) -> Result<(String, u8), Failure> {
         let output = ReplayJsonOutput {
             schema_version: bundle.schema_version,
             replay_scope: REPLAY_SCOPE,
-            deterministic,
+            deterministic: (first.steps_replayed > 0).then_some(deterministic),
+            native_completion: bundle.native_completion.as_ref(),
             steps_replayed: first.steps_replayed,
             matched_steps: first.matched_steps,
             evicted_events: bundle.evicted_events,
@@ -409,9 +411,34 @@ fn render_text(
         bundle.schema_version,
         report.matched_steps,
         report.steps_replayed,
-        deterministic,
+        match (report.steps_replayed, deterministic) {
+            (0, _) => "unavailable (no controller steps)",
+            (_, true) => "true",
+            (_, false) => "false",
+        },
         bundle.evicted_events,
     );
+    if let Some(media) = bundle
+        .native_completion
+        .as_ref()
+        .and_then(|c| c.last_attempt_media)
+    {
+        let _ = writeln!(
+            out,
+            "Last native attempt: {} decoded, {} submitted to compositor, {} repair requests, {} completed recoveries.",
+            media.decoded,
+            media.compositor_submissions,
+            media.repair_requests,
+            media.recovered_streams
+        );
+        if let Some(age) = media.presented_age_p95_us_at_most {
+            let _ = writeln!(
+                out,
+                "Presented source age p95 at most {age} us across {} reports.",
+                media.presented_age_reports
+            );
+        }
+    }
     let _ = write!(
         out,
         "Slowness verdict: {} (stage samples: {}, controller steps: {})",
@@ -470,92 +497,27 @@ pub(crate) fn export_session(
         DiagnosticLimits::default(),
     )
     .map_err(map_bundle_error)?;
-    let mut now_us = 1_000_u64;
-
-    if let Some(stats) = media {
-        if let Some((width, height)) = stats.picture {
-            let _ = ring.record(
-                now_us,
-                DiagnosticEventKind::SessionStarted {
-                    protocol_version: 0,
-                    transport,
-                    path: NetworkPathKind::Unknown,
-                    codec_backend: codec,
-                    capture_width: width,
-                    capture_height: height,
-                    target_fps: 0,
-                },
-            );
-            now_us = now_us.saturating_add(1_000);
-        }
-        if let Some(p95_age_us) = stats.presented_age.quantile_upper_us(950) {
-            let _ = ring.record(
-                now_us,
-                DiagnosticEventKind::StageTiming {
-                    capture_us: None,
-                    gpu_copy_us: None,
-                    encode_us: None,
-                    network_rtt_us: None,
-                    decode_us: None,
-                    present_us: None,
-                    source_age_us: Some(p95_age_us),
-                    copy_mode: SurfaceCopyMode::Unknown,
-                },
-            );
-            now_us = now_us.saturating_add(1_000);
-        }
-        if stats.recovered_streams > 0 {
-            let _ = ring.record(
-                now_us,
-                DiagnosticEventKind::Recovery {
-                    kind: RecoveryEventKind::ReliableIdrRecovery,
-                    frame_id: stats.decoded,
-                    recovery_bytes: 0,
-                },
-            );
-            now_us = now_us.saturating_add(1_000);
-        } else if stats.repair_requests > 0 {
-            let _ = ring.record(
-                now_us,
-                DiagnosticEventKind::Recovery {
-                    kind: RecoveryEventKind::SelectiveRepair,
-                    frame_id: stats.decoded,
-                    recovery_bytes: 0,
-                },
-            );
-            now_us = now_us.saturating_add(1_000);
-        }
-        if let Some(decision) = stats.last_host_quality_decision {
-            let _ = ring.record(
-                now_us,
-                DiagnosticEventKind::SanitizedNote {
-                    category: NoteCategory::Media,
-                    message: format!(
-                        "host_quality seq={} interval_us={} mode={:?} reason={:?}",
-                        decision.sequence,
-                        decision.capture_interval_us,
-                        decision.mode,
-                        decision.reason
-                    ),
-                },
-            );
-            now_us = now_us.saturating_add(1_000);
-        }
-    }
-    if let Some(note) = note {
-        let _ = ring.record(
-            now_us,
-            DiagnosticEventKind::SanitizedNote {
-                category: NoteCategory::Lifecycle,
-                message: note.to_owned(),
-            },
-        );
-        now_us = now_us.saturating_add(1_000);
-    }
-
-    let bundle = ring
-        .export_bundle(now_us, &ProtocolLimits::ABSOLUTE)
+    // The viewer retains a final snapshot, not a timestamped event stream.
+    let mut bundle = ring
+        .export_bundle(0, &ProtocolLimits::ABSOLUTE)
         .map_err(map_bundle_error)?;
+    bundle.native_completion = Some(NativeCompletion {
+        last_attempt_media: media.map(|stats| NativeMediaSummary {
+            transport,
+            decoder_backend: codec,
+            decoded: stats.decoded,
+            compositor_submissions: stats.compositor_submissions,
+            decoded_picture: stats.picture,
+            repair_requests: stats.repair_requests,
+            recovered_streams: stats.recovered_streams,
+            presented_age_reports: stats.presented_age.reports(),
+            presented_age_p50_us_at_most: stats.presented_age.quantile_upper_us(500),
+            presented_age_p95_us_at_most: stats.presented_age.quantile_upper_us(950),
+            host_quality_decisions_received: stats.host_quality_decisions_received,
+            last_host_quality_decision: stats.last_host_quality_decision.map(Into::into),
+        }),
+        terminal_note: note.map(str::to_owned),
+    });
     let mut json = bundle.to_sanitized_json().map_err(map_bundle_error)?;
     json.push('\n');
     write_private_regular_file(path, json.as_bytes())
@@ -572,6 +534,9 @@ pub(crate) fn export_session(
 ))]
 mod tests {
     use super::*;
+    use fr_client::diagnostics::{
+        DiagnosticEventKind, NetworkPathKind, NoteCategory, SurfaceCopyMode,
+    };
     use fr_media::quality::{
         DecoderMetrics, EncoderMetrics, InputSnapshot, NetworkMetrics, PresentationMetrics,
         QualityController,
@@ -762,6 +727,97 @@ mod tests {
                 .code,
                 "diagnostics_unsafe_path"
             );
+        }
+    }
+
+    #[test]
+    fn native_completion_preserves_independent_totals_without_fabricating_a_trace() {
+        use fr_wire::quality_decision::{Decision, Mode, Reason};
+        let file = temp_dir("aggregates").join("session.json");
+        let stats = frd::session_startup::ViewerStatistics {
+            decoded: 41,
+            compositor_submissions: 20,
+            picture: Some((1280, 720)),
+            repair_requests: 9,
+            recovered_streams: 5,
+            host_quality_decisions_received: 3,
+            last_host_quality_decision: Some(Decision {
+                sequence: 7,
+                capture_interval_us: 33_333,
+                mode: Mode::Active,
+                reason: Reason::ReceiverBacklog,
+                applied_bitrate_bps: Some(6_000_000),
+                pending_bitrate_bps: Some(5_000_000),
+            }),
+            ..Default::default()
+        };
+        export_session(
+            &file,
+            Some(&stats),
+            CodecPathKind::Unknown,
+            TransportKind::NativeQuic,
+            None,
+        )
+        .unwrap();
+        let bundle =
+            DiagnosticBundle::from_json(&read_bounded_regular_file(&file).unwrap()).unwrap();
+        assert!(bundle.events.is_empty());
+        let (json, exit) = replay(&file, true).unwrap();
+        assert_eq!(exit, 0);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let media = &value["native_completion"]["last_attempt_media"];
+        assert_eq!(media["decoded"], 41);
+        assert_eq!(media["compositor_submissions"], 20);
+        assert_eq!(media["decoded_picture"], serde_json::json!([1280, 720]));
+        assert_eq!(media["repair_requests"], 9);
+        assert_eq!(media["recovered_streams"], 5);
+        assert_eq!(media["presented_age_reports"], 0);
+        assert!(media["presented_age_p95_us_at_most"].is_null());
+        assert_eq!(media["host_quality_decisions_received"], 3);
+        let advisory = &media["last_host_quality_decision"];
+        assert_eq!(advisory["reason"], "receiver_backlog");
+        assert_eq!(advisory["applied_bitrate_bps"], 6_000_000);
+        assert_eq!(advisory["pending_bitrate_bps"], 5_000_000);
+        assert!(value["deterministic"].is_null());
+        assert_eq!(value["steps_replayed"], 0);
+        assert_eq!(value["slowness"]["verdict"], "insufficient_evidence");
+        assert!(
+            replay(&file, false)
+                .unwrap()
+                .0
+                .contains("9 repair requests, 5 completed recoveries")
+        );
+    }
+
+    #[test]
+    fn replay_of_external_completion_scrubs_notes_and_preserves_the_outcome_code() {
+        let file = temp_dir("imported-note").join("session.json");
+        let mut value = serde_json::to_value(build_real_controller_bundle()).unwrap();
+        value["events"] = serde_json::json!([]);
+        value["native_completion"] = serde_json::json!({
+            "last_attempt_media": null,
+            "terminal_note": "host_not_answering /Users/private/diagnostic.txt host=private.tail.ts.net"
+        });
+        let raw = value.to_string();
+        let imported = DiagnosticBundle::from_json(&raw).unwrap();
+        let imported_note = imported.native_completion.unwrap().terminal_note.unwrap();
+        assert!(!imported_note.contains("/Users/private"));
+        assert!(!imported_note.contains("private.tail.ts.net"));
+        std::fs::write(&file, raw).unwrap();
+        for json in [true, false] {
+            let (output, exit) = replay(&file, json).unwrap();
+            assert_eq!(exit, 0);
+            assert!(!output.contains("/Users/private"));
+            assert!(!output.contains("private.tail.ts.net"));
+            if json {
+                let report: serde_json::Value = serde_json::from_str(&output).unwrap();
+                assert!(report["deterministic"].is_null());
+                assert_eq!(report["steps_replayed"], 0);
+                assert_eq!(
+                    report["native_completion"]["terminal_note"],
+                    "host_not_answering [redacted:path] host=[redacted]"
+                );
+            }
         }
     }
 

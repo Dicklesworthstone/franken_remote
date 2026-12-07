@@ -50,6 +50,25 @@ omitted candidates stay explicit. This opens no observation, media or input.
 The advertisement does not qualify the current desktop or codec; see
 [bounded capability discovery](../NATIVE_CAPABILITY_INSPECTION.md#bounded-tailnet-discovery).
 
+## Inspect a completed native connection
+
+Pass `--diagnostics-out /absolute/path/session.json` to `fr connect` on Linux
+or macOS. Inspect the resulting file offline with
+`fr doctor --replay-diagnostics /absolute/path/session.json --json`.
+
+The optional `native_completion.last_attempt_media` record carries the final
+viewer's decode and compositor-submission counts, repair requests, completed
+recoveries, decoded picture dimensions and last reported host quality settings.
+Presented source age is reported as p50 and p95 histogram upper bounds in
+microseconds, with the number of reports contributing to the histogram. Missing
+media or percentiles appear as `null`. The encoder's applied and pending
+bitrates are historical settings.
+
+A completion-only bundle has zero replayable controller steps. Its replay
+report shows `deterministic: null` and `insufficient_evidence` for the slowness
+verdict. Bundles containing recorded controller input snapshots still support
+decision replay.
+
 ## Desktop application (`fr app`)
 
 With the appropriate desktop build, `fr app` opens the native machine picker

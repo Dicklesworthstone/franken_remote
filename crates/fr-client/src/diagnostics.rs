@@ -16,6 +16,9 @@
 //!   samples reports [`SlownessVerdict::InsufficientEvidence`].
 #![forbid(unsafe_code)]
 
+mod native;
+pub use native::{NativeCompletion, NativeMediaSummary, ReportedQualityDecision};
+
 use fr_core::limits::ProtocolLimits;
 use fr_media::quality::{
     DecisionReason, DecoderMetrics, EncoderMetrics, InputSnapshot, NetworkMetrics, OperatingPoint,
@@ -845,6 +848,7 @@ impl DiagnosticRing {
             evicted_events: self.evicted_events,
             slowness,
             events,
+            native_completion: None,
         })
     }
 }
@@ -857,6 +861,9 @@ pub struct DiagnosticBundle {
     pub evicted_events: u64,
     pub slowness: SlownessReport,
     pub events: Vec<DiagnosticEvent>,
+    /// Final counters and bounds can be exported without inventing trace events.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_completion: Option<NativeCompletion>,
 }
 
 /// Outcome of replaying a sanitized bundle against production [`QualityController`].
@@ -895,6 +902,9 @@ impl DiagnosticBundle {
             .into_iter()
             .map(DiagnosticEvent::sanitized)
             .collect();
+        if let Some(completion) = &mut clean.native_completion {
+            completion.sanitize_note();
+        }
         clean.slowness = diagnose_events(clean.events.iter());
         serde_json::to_string_pretty(&clean).map_err(|_| DiagnosticError::SerializationFailed)
     }
@@ -903,7 +913,7 @@ impl DiagnosticBundle {
         if json.len() > MAX_IMPORT_JSON_BYTES {
             return Err(DiagnosticError::BundleTooLarge);
         }
-        let bundle: Self =
+        let mut bundle: Self =
             serde_json::from_str(json).map_err(|_| DiagnosticError::DeserializationFailed)?;
         if bundle.schema_version != BUNDLE_SCHEMA_VERSION {
             return Err(DiagnosticError::UnsupportedSchemaVersion(
@@ -914,6 +924,9 @@ impl DiagnosticBundle {
         policy
             .validate()
             .map_err(|_| DiagnosticError::InvalidPolicy)?;
+        if let Some(completion) = &mut bundle.native_completion {
+            completion.sanitize_note();
+        }
         Ok(bundle)
     }
 
