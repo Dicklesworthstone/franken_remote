@@ -25,7 +25,7 @@ enum Phase {
     Manifest,
     Files,
     Acknowledging,
-    Refusing(LiveError),
+    Draining(LiveError),
     Stopped,
 }
 impl Phase {
@@ -168,7 +168,9 @@ impl ControllerJob {
         if !receiver.sync_tracks(&self.directory) {
             return Err(LiveError::InvalidConfig);
         }
-        if self.phase != Phase::Stopped || receiver.state() == State::Active {
+        if !matches!(self.phase, Phase::Stopped | Phase::Draining(_))
+            || receiver.state() == State::Active
+        {
             return Err(LiveError::WrongPhase);
         }
         if let Some(receipt) = receiver.last_result()
@@ -217,6 +219,9 @@ impl ControllerJob {
     ) -> Result<(), LiveError> {
         let now = self.begin_turn(receiver, q)?;
         self.observe(receiver.last_result())?;
+        if matches!(self.phase, Phase::Draining(_)) {
+            receiver.stop();
+        }
         if receiver.sync_round().elapsed(now) {
             return Err(LiveError::Expired);
         }
@@ -257,22 +262,23 @@ impl ControllerJob {
                 Ok(Disposition::Consumed)
             })
             .map_err(LiveError::Receive)?;
-        // A rejected new offer owns the lane's sole reply slot. Let the
-        // receiver deliver its bounded no-effect proof before retiring.
+        // A rejected offer or terminal disk result owns the lane's sole reply
+        // slot. Keep that original bounded proof until the receiver retires.
         if let Some(reason) = receiver.pending_offer_refusal() {
-            self.phase = Phase::Refusing(match reason {
+            self.phase = Phase::Draining(match reason {
                 Reason::Resource => LiveError::Resource,
                 _ => LiveError::WrongPhase,
             });
         }
-        if let Phase::Refusing(error) = self.phase {
+        self.observe(receiver.last_result())?;
+        if let Phase::Draining(error) = self.phase {
+            receiver.stop();
             return if receiver_state == State::Retired {
                 Err(error)
             } else {
                 Ok(())
             };
         }
-        self.observe(receiver.last_result())?;
         if let Some(record) = incoming {
             let after_dispatch = receiver.sync_clock(q).map_err(LiveError::Receive)?;
             self.check_time(after_dispatch)?;
@@ -495,13 +501,13 @@ impl ControllerJob {
         let Some(receipt) = receipt else {
             return Ok(());
         };
-        if receipt.id <= self.last_published {
+        if receipt.id <= self.last_published || matches!(self.phase, Phase::Draining(_)) {
             return Ok(());
         }
         if self.phase != Phase::Files {
             return Err(LiveError::WrongPhase);
         }
-        match receipt.outcome {
+        let failure = match receipt.outcome {
             Ok(Completion::Begun(progress)) => {
                 if self.completed >= self.entries
                     || progress.id != receipt.id
@@ -516,6 +522,7 @@ impl ControllerJob {
                     return Err(LiveError::Resource);
                 }
                 self.active = Some((receipt.id, progress.total_bytes));
+                None
             }
             Ok(Completion::Written(progress)) => {
                 if self.active != Some((receipt.id, progress.total_bytes))
@@ -523,15 +530,18 @@ impl ControllerJob {
                 {
                     return Err(LiveError::WrongPhase);
                 }
+                None
             }
-            Ok(Completion::Published(published)) => {
-                self.published(receipt.id, published)?;
-            }
-            Ok(Completion::Cancelled) => return Err(LiveError::Cancelled),
+            Ok(Completion::Published(published)) => self.published(receipt.id, published).err(),
+            Ok(Completion::Cancelled) => Some(LiveError::Cancelled),
             Err(worker::Error::UnknownEffect | worker::Error::Panicked) => {
-                return Err(LiveError::PublicationUnknown);
+                Some(LiveError::PublicationUnknown)
             }
-            Err(_) => return Err(LiveError::Worker),
+            Err(_) => Some(LiveError::Worker),
+        };
+        if let Some(error) = failure {
+            self.status.fail(error);
+            self.phase = Phase::Draining(error);
         }
         Ok(())
     }
@@ -643,3 +653,7 @@ mod tests {
 #[cfg(all(test, target_os = "linux"))]
 #[path = "deadline_tests.rs"]
 mod deadline_tests;
+
+#[cfg(all(test, unix))]
+#[path = "receiver_proof_tests.rs"]
+mod proof_tests;

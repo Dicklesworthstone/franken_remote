@@ -173,3 +173,106 @@ fn delayed_transport_cannot_deliver_original_folder_acceptance_or_round_start() 
         }
     });
 }
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn disk_quota_failure_retains_its_refusal_until_the_native_reply_drains() {
+    runtime().block_on(async {
+        let cx = Cx::current().unwrap();
+        let root =
+            std::env::temp_dir().join(format!("fr-folder-worker-refusal-{}", std::process::id()));
+        let source = root.join("source");
+        let destination = root.join("destination");
+        for directory in [&root, &source, &destination] {
+            fs::DirBuilder::new().mode(0o700).create(directory).unwrap();
+        }
+        // The source and round accept this file. The separately selected disk
+        // destination refuses it at its original 1,024-byte per-file limit.
+        fs::write(source.join("selected"), vec![0x68; 2048]).unwrap();
+        let mut link = Link::new(&cx).await;
+        let (host_lane, client_lane, input, _client_input, authority) =
+            link.download(&cx, true).await;
+        let mut host = HostJob::new(
+            HostConfig::open(&source, 41).unwrap(),
+            cx.clone(),
+            Authority::from_input(&input),
+            Permission::new(true),
+            &link.h,
+        )
+        .unwrap();
+        let mut sender =
+            Sender::owning(cx.clone(), &link.h, host_lane, SendPolicy::default()).unwrap();
+        let (mut client, mut disk) = owners(&cx, &mut link, &destination, client_lane, authority);
+        let until = clock(&cx) + 3_000_000;
+        loop {
+            assert!(clock(&cx) < until, "disk refusal was never collected");
+            host.service(&mut sender, &mut link.h, || true).unwrap();
+            client.service(&mut disk, &mut link.c, || true).unwrap();
+            if disk.last_result().is_some_and(|r| r.outcome.is_err()) {
+                break;
+            }
+            link.drive(&cx).await;
+        }
+        let original = disk.last_result().unwrap();
+        assert_eq!(
+            original.outcome,
+            Err(worker::Error::Session(crate::session::Error::Storage(
+                crate::receive::Error::Quota,
+            )))
+        );
+        assert!(client.phase == Phase::Draining(LiveError::Worker));
+        assert_eq!(client.status().failure, Some(LiveError::Worker));
+        assert_eq!(client.status().confirmed_publications, 0);
+        assert_eq!(disk.state(), State::Draining);
+        assert!(sender.result().is_none());
+
+        // Hold the peer's I/O. Repeated owner service must keep the same proof,
+        // failure and original reply budget without resetting its file pair.
+        for _ in 0..3 {
+            assert_eq!(client.service(&mut disk, &mut link.c, || true), Ok(()));
+            assert_eq!(disk.state(), State::Draining);
+            assert_eq!(disk.last_result(), Some(original));
+            assert!(client.phase == Phase::Draining(LiveError::Worker));
+            assert_ne!(link.c.usage().retained_send_records, 0);
+        }
+        assert_eq!(client.collect_after_close(&disk), Ok(()));
+        assert_eq!(client.status().failure, Some(LiveError::Worker));
+        let until = clock(&cx) + 3_000_000;
+        loop {
+            assert!(clock(&cx) < until, "original disk refusal did not drain");
+            link.drive(&cx).await;
+            if let Err(error) = host.service(&mut sender, &mut link.h, || true) {
+                assert_eq!(
+                    error,
+                    LiveError::Transfer(crate::sender::batch::Stop::ControllerRefused(
+                        Reason::Resource,
+                    ))
+                );
+            }
+            if let Err(error) = client.service(&mut disk, &mut link.c, || true) {
+                assert_eq!(error, LiveError::Worker);
+                assert_eq!(disk.state(), State::Retired);
+            }
+            if sender.result().is_some() && disk.state() == State::Retired {
+                break;
+            }
+        }
+        assert_eq!(
+            sender.result().unwrap().outcome,
+            crate::sender::Outcome::ControllerRefused(Reason::Resource)
+        );
+        assert_eq!(disk.last_result(), Some(original));
+        assert_eq!(fs::read_dir(&destination).unwrap().count(), 0);
+        link.control_progress(&cx).await;
+        clean(
+            &cx,
+            &mut link,
+            &mut host,
+            &mut sender,
+            &mut client,
+            &mut disk,
+        );
+        drop((disk, client, sender, host));
+        fs::remove_dir_all(root).unwrap();
+    });
+}
