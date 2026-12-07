@@ -18,7 +18,7 @@ struct fr_host_row { char name[255], stable_id[129]; uint32_t path; char probe[6
  * optional connection choices and may be absent (then only clicks do). */
 enum { KEY_ESCAPE, KEY_ENTER, KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT,
        KEY_PAGE_UP, KEY_PAGE_DOWN, KEY_HOME, KEY_END, KEY_REQUIRED,
-       KEY_F2 = KEY_REQUIRED, KEY_F3, KEY_F4, KEY_F5, KEY_F6, KEY_F7, KEY_F8, KEY_F9, KEY_COUNT };
+       KEY_F2 = KEY_REQUIRED, KEY_F3, KEY_F4, KEY_F5, KEY_F6, KEY_F7, KEY_F8, KEY_F9, KEY_BACKSPACE, KEY_DELETE, KEY_COUNT };
 /* Optional host-picker connection choices (`fr app`): local preferences for
  * the next command line, never authority. Must match host_picker.rs. */
 #define CHOICE_NONE UINT32_MAX
@@ -29,6 +29,8 @@ enum { KEY_ESCAPE, KEY_ENTER, KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT,
 #define CHOICE_PICK_FILES 128u
 #define CHOICE_ALL 255u
 #define NOTICE_MAX 384
+#define MAX_ROWS 1024
+#define MAX_FILTER 24
 struct fr_host_picker {
     xcb_connection_t *c;
     xcb_window_t window;
@@ -36,7 +38,13 @@ struct fr_host_picker {
     xcb_font_t font;
     xcb_gcontext_t gc;
     const struct fr_host_row *rows;
-    uint32_t count, selected, first, page_rows;
+    uint32_t count, visible, selected, first, page_rows;
+    /* Visible ordinals index this ordered projection into the original rows. */
+    uint16_t matches[MAX_ROWS];
+    char filter[MAX_FILTER + 1], search_key[256];
+    uint8_t filter_changed, layout_timed;
+    uint32_t layout_sequence, layout_at;
+    xcb_atom_t layout;
     uint16_t width, height, columns, line, ascent, header, row_height, char_width;
     uint8_t keycodes[KEY_COUNT], held[32], xkb;
     uint8_t mapped, focused, ready, dirty, pressed, pending, candidate, rearm;
@@ -99,7 +107,7 @@ static void *xkb_reply(struct fr_host_picker *h, uint32_t sequence) {
 static int keymap(struct fr_host_picker *h) {
     static const uint32_t symbols[KEY_COUNT] = {
         0xff1b, 0xff0d, 0xff52, 0xff54, 0xff51, 0xff53,
-        0xff55, 0xff56, 0xff50, 0xff57, 0xffbf, 0xffc0, 0xffc1, 0xffc2, 0xffc3, 0xffc4, 0xffc5, 0xffc6
+        0xff55, 0xff56, 0xff50, 0xff57, 0xffbf, 0xffc0, 0xffc1, 0xffc2, 0xffc3, 0xffc4, 0xffc5, 0xffc6, 0xff08, 0xffff
     };
     memset(h->keycodes, 0, sizeof(h->keycodes));
     const xcb_setup_t *setup = xcb_get_setup(h->c);
@@ -112,8 +120,13 @@ static int keymap(struct fr_host_picker *h) {
         xcb_get_keyboard_mapping_keysyms_length(map) != (int)(count * map->keysyms_per_keycode)) {
         free(map); free(error); return 0;
     }
+    memset(h->search_key, 0, sizeof(h->search_key));
     const xcb_keysym_t *keys = xcb_get_keyboard_mapping_keysyms(map);
     for (unsigned i = 0; i < count; ++i) {
+        xcb_keysym_t sym = keys[i * map->keysyms_per_keycode];
+        if (sym >= 'A' && sym <= 'Z') sym += 'a' - 'A';
+        if ((sym >= 'a' && sym <= 'z') || (sym >= '0' && sym <= '9') || sym == '.' || sym == '-')
+            h->search_key[setup->min_keycode + i] = (char)sym;
         for (unsigned key = 0; key < KEY_COUNT; ++key) {
             if (!h->keycodes[key] && keys[i * map->keysyms_per_keycode] == symbols[key])
                 h->keycodes[key] = (uint8_t)(setup->min_keycode + i);
@@ -156,10 +169,54 @@ static int held(const struct fr_host_picker *h) {
     for (unsigned i = 0; i < sizeof(h->held); ++i) if (h->held[i]) return 1;
     return 0;
 }
+static int contains_filter(const char *value, const char *filter) {
+    if (!*filter) return 1;
+    for (; *value; ++value) {
+        size_t i = 0;
+        while (filter[i]) {
+            char ch = value[i];
+            if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
+            if (ch != filter[i]) break;
+            ++i;
+        }
+        if (!filter[i]) return 1;
+    }
+    return 0;
+}
+
+static void project_rows(struct fr_host_picker *h) {
+    h->visible = h->selected = h->first = 0;
+    for (uint32_t i = 0; i < h->count; ++i) {
+        if (contains_filter(h->rows[i].name, h->filter) ||
+            contains_filter(h->rows[i].stable_id, h->filter))
+            h->matches[h->visible++] = (uint16_t)i;
+    }
+}
+
+static void edit_filter(struct fr_host_picker *h, unsigned slot, char letter) {
+    size_t n = strlen(h->filter);
+    if (slot == KEY_BACKSPACE && n) h->filter[n - 1] = 0;
+    else if (slot == KEY_DELETE && n) h->filter[0] = 0;
+    else if (letter && n < MAX_FILTER) {
+        h->filter[n] = letter;
+        h->filter[n + 1] = 0;
+    } else return;
+    project_rows(h);
+    h->dirty = h->filter_changed = 1;
+}
+
+/* A press queued before the server painted an edited list must never select
+ * the replacement row under the old pointer or keyboard highlight. */
+static int can_choose(const struct fr_host_picker *h, uint32_t time) {
+    uint32_t since = time - h->layout_at;
+    return h->visible && !h->filter_changed && !h->layout_sequence &&
+        (!h->layout_timed || (since && since < (1u << 31)));
+}
+
 static int row_at(const struct fr_host_picker *h, int16_t x, int16_t y, uint32_t *row) {
     if (x < 12 || x >= (int)h->width - 12 || y < (int)h->header) return 0;
     unsigned offset = ((unsigned)y - h->header) / h->row_height;
-    if (offset >= h->page_rows || h->first + offset >= h->count) return 0;
+    if (offset >= h->page_rows || h->first + offset >= h->visible) return 0;
     *row = h->first + offset; return 1;
 }
 /* Sample actual focus, every keyboard key, and all pointer buttons. This is a
@@ -271,8 +328,8 @@ static void draw_choices(struct fr_host_picker *h, int y) {
 static int draw(struct fr_host_picker *h) {
     colors(h, 0x171717, 0xf5f5f5);
     xcb_clear_area(h->c, 0, h->window, 0, 0, h->width, h->height);
-    int y = text(h, "Choose a machine", 8);
-    y = text(h, "Identity is checked again before connecting.", y);
+    int y = text(h, "Choose a machine (type to filter)", 8);
+    y = text(h, "Identity is checked before connecting.", y);
     if (h->notice[0]) {
         /* The previous session's outcome, on at most the two spare header lines. */
         char shown[2 * 240 + 1];
@@ -281,10 +338,11 @@ static int draw(struct fr_host_picker *h) {
         text(h, shown, y);
         colors(h, 0x171717, 0xf5f5f5);
     }
-    for (uint32_t slot = 0; slot < h->page_rows && h->first + slot < h->count; ++slot) {
-        uint32_t index = h->first + slot;
-        uint32_t background = index == h->selected ? 0x164875 : 0xf5f5f5;
-        uint32_t foreground = index == h->selected ? 0xffffff : 0x171717;
+    if (!h->visible) text(h, "No matches. Backspace edits, Del clears.", h->header + 4);
+    for (uint32_t slot = 0; slot < h->page_rows && h->first + slot < h->visible; ++slot) {
+        uint32_t index = h->matches[h->first + slot];
+        uint32_t background = h->first + slot == h->selected ? 0x164875 : 0xf5f5f5;
+        uint32_t foreground = h->first + slot == h->selected ? 0xffffff : 0x171717;
         uint32_t fill = background;
         xcb_change_gc(h->c, h->gc, XCB_GC_FOREGROUND, &fill);
         xcb_rectangle_t rectangle = { 8, (int16_t)(h->header + slot * h->row_height),
@@ -304,8 +362,9 @@ static int draw(struct fr_host_picker *h) {
     colors(h, 0x171717, 0xf5f5f5);
     char page[80];
     uint32_t last = h->first + h->page_rows;
-    if (last > h->count) last = h->count;
-    snprintf(page, sizeof(page), "Hosts %u-%u of %u", h->first + 1, last, h->count);
+    if (last > h->visible) last = h->visible;
+    if (h->filter[0]) snprintf(page, sizeof(page), "%u/%u Find: %s", h->visible, h->count, h->filter);
+    else snprintf(page, sizeof(page), "Hosts %u-%u of %u", h->first + 1, last, h->count);
     y = (int)h->height - (h->has_choices ? 7 : 4) * h->line - 8;
     y = text(h, page, y);
     y = text(h, "Arrows: move  Page Up/Down: page  Home/End", y);
@@ -317,8 +376,14 @@ static int draw(struct fr_host_picker *h) {
     if (h->has_choices) draw_choices(h, y);
     /* Local accessibility/geometry metadata. It is not read for selection. */
     uint32_t layout[] = { h->width, h->height, h->header, h->row_height,
-        h->first, h->page_rows, h->selected, h->count };
-    if (!property(h, atom(h, "_FR_HOST_PICKER_LAYOUT"), XCB_ATOM_CARDINAL, 32, 8, layout)) return 0;
+        h->first, h->page_rows, h->selected, h->visible };
+    xcb_void_cookie_t written = xcb_change_property_checked(h->c, XCB_PROP_MODE_REPLACE,
+        h->window, h->layout, XCB_ATOM_CARDINAL, 32, 8, layout);
+    if (!checked(h, written)) return 0;
+    if (h->filter_changed) {
+        h->layout_sequence = written.sequence;
+        h->filter_changed = 0;
+    }
     h->dirty = 0;
     return xcb_flush(h->c) > 0;
 }
@@ -331,7 +396,7 @@ void fr_host_picker_close(struct fr_host_picker *h) {
 struct fr_host_picker *fr_host_picker_open(const char *display,
         const struct fr_host_row *rows, uint32_t count, uint32_t choices,
         int playback_audio_available, int receive_available, int microphone_available, const char *notice, uint32_t *window) {
-    if (!display || !rows || !count || count > 1024 || !window) return NULL;
+    if (!display || !rows || !count || count > MAX_ROWS || !window) return NULL;
     *window = XCB_NONE;
     if (choices != CHOICE_NONE && (choices & ~CHOICE_ALL)) return NULL;
     if (playback_audio_available != 0 && playback_audio_available != 1) return NULL;
@@ -358,6 +423,7 @@ struct fr_host_picker *fr_host_picker_open(const char *display,
     struct fr_host_picker *h = calloc(1, sizeof(*h));
     if (!h) return NULL;
     h->rows = rows; h->count = count;
+    project_rows(h);
     h->has_choices = choices != CHOICE_NONE;
     h->choices = h->has_choices ? choices : 0;
     h->choices &= ~(CHOICE_RECEIVE | CHOICE_MICROPHONE | CHOICE_PICK_FILES);
@@ -409,6 +475,7 @@ struct fr_host_picker *fr_host_picker_open(const char *display,
         it.data->root, 16, 16, h->width, h->height, 0, XCB_WINDOW_CLASS_INPUT_OUTPUT,
         it.data->root_visual, XCB_CW_BACK_PIXEL | XCB_CW_EVENT_MASK, values))) goto fail;
     h->protocols = atom(h, "WM_PROTOCOLS"); h->close = atom(h, "WM_DELETE_WINDOW");
+    h->layout = atom(h, "_FR_HOST_PICKER_LAYOUT");
     h->clock = atom(h, "_FR_HOST_PICKER_CLOCK");
     const char title[] = "FrankenRemote - Choose a machine";
     const char class_name[] = "fr\0FrankenRemote\0";
@@ -416,7 +483,7 @@ struct fr_host_picker *fr_host_picker_open(const char *display,
     size_hints[0] = (1u << 4) | (1u << 5);
     size_hints[5] = size_hints[7] = h->width;
     size_hints[6] = size_hints[8] = h->height;
-    if (!h->protocols || !h->close || !h->clock ||
+    if (!h->protocols || !h->close || !h->clock || !h->layout ||
         !property(h, h->protocols, XCB_ATOM_ATOM, 32, 1, &h->close) ||
         !property(h, XCB_ATOM_WM_NAME, XCB_ATOM_STRING, 8, sizeof(title) - 1, title) ||
         !property(h, XCB_ATOM_WM_CLASS, XCB_ATOM_STRING, 8, sizeof(class_name) - 1, class_name) ||
@@ -433,14 +500,15 @@ fail:
 }
 
 static void navigate(struct fr_host_picker *h, unsigned key) {
+    if (!h->visible) return;
     if (key == KEY_HOME) h->selected = 0;
-    else if (key == KEY_END) h->selected = h->count - 1;
+    else if (key == KEY_END) h->selected = h->visible - 1;
     else if (key == KEY_UP && h->selected) --h->selected;
-    else if (key == KEY_DOWN && h->selected + 1 < h->count) ++h->selected;
+    else if (key == KEY_DOWN && h->selected + 1 < h->visible) ++h->selected;
     else if (key == KEY_PAGE_UP || key == KEY_LEFT)
         h->selected = h->selected > h->page_rows ? h->selected - h->page_rows : 0;
     else if (key == KEY_PAGE_DOWN || key == KEY_RIGHT)
-        h->selected = h->selected + h->page_rows < h->count ? h->selected + h->page_rows : h->count - 1;
+        h->selected = h->selected + h->page_rows < h->visible ? h->selected + h->page_rows : h->visible - 1;
     h->first = (h->selected / h->page_rows) * h->page_rows; h->dirty = 1;
 }
 static int event(struct fr_host_picker *h, xcb_generic_event_t *event) {
@@ -472,6 +540,14 @@ static int event(struct fr_host_picker *h, xcb_generic_event_t *event) {
     if (type == XCB_EXPOSE) h->dirty = 1;
     if (type == XCB_PROPERTY_NOTIFY) {
         const xcb_property_notify_event_t *clock = (const void *)event;
+        if (!synthetic && clock->window == h->window && clock->atom == h->layout &&
+            clock->state == XCB_PROPERTY_NEW_VALUE && h->layout_sequence &&
+            event->full_sequence == h->layout_sequence) {
+            h->layout_at = clock->time;
+            h->layout_timed = 1;
+            h->layout_sequence = 0;
+            return 0;
+        }
         if (synthetic || clock->window != h->window || clock->atom != h->clock ||
             clock->state != XCB_PROPERTY_NEW_VALUE || !h->sequence || event->full_sequence != h->sequence) return 0;
         uint32_t kind = h->barrier_kind;
@@ -513,8 +589,16 @@ static int event(struct fr_host_picker *h, xcb_generic_event_t *event) {
         invalidate(h);
         if (!h->ready) return !down && h->focused ? (barrier(h, 1) ? 0 : -1) : 0;
         uint32_t since = key->time - h->baseline;
-        if (down && !was_down && !before_held && since && since < (1u << 31)) {
-            if (slot == KEY_ENTER) {
+        if (down && !was_down && since && since < (1u << 31)) {
+            /* Read only unmodified group-zero symbols. Search is ASCII and
+             * case-insensitive. Control/Alt/group shortcuts stay untouched. */
+            if (!(key->state & ~(XCB_MOD_MASK_LOCK | XCB_MOD_MASK_2)) &&
+                (slot == KEY_BACKSPACE || slot == KEY_DELETE || h->search_key[key->detail])) {
+                edit_filter(h, slot, h->search_key[key->detail]);
+                return 0;
+            }
+            if (before_held) return 0;
+            if (slot == KEY_ENTER && can_choose(h, key->time)) {
                 h->pressed = 1; h->press_at = key->time; h->press_row = h->selected;
             } else if (slot >= KEY_F2 && slot <= KEY_F9) toggle(h, 1u << (slot - KEY_F2));
             else if (slot < KEY_REQUIRED) navigate(h, slot);
@@ -536,7 +620,7 @@ static int event(struct fr_host_picker *h, xcb_generic_event_t *event) {
         uint32_t since = button->time - h->baseline;
         uint32_t bit = 0;
         if (down && !held(h) && since && since < (1u << 31)) {
-            if (button->detail == 1 && inside) {
+            if (button->detail == 1 && inside && can_choose(h, button->time)) {
                 h->selected = h->press_row = row; h->press_at = button->time;
                 h->pressed = 2; h->dirty = 1;
             } else if (button->detail == 1 && choice_at(h, button->event_x, button->event_y, &bit))
@@ -587,7 +671,7 @@ int fr_host_picker_step(struct fr_host_picker *h, uint32_t *ordinal, uint32_t *a
         uint64_t age = (uint64_t)h->candidate_age + elapsed + 1;
         h->candidate = 0;
         if (age < 250) {
-            *ordinal = h->press_row; *age_ms = (uint32_t)age;
+            *ordinal = h->matches[h->press_row]; *age_ms = (uint32_t)age;
             /* The choices shown at confirmation; a toggle after the press
              * already invalidated that candidate. */
             if (h->has_choices) *choices = h->choices;

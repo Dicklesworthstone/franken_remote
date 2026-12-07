@@ -1453,8 +1453,11 @@ The machine window shows each candidate's canonical certificate name, stable
 node ID and a direct/relayed/unknown route hint from that discovery snapshot.
 Names and IDs wrap rather than hiding their distinguishing suffixes. Up to
 1024 candidates are retained in name-then-ID order, with keyboard and mouse
-pagination through the entire list. Arrows move the highlight, Page Up/Down or
-the wheel changes page, and Home/End reaches the first/last candidate. A fresh
+pagination through the entire list. Type up to 24 unmodified ASCII letters, digits,
+hyphens or periods to find a substring in either the certificate name or stable
+ID. Matching ignores case. Backspace removes one character and Delete clears
+the filter. Arrows move the highlight, Page Up/Down or the wheel changes page,
+and Home/End reaches the first/last match. A fresh
 Enter press and release, or a left-button press and release on the same row,
 makes the choice. Escape or closing the window cancels. The picker requires
 local focus and a supported, pinned keyboard map; changed mappings refuse the choice.

@@ -551,3 +551,62 @@ fn actual_first_key_from_a_new_keyboard_device_still_navigates() {
     enter(&screen);
     assert_eq!(chosen(&mut picker), 1);
 }
+
+fn tap(screen: &Screen, key: c_ulong) {
+    screen.key(key, true);
+    screen.key(key, false);
+}
+
+fn type_filter(screen: &Screen, text: &str) {
+    for byte in text.bytes() {
+        tap(screen, byte.into());
+    }
+    // The edited projection needs its own native redraw receipt before Enter.
+    thread::sleep(Duration::from_millis(50));
+}
+
+#[test]
+fn actual_search_by_node_id_ignores_case_and_returns_original_ordinal() {
+    let screen = Screen::start();
+    let mut catalog = rows(1024);
+    catalog[1009] = Row::new("build.tail.example", "Node-BuIlDeR77", PathHint::Direct).unwrap();
+    let mut picker = HostPicker::start(&screen.name, &catalog).unwrap();
+    screen.focus(mapped(&mut picker));
+    type_filter(&screen, "builder7");
+    enter(&screen);
+    assert_eq!(chosen(&mut picker), 1009);
+    assert!(picker.is_complete());
+}
+
+#[test]
+fn actual_empty_search_blocks_enter_and_navigation_until_an_edit_matches() {
+    let screen = Screen::start();
+    let mut picker = HostPicker::start(&screen.name, &rows(256)).unwrap();
+    screen.focus(mapped(&mut picker));
+    type_filter(&screen, "host-23z");
+    tap(&screen, 0xff57); // End with no matches.
+    enter(&screen);
+    thread::sleep(Duration::from_millis(25));
+    assert_eq!(picker.poll().unwrap(), None);
+    tap(&screen, 0xff08); // Backspace restores host-23 and host-230..239.
+    thread::sleep(Duration::from_millis(50));
+    tap(&screen, 0xff57);
+    enter(&screen);
+    assert_eq!(chosen(&mut picker), 239);
+}
+
+#[test]
+fn editing_under_held_enter_requires_fresh_confirmation_after_clearing() {
+    let screen = Screen::start();
+    let mut picker = HostPicker::start(&screen.name, &rows(256)).unwrap();
+    screen.focus(mapped(&mut picker));
+    type_filter(&screen, "node-17");
+    screen.key(0xff0d, true);
+    tap(&screen, 0xffff); // Delete clears the list filter during the press.
+    screen.key(0xff0d, false);
+    thread::sleep(Duration::from_millis(50));
+    assert_eq!(picker.poll().unwrap(), None);
+    tap(&screen, 0xff57);
+    enter(&screen);
+    assert_eq!(chosen(&mut picker), 255);
+}
