@@ -30,12 +30,6 @@ use fr_core::limits::ProtocolLimits;
 ))]
 use fr_media::quality::QualityPolicy;
 use serde::Serialize;
-#[cfg(any(
-    feature = "linux-desktop",
-    all(target_os = "macos", feature = "macos-desktop"),
-    all(test, target_os = "linux")
-))]
-use std::io::Write;
 use std::{
     fmt::Write as _,
     fs::File,
@@ -187,53 +181,17 @@ fn open_regular_readonly(path: &Path) -> Result<File, Failure> {
         all(test, target_os = "linux")
     )
 ))]
-fn write_private_regular_file(path: &Path, bytes: &[u8]) -> Result<(), Failure> {
-    use rustix::fs::{self, FileType, Mode, OFlags};
-    let fd = fs::open(
-        path,
-        OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::RUSR | Mode::WUSR,
+#[path = "diagnostics_output.rs"]
+mod unix_output;
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos"),
+    any(
+        feature = "linux-desktop",
+        all(target_os = "macos", feature = "macos-desktop"),
+        all(test, target_os = "linux")
     )
-    .map_err(|errno| {
-        if errno == rustix::io::Errno::LOOP {
-            Failure::new(
-                "diagnostics_unsafe_path",
-                "Refusing to export diagnostics through a symlink; use a private regular file path.",
-                1,
-            )
-        } else {
-            Failure::new(
-                "diagnostics_io_failed",
-                "Could not open the diagnostic export destination; verify parent directory permissions.",
-                1,
-            )
-        }
-    })?;
-    let stat = fs::fstat(&fd).map_err(|_| {
-        Failure::new(
-            "diagnostics_io_failed",
-            "Could not verify the diagnostic export file type.",
-            1,
-        )
-    })?;
-    if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
-        return Err(Failure::new(
-            "diagnostics_unsafe_path",
-            "Diagnostic export destination must be a regular file.",
-            1,
-        ));
-    }
-    let mut file = File::from(fd);
-    file.write_all(bytes)
-        .and_then(|()| file.sync_all())
-        .map_err(|_| {
-            Failure::new(
-                "diagnostics_io_failed",
-                "Could not write the sanitized diagnostic bundle to disk.",
-                1,
-            )
-        })
-}
+))]
+use unix_output::write_private_regular_file;
 
 #[cfg(all(
     not(any(target_os = "linux", target_os = "macos")),
@@ -244,6 +202,7 @@ fn write_private_regular_file(path: &Path, bytes: &[u8]) -> Result<(), Failure> 
     )
 ))]
 fn write_private_regular_file(path: &Path, bytes: &[u8]) -> Result<(), Failure> {
+    use std::io::Write as _;
     if let Ok(meta) = std::fs::symlink_metadata(path) {
         if meta.file_type().is_symlink() || !meta.file_type().is_file() {
             return Err(Failure::new(

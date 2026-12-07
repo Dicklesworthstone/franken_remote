@@ -56,6 +56,18 @@ Pass `--diagnostics-out /absolute/path/session.json` to `fr connect` on Linux
 or macOS. Inspect the resulting file offline with
 `fr doctor --replay-diagnostics /absolute/path/session.json --json`.
 
+Exports use a new private file with owner read/write permissions, then publish
+it atomically in the selected directory. Existing writable regular files are
+replaced after the complete bundle is written and synchronized. Hard links to
+the previous file retain its previous contents.
+
+Choose a parent directory owned by the current user or root. A directory
+writable by other users must have the sticky bit, as a normal system temporary
+directory does. Symlink and special-file destinations are refused. A write or
+publication failure preserves the previous export. A
+`diagnostics_durability_unconfirmed` result means publication succeeded and
+directory synchronization failed, leaving crash durability unconfirmed.
+
 The optional `native_completion.last_attempt_media` record carries the final
 viewer's decode and compositor-submission counts, repair requests, completed
 recoveries, decoded picture dimensions and last reported host quality settings.
