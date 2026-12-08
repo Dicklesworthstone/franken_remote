@@ -27,7 +27,7 @@ curl -fsSL "https://raw.githubusercontent.com/Dicklesworthstone/franken_remote/m
 
 Append `-s -- --host` to that command to also share this machine's desktop, which registers a per-user LaunchAgent on macOS or a systemd user service on Linux. Append `-s -- --client-only` to install only the viewer.
 
-**iPhone and iPad.** With QR-capable builds of FrankenRemote Host and the iOS app, start sharing on the Mac and choose **Show setup code**, then tap **Scan setup code** on iOS. Review the machine before opening a view-only session. See the [Mac host guide](docs/macos-host.md#set-up-the-included-mac-app) for machine-link and manual setup.
+**iPhone and iPad.** With QR-capable builds of FrankenRemote Host and the iOS app, open the Mac host and choose **Start sharing** if needed. The Mac shows its setup code when ready. In the iOS app, tap **Scan setup code** to open the Mac in view-only mode. See the [Mac host guide](docs/macos-host.md#set-up-the-included-mac-app) for machine-link and manual setup.
 
 **Windows.** This installs the FrankenRemote desktop app, which lists your tailnet's machines, and the `fr-windows` command. Run it in PowerShell:
 

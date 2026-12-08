@@ -17,6 +17,9 @@ pub struct RobotStatusData {
     pub local_node_name: String,
     /// Primary Tailscale IP address.
     pub local_ip: String,
+    /// All current node addresses from the installed Tailscale authority.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub local_ips: Vec<String>,
     /// Number of active remote connections; `None` when nothing tracks them.
     pub active_sessions_count: Option<usize>,
     /// Currently connected host, if any.

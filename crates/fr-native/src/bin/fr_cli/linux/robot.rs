@@ -47,6 +47,7 @@ pub(super) fn run_status(
             .addresses()
             .first()
             .map_or_else(String::new, ToString::to_string),
+        local_ips: node.addresses().iter().map(ToString::to_string).collect(),
         // Sessions live in foreground `fr connect` processes; none is tracked here.
         active_sessions_count: None,
         active_host: None,

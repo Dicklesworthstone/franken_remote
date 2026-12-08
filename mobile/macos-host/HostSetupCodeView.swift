@@ -3,30 +3,23 @@ import SwiftUI
 
 struct HostSetupCodeView: View {
     let link: URL
-    @Environment(\.dismiss) private var dismiss
     @State private var symbol: CGImage?
     @State private var failed = false
 
     var body: some View {
         VStack(spacing: 16) {
-            Text("Scan on your iPhone or iPad").font(.title2.bold())
-            Text("Open FrankenRemote and tap Scan setup code. Hold the camera here until both frames are scanned.")
+            Text("Open FrankenRemote on your iPhone or iPad and tap **Scan setup code**.")
                 .multilineTextAlignment(.center)
             if failed {
                 Label("Couldn’t make a setup code. Send the machine link instead.", systemImage: "exclamationmark.triangle")
             } else {
                 PixelPerfectSetupCode(image: symbol)
-                    .frame(width: 290, height: 290)
+                    .frame(width: 264, height: 264)
                     .accessibilityLabel("Animated FrankenRemote setup code")
             }
-            HStack {
-                ShareLink(item: link) { Label("Send machine link", systemImage: "square.and.arrow.up") }
-                Spacer()
-                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
-            }
+            ShareLink(item: link) { Label("Send machine link", systemImage: "square.and.arrow.up") }
         }
-        .padding(24)
-        .frame(width: 390)
+        .frame(maxWidth: .infinity)
         .task { await play() }
     }
 
@@ -34,7 +27,7 @@ struct HostSetupCodeView: View {
         let images = MachineSetupCode.frames(for: link.absoluteString)?.compactMap(MachineSetupCodeImage.render)
         guard let images, images.count == 2 else { failed = true; return }
         // Match FrankenTerm's playback model: hold each complete QR image,
-        // then replace it with a sharp cut. Dismissing the sheet cancels playback.
+        // then replace it with a sharp cut. Losing the listener cancels playback.
         var next = 0
         while !Task.isCancelled {
             symbol = images[next]

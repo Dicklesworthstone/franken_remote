@@ -33,7 +33,7 @@ private func portOccupied(_ port: UInt16) -> Bool {
 
 private func refusalMessage(_ code: String, port: UInt16) -> String {
     if code == "listener_failed" {
-        if portOccupied(port) { return "Another service took port "+String(port)+". Choose Start host to try the next available port." }
+        if portOccupied(port) { return "Another service took the port. Start sharing again to use an available port." }
         return "The host could not open its listener. Check that Tailscale is connected and try again."
     }
     return "Sharing stopped ("+code+"). Check Tailscale and the Mac permissions shown above."
@@ -68,43 +68,79 @@ private final class HostModel: ObservableObject {
     @Published var running = false
     @Published var stopping = false
     @Published var listeningPort: UInt16?
-    @Published private(set) var listeningAddresses: Set<String> = []
+    @Published private var listeningAddresses: Set<String> = []
+    @Published private(set) var identity: HostTailnetIdentity?
+    @Published private(set) var background = BackgroundHost.unavailable
+    @Published private(set) var checked = false
+    @Published private(set) var checkingStart = false
+    @Published private(set) var waitingForScreenRecording = false
 
-    var machineLink: URL? {
-        guard let port = listeningPort, !machineName.isEmpty, !listeningAddresses.isEmpty else { return nil }
-        let route = listeningAddresses.count == 1 ? listeningAddresses.first : nil
-        return URL(string: "fr://"+machineName+":"+String(port)+(route.map { "?via="+$0 } ?? ""))
+    var endpoint: HostListeningEndpoint? {
+        if running, let identity, let port = listeningPort, !stopping {
+            return HostListeningEndpoint(addresses: listeningAddresses.intersection(identity.addresses), port: port)
+        }
+        if !running, case .listening(let endpoint) = background { return endpoint }
+        return nil
     }
+
     @Published var detail = ""
-    @Published var machineName = ""
     private var child: Process?
     private var lifeline: Pipe?
+    private var startGeneration = UUID()
 
-    func refreshName(for original: Process? = nil) async {
-        let result = await Task.detached { () -> String in
-            let proc = Process(), output = Pipe()
-            proc.executableURL = helper("fr")
-            proc.arguments = ["status", "--json"]
-            proc.standardOutput = output
-            proc.standardError = FileHandle.nullDevice
-            do { try proc.run() } catch { return "" }
-            let bytes = output.fileHandleForReading.readDataToEndOfFile()
-            proc.waitUntilExit()
-            guard proc.terminationStatus == 0,
-                  let json = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
-                  let data = json["data"] as? [String: Any], data["tailnet_connected"] as? Bool == true,
-                  let raw = data["local_node_name"] as? String else { return "" }
-            let name = raw.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
-            guard name.hasSuffix(".ts.net"), name.utf8.count <= 253,
-                  name.range(of: #"^[a-z0-9-]+(\.[a-z0-9-]+)*\.ts\.net$"#, options: .regularExpression) != nil else { return "" }
-            return name
-        }.value
-        if let original, child !== original || stopping { return }
-        machineName = result
+    func monitor() async {
+        while !Task.isCancelled {
+            let original = child
+            let generation = startGeneration
+            if !checkingStart {
+                let snapshot = await readStatus(checkBackground: original == nil)
+                if !Task.isCancelled, child === original, startGeneration == generation, !checkingStart {
+                    apply(snapshot, includingBackground: original == nil)
+                }
+            }
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+        }
     }
 
-    func start() {
-        guard child == nil, let executable = Bundle.main.executableURL else { return }
+    func start() async {
+        guard child == nil, !checkingStart else { return }
+        startGeneration = UUID()
+        checkingStart = true
+        defer { checkingStart = false }
+        detail = ""
+        let snapshot = await readStatus(checkBackground: true)
+        apply(snapshot, includingBackground: true)
+        guard identity != nil else { return }
+        switch background {
+        case .listening: return
+        case .unavailable:
+            detail = "Couldn’t check the background host. Try again."
+        case .installed:
+            let started = await Task.detached { BackgroundHost.startInstalled() }.value
+            detail = started ? "Waiting for background sharing…" : "Couldn’t start the background host. Check its macOS sharing permissions."
+        case .absent:
+            launchCompanionHost()
+        }
+    }
+
+    private func readStatus(checkBackground: Bool) async -> HostSetupStatus {
+        let client = helper("fr")
+        return await Task.detached(priority: .utility) {
+            HostSetupStatus.read(client: client, checkBackground: checkBackground)
+        }.value
+    }
+
+    private func apply(_ status: HostSetupStatus, includingBackground: Bool) {
+        if identity != status.identity { identity = status.identity }
+        if includingBackground && background != status.background {
+            background = status.background
+            if case .listening = background { detail = "" }
+        }
+        if !checked { checked = true }
+    }
+
+    private func launchCompanionHost() {
+        guard let executable = Bundle.main.executableURL else { return }
         guard let port = (UInt16(8443)...8452).first(where: { !portOccupied($0) }) else {
             detail = "Ports 8443 through 8452 are all in use. Close an unused host and try again."
             return
@@ -129,8 +165,9 @@ private final class HostModel: ObservableObject {
                     guard let entry = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else { continue }
                     let event = entry["event"] as? String
                     let address = entry["address"] as? String
+                    let permission = entry["permission"] as? String
                     let refusal = entry["outcome"] as? String == "refusal" ? entry["code"] as? String : nil
-                    await self?.receive(event: event, address: address, refusal: refusal, port: port, from: proc)
+                    await self?.receive(event: event, address: address, permission: permission, refusal: refusal, port: port, from: proc)
                 }
             } catch { /* The exit status below also covers a closed output pipe. */ }
             proc.waitUntilExit()
@@ -138,19 +175,19 @@ private final class HostModel: ObservableObject {
         }
     }
 
-    private func receive(event: String?, address: String?, refusal: String?, port: UInt16, from proc: Process) {
+    private func receive(event: String?, address: String?, permission: String?, refusal: String?, port: UInt16, from proc: Process) {
         guard child === proc, !stopping else { return }
-        if event == "listening", let address, address.hasSuffix(":"+String(port)) {
-            let ip = String(address.dropLast(String(port).count + 1)).trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
-            guard let route = MachineRoute.address(ip) else { return }
-            if listeningPort == nil, machineName.isEmpty {
-                Task { await refreshName(for: proc) }
-            }
-            listeningAddresses.insert(route)
+        if event == "listening", let address, let socket = HostListeningEndpoint.socket(address[...]), socket.port == port {
+            listeningAddresses.insert(socket.ip)
             listeningPort = port
-            detail = port == 8443 ? "" : "Port 8443 was in use. Send the link below to connect on port "+String(port)+"."
+            waitingForScreenRecording = false
+            detail = ""
+        } else if event == "awaiting_permission", permission == "screen_recording" {
+            waitingForScreenRecording = true
+            detail = "Allow Screen Recording to start sharing this Mac."
         } else if let refusal {
             listeningPort = nil
+            waitingForScreenRecording = false
             detail = refusalMessage(refusal, port: port)
         } else if event == "share_ended" {
             listeningPort = nil
@@ -170,6 +207,7 @@ private final class HostModel: ObservableObject {
             detail = "The host stopped. Check Tailscale and the Mac permissions shown above, then try again."
         }
         listeningPort = nil; child = nil; lifeline = nil; running = false; stopping = false
+        waitingForScreenRecording = false
     }
 
     func stop() {
@@ -187,61 +225,62 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
 
 private struct HostWindow: View {
     @StateObject private var host = HostModel()
-    @State private var showSetupCode = false
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 14) {
                 Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 64, height: 64)
                 VStack(alignment: .leading) {
                     Text("Share this Mac").font(.title.bold())
-                    Text("Connect from FrankenRemote on iPhone or iPad.")
+                    Text("Use your Mac from FrankenRemote on iPhone or iPad.")
                 }
             }
             Divider()
-            Text("Connect both devices to the same Tailscale account. Closing this app ends its host session.")
-            HStack {
-                Link("Get Tailscale", destination: URL(string: "https://tailscale.com/download/mac")!)
-                Spacer()
-                Button("Refresh machine name") { Task { await host.refreshName() } }
-            }
-            if !host.machineName.isEmpty {
-                LabeledContent("Machine name") { Text(host.machineName).textSelection(.enabled) }
+            if let identity = host.identity, let endpoint = host.endpoint, let link = endpoint.link(name: identity.name) {
+                HostSetupCodeView(link: link).id(link)
+                if !host.running {
+                    Label("Sharing in the background", systemImage: "checkmark.circle").foregroundStyle(.secondary)
+                }
+                DisclosureGroup("Connection details") {
+                    LabeledContent("Machine name") { Text(identity.name).textSelection(.enabled) }
+                    LabeledContent("Port", value: String(endpoint.port))
+                    ForEach(endpoint.addresses.sorted(), id: \.self) { address in
+                        LabeledContent("Tailscale address") { Text(address).textSelection(.enabled) }
+                    }
+                }
+            } else if !host.checked || host.checkingStart {
+                ProgressView("Checking this Mac…")
+            } else if host.identity == nil {
+                Text("Connect Tailscale on this Mac and sign in to the same account on your iPhone or iPad.")
+                Button("Open Tailscale", action: openTailscale).buttonStyle(.borderedProminent)
+            } else if host.running {
+                Text(host.stopping ? "Stopping sharing…" : "Getting ready to share…")
             } else {
-                Text("In the iOS app, add the full .ts.net name shown in Tailscale for this Mac.").foregroundStyle(.secondary)
-            }
-            Divider()
-            Toggle("Allow pointer and keyboard control", isOn: $host.allowControl).disabled(host.running)
-            if host.allowControl {
-                Toggle("Share plain-text clipboard during control", isOn: $host.shareClipboard).disabled(host.running)
-            }
-            Text("Allow Screen Recording on the Mac. To control it, also allow Accessibility.").font(.callout)
-            HStack {
-                Link("Screen Recording", destination: URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
-                Link("Accessibility", destination: URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
-            }
-            HStack {
-                Button(host.running ? "Stop host" : "Start host") { if host.running { host.stop() } else { host.start() } }
-                    .buttonStyle(.borderedProminent).disabled(host.stopping)
-                Text(host.stopping ? "Stopping…" : host.listeningPort.map { "Listening on port "+String($0) } ?? (host.running ? "Starting host…" : "This host is off"))
-            }
-            if !host.detail.isEmpty { Text(host.detail).font(.caption).textSelection(.enabled).lineLimit(4) }
-            if let url = host.machineLink {
-                ForEach(host.listeningAddresses.sorted(), id: \.self) { address in
-                    LabeledContent("Tailscale address") { Text(address).textSelection(.enabled) }
+                if host.background == .absent {
+                    Toggle("Allow pointer and keyboard control", isOn: $host.allowControl)
+                    if host.allowControl {
+                        Toggle("Share plain-text clipboard during control", isOn: $host.shareClipboard)
+                        Link("Open Accessibility Settings", destination: URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
+                    }
                 }
-                HStack {
-                    Button { showSetupCode = true } label: { Label("Show setup code", systemImage: "qrcode") }
-                        .buttonStyle(.borderedProminent)
-                    ShareLink(item: url) { Label("Send machine link", systemImage: "square.and.arrow.up") }
-                }
+                Button("Start sharing") { Task { await host.start() } }.buttonStyle(.borderedProminent)
+            }
+            if !host.detail.isEmpty { Text(host.detail).foregroundStyle(.secondary) }
+            if host.waitingForScreenRecording {
+                Link("Open Screen Recording Settings", destination: URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
+            }
+            if host.running {
+                Button("Stop sharing") { host.stop() }.disabled(host.stopping)
             }
         }
-        .padding(24).frame(width: 490).fixedSize(horizontal: false, vertical: true)
-        .task { await host.refreshName() }
-        .sheet(isPresented: $showSetupCode) {
-            if let link = host.machineLink { HostSetupCodeView(link: link) }
-        }
-        .onChange(of: host.machineLink) { _, _ in showSetupCode = false }
+        .padding(24).frame(width: 460).fixedSize(horizontal: false, vertical: true)
+        .task { await host.monitor() }
+    }
+
+    private func openTailscale() {
+        let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "io.tailscale.ipn.macsys")
+            ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: "io.tailscale.ipn.macos")
+        if let app { NSWorkspace.shared.open(app) }
+        else if let download = URL(string: "https://tailscale.com/download/mac") { NSWorkspace.shared.open(download) }
     }
 }
 

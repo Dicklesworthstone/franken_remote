@@ -82,7 +82,7 @@ enum SessionEnd: Equatable {
         case .tlsRefused:
             return "The host's certificate was not valid for this name. The host must serve its Tailscale HTTPS certificate."
         case .unreachable:
-            return "Check that Tailscale is connected on both devices and that the computer is sharing on the saved port. If you added the Mac by name, scan its setup code or enter the Tailscale address shown in FrankenRemote Host."
+            return "Check that Tailscale is connected on both devices and that FrankenRemote Host is sharing. If the Mac’s setup changed, scan its current setup code."
         case .hostRefused:
             return "The host's policy refused this session, or the host declined approval."
         case .hostBusy:
@@ -107,6 +107,7 @@ enum SessionEnd: Equatable {
 /// display refresh (`pump`). Input calls are cheap and never block.
 final class RemoteSession: ObservableObject, InputSink {
     let host: SavedHost
+    let setup: MachineSetup?
     let handle: FrHandle
     let controlCapable: Bool
     let clipboardRequested: Bool
@@ -156,8 +157,9 @@ final class RemoteSession: ObservableObject, InputSink {
     /// it shows 1:1), or 0, 0 for the host's native pixels.
     init(host: SavedHost, control: Bool, requestControl: Bool,
          screen: (width: UInt32, height: UInt32) = (0, 0),
-         download: FileDownloadResource? = nil, clipboard: Bool = true) throws {
+         download: FileDownloadResource? = nil, clipboard: Bool = true, setup: MachineSetup? = nil) throws {
         self.host = host
+        self.setup = setup
         self.controlCapable = control
         self.clipboardRequested = control && clipboard
         self.clipboardStatus = ClipboardStatus(requested: control && clipboard)

@@ -223,6 +223,7 @@ fn test_robot_status_golden_roundtrip() {
         tailnet_connected: true,
         local_node_name: "laptop-controller".into(),
         local_ip: "100.64.0.2".into(),
+        local_ips: vec!["100.64.0.2".into(), "fd7a:115c:a1e0::2".into()],
         active_sessions_count: Some(1),
         active_host: Some("workstation-alpha".into()),
         active_role: Some("control".into()),
@@ -232,7 +233,7 @@ fn test_robot_status_golden_roundtrip() {
     let envelope = RobotEnvelope::success(1_700_000_006_000, AcknowledgementStage::Observed, data);
     assert_envelope_roundtrip(
         &envelope,
-        "\"local_node_name\": \"laptop-controller\"|\"active_lease_handle\": \"lease-local-a1b2c3d4\"",
+        "\"local_node_name\": \"laptop-controller\"|\"local_ips\"|\"fd7a:115c:a1e0::2\"|\"active_lease_handle\": \"lease-local-a1b2c3d4\"",
         "Local Node: laptop-controller (100.64.0.2)|Lease Handle: lease-local-a1b2c3d4",
         Some(&inner_human),
     );

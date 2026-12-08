@@ -20,11 +20,11 @@ struct MachineCodeScanner: View {
                 if scenePhase == .active && access == .ready {
                     MachineCodeCamera(onCode: receive, onUnavailable: { access = .unavailable })
                         .clipShape(.rect(cornerRadius: 16))
-                    Text(invalidLink ? "This setup code does not contain a valid machine link."
-                         : "Keep the Mac’s setup code in view until both frames are scanned.")
+                    Text(invalidLink ? "Point the camera at the setup code in FrankenRemote Host."
+                         : "Point at the Mac’s setup code. Its desktop opens once the connection is verified.")
                         .font(.footnote).multilineTextAlignment(.center)
                     ProgressView(value: Double(collector.receivedCount), total: 2) {
-                        Text("\(collector.receivedCount) of 2 frames scanned")
+                        Text("Reading setup code…")
                     }
                     if collector.receivedCount > 0 {
                         Button("Start over") { collector = .init(); invalidLink = false }

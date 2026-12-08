@@ -23,7 +23,7 @@ struct HostSetupView: View {
                 Link("Windows and Linux host downloads", destination: releases)
             }
             Section("Open your desktop") {
-                Text("If the Mac offers Show setup code, choose it, then tap Scan setup code here. Point the camera at the animation and review the machine before opening it.")
+                Text("Start sharing on the Mac. When its setup code appears, tap Scan setup code here and point the camera at the Mac. FrankenRemote opens the desktop once it verifies the connection.")
                 Text("You can also choose Send machine link on the Mac and open it on this device. For manual setup, enter the full .ts.net name, listening port, and an optional Tailscale address in Add a machine.")
                 Text("Tap the saved machine to view the screen. Choose Control when you want to interact and your host allows it.")
             }

@@ -19,6 +19,29 @@ final class SessionInterruptionTests: XCTestCase {
     }
 
     @MainActor
+    func testScanningUsesTheAdvertisedEndpointInViewOnlyBeforeSaving() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+        let store = HostStore(defaults: defaults, isValidName: { _ in true })
+        let settings = AppSettings(defaults: defaults)
+        settings.controlOnConnect = true
+        let model = AppModel(store: store, settings: settings, monitor: nil)
+        defer { model.disconnect() }
+        let code = try XCTUnwrap(MachineLink(text: "fr://studio.tailtest.ts.net:8444?via=fd7a:115c:a1e0::cafe"))
+
+        model.connectSetup(code, scanned: true)
+        XCTAssertNil(model.session, "an inactive scanner cannot open a view")
+        model.scenePhaseChanged(.active)
+        model.connectSetup(code, scanned: true)
+        let session = try XCTUnwrap(model.session)
+        XCTAssertFalse(session.controlCapable)
+        XCTAssertFalse(session.clipboardRequested)
+        XCTAssertEqual(session.host.port, 8444)
+        XCTAssertEqual(session.host.linkAddress, code.address)
+        XCTAssertTrue(session.host.dialsDirectly)
+        XCTAssertTrue(store.hosts.isEmpty, "a pending handshake cannot save the scanned route")
+    }
+
+    @MainActor
     func testPendingReceiveHandoffRequiresAnOnlineGestureAndKeepsOriginalDestination() throws {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
         let store = HostStore(defaults: defaults, isValidName: { _ in true })

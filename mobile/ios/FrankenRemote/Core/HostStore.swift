@@ -93,6 +93,13 @@ struct MachineLink: Equatable {
     }
 }
 
+/// A connection can use a freshly advertised endpoint before that endpoint
+/// becomes the saved machine. Keep the original row for the eventual write.
+struct MachineSetup: Equatable {
+    let host: SavedHost
+    let original: SavedHost?
+}
+
 /// An explicit port in the link or pasted hostname takes precedence over the form default.
 struct MachineAddressInput {
     let name: String
@@ -188,22 +195,45 @@ final class HostStore: ObservableObject {
         hosts.first { $0.name.caseInsensitiveCompare(link.name) == .orderedSame }
     }
 
-    /// Resolve again on acceptance. Changing a saved port takes its own
-    /// confirmation against the row the user reviewed.
-    func accept(_ link: MachineLink, updatingPortOf reviewed: SavedHost? = nil) -> SavedHost? {
-        if var saved = savedHost(for: link) {
-            guard saved.port == link.port || (saved.id == reviewed?.id && saved.port == reviewed?.port) else { return nil }
-            let original = saved
-            saved.port = link.port
-            if let address = link.address {
-                guard saved.permitsRoute(address) else { return nil }
-                saved.linkAddress = address
-            }
-            if saved != original { update(saved) }
-            return saved
+    func prepareSetup(_ link: MachineLink, refreshRoute: Bool = false) -> MachineSetup? {
+        let original = savedHost(for: link)
+        var offered = original ?? SavedHost(id: UUID(), name: link.name, port: link.port)
+        if let address = link.address {
+            guard offered.permitsRoute(address) else { return nil }
+            offered.linkAddress = address
+        } else if refreshRoute {
+            // The Mac emitted its current listener, so an old direct route
+            // cannot override this code's choice to use the name.
+            offered.linkAddress = nil
+            offered.direct = nil
         }
-        guard reviewed == nil else { return nil }
-        return add(link.name, port: link.port, linkAddress: link.address)
+        offered.port = link.port
+        return MachineSetup(host: offered, original: original)
+    }
+
+    /// Publish a setup only after the original connection verifies the selected
+    /// endpoint. Edits or removal during a dial take precedence over the result.
+    @discardableResult
+    func finishSetup(_ setup: MachineSetup, verifiedPin: String) -> Bool {
+        let offered = setup.host
+        guard let observed = Self.pinAddresses(verifiedPin, name: offered.name),
+              offered.linkAddress.map({ observed == [$0] }) ?? true else { return false }
+        let index = hosts.firstIndex { $0.name == offered.name }
+        var saved = offered
+        if let original = setup.original {
+            guard let index else { return false }
+            let current = hosts[index]
+            guard current.id == original.id, current.port == original.port, current.pin == original.pin,
+                  current.linkAddress == original.linkAddress, current.direct == original.direct else { return false }
+            saved.nickname = current.nickname
+        } else if index != nil {
+            return false
+        }
+        saved = Self.recordingPin(verifiedPin, addresses: observed, for: saved)
+        if let index { hosts[index] = saved }
+        else { hosts.append(saved) }
+        save()
+        return true
     }
 
     func update(_ host: SavedHost, reviewedRoute: Bool = false) {
@@ -234,27 +264,31 @@ final class HostStore: ObservableObject {
     func recordPin(_ pin: String, for id: UUID) {
         guard let index = hosts.firstIndex(where: { $0.id == id }) else { return }
         guard let observed = Self.pinAddresses(pin, name: hosts[index].name) else { return }
-        if let saved = hosts[index].pin {
-            if let kept = Self.pinAddresses(saved, name: hosts[index].name),
-               kept.isSubset(of: observed), kept != observed {
-                hosts[index].pin = pin
-            } else if let route = hosts[index].linkAddress, observed == [route],
-                      let kept = Self.pinAddresses(saved, name: hosts[index].name),
-                      !kept.contains(route), hosts[index].permitsRoute(route) {
+        hosts[index] = Self.recordingPin(pin, addresses: observed, for: hosts[index])
+        save()
+    }
+
+    private static func recordingPin(_ pin: String, addresses observed: Set<String>, for host: SavedHost) -> SavedHost {
+        var updated = host
+        if let saved = host.pin, let kept = pinAddresses(saved, name: host.name) {
+            if kept.isSubset(of: observed) {
+                updated.pin = pin
+            } else if let route = host.linkAddress, observed == [route],
+                      !kept.contains(route), host.permitsRoute(route) {
                 // A direct dial reports only the exact address it reached.
                 // Rust's canonical pin orders IPv4 before IPv6.
                 if route.contains(":") {
-                    hosts[index].pin = saved + " " + route
+                    updated.pin = saved + " " + route
                 } else {
-                    let prefix = "fr-pin-v1 \(hosts[index].name) "
-                    hosts[index].pin = prefix + route + " " + saved.dropFirst(prefix.count)
+                    let prefix = "fr-pin-v1 \(host.name) "
+                    updated.pin = prefix + route + " " + saved.dropFirst(prefix.count)
                 }
             }
-        } else {
-            hosts[index].pin = pin
+        } else if host.pin == nil {
+            updated.pin = pin
         }
-        hosts[index].lastConnected = Date()
-        save()
+        updated.lastConnected = Date()
+        return updated
     }
 
     /// The address fields of `fr-pin-v1 <name> <addresses>` for exactly

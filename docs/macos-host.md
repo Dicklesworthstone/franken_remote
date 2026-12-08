@@ -13,12 +13,12 @@ On an Apple silicon Mac running macOS 14 or later, use **Set up my computer** in
 
 1. Install the standalone Tailscale app from [Tailscale for Mac](https://tailscale.com/download/mac). Connect the Mac and iPhone or iPad using the same Tailscale account. The network needs [MagicDNS and HTTPS certificates](https://tailscale.com/docs/how-to/set-up-https-certificates).
 2. Open **FrankenRemote Host**. Allow Screen Recording when macOS asks. To use the pointer and keyboard from iOS, select **Allow pointer and keyboard control** and grant Accessibility. Clipboard sharing is a separate choice.
-3. Choose **Start host**. Once the Mac shows a listening port, choose **Show setup code**. In FrankenRemote on the iPhone or iPad, tap **Scan setup code** and keep the animation in view until both frames are scanned. Review the machine and choose **Save and view only**.
-4. To interact after opening a view-only session, disconnect and select the saved machine in **Machines**. Choose a display if prompted, then choose **Control** in the viewer toolbar. **In control** confirms the host granted control. Use **Stop host** or quit the Mac app to end the session it started.
+3. Choose **Start sharing** if the Mac is off. The animated setup code appears as soon as the listener is ready. Open FrankenRemote on the iPhone or iPad, tap **Scan setup code**, and point the camera at the Mac. The app starts a view-only session and saves the machine when viewing begins.
+4. To interact after opening a view-only session, disconnect and select the saved machine in **Machines**. Choose a display if prompted, then choose **Control** in the viewer toolbar. **In control** confirms the host granted control. Use **Stop sharing** or quit the Mac app to end the session it started.
 
-The animated code needs builds with QR setup on both devices. **Send machine link** also works with previous clients that accept machine links. The code and the link carry the full MagicDNS name, actual UDP port and, for a single-address listener, its Tailscale address. For manual setup, enter the name and port shown by the host. Use the displayed address if MagicDNS doesn't resolve to the listening address family.
+The animated code needs builds with QR setup on both devices. **Send machine link** also works with previous clients that accept machine links. The code and the link carry the full MagicDNS name, actual UDP port and, for a single-address listener, its Tailscale address. For manual setup, open **Connection details** on the Mac to find the name, port and listening address.
 
-The command-line installation below also supports a host that starts automatically when you log in.
+If the command-line installation already launched a host at login, the Mac app finds the per-user LaunchAgent and uses its active listener for the setup code. The app checks that the registered `frd` process owns the socket and that its address belongs to this node in the installed Tailscale API. When the Mac app shows **Sharing in the background**, manage the service as described under [Operate](#operate).
 
 ## Install the command-line host
 

@@ -60,6 +60,7 @@ final class AppModel: ObservableObject {
         var host: SavedHost
         var control: Bool
         var receiveFiles = false
+        var setup: MachineSetup? = nil
     }
     /// A start waiting for this app's directory fetch to the same machine to
     /// finish (`connect`), shown on the home screen while it waits.
@@ -107,9 +108,10 @@ final class AppModel: ObservableObject {
         let controlCapable: Bool
         let retirement: InterruptedRetirement?
         let reason: String
+        var setup: MachineSetup? = nil
 
         func renewed(reason: String) -> Self {
-            Self(host: host, controlCapable: controlCapable, retirement: retirement, reason: reason)
+            Self(host: host, controlCapable: controlCapable, retirement: retirement, reason: reason, setup: setup)
         }
     }
 
@@ -170,8 +172,17 @@ final class AppModel: ObservableObject {
         connect(host, control: control, receiveFiles: receiveFiles, after: nil)
     }
 
+    func connectSetup(_ link: MachineLink, scanned: Bool) {
+        guard sceneIsActive, session == nil, starting == nil else { return }
+        guard let setup = store.prepareSetup(link, refreshRoute: scanned) else {
+            startError = "This Mac’s Tailscale address differs from the saved machine. Check that it’s the Mac you meant to connect to."
+            return
+        }
+        connect(setup.host, control: false, receiveFiles: false, after: nil, setup: setup)
+    }
+
     private func connect(_ host: SavedHost, control: Bool, receiveFiles: Bool, after offer: ReconnectOffer?,
-                         retryViewing: Bool = false) {
+                         retryViewing: Bool = false, setup: MachineSetup? = nil) {
         // A delayed picker action cannot consume a handoff or open a service
         // while another scene owns the foreground.
         guard sceneIsActive else { return }
@@ -194,10 +205,10 @@ final class AppModel: ObservableObject {
         }
         let retirement = offer?.retirement ?? retiringInterruption
         guard listingFrom == host.name || receiveFiles || retiredReceiver != nil || offer != nil || retirement != nil else {
-            start(host, control: control, requestControl: observeFirst ? false : nil, clipboard: !observeFirst)
+            start(host, control: control, requestControl: observeFirst ? false : nil, clipboard: !observeFirst, setup: setup)
             return
         }
-        starting = SessionStart(host: host, control: control, receiveFiles: receiveFiles)
+        starting = SessionStart(host: host, control: control, receiveFiles: receiveFiles, setup: setup)
         resuming = offer
         connectTask = Task { @MainActor [weak self] in
             if let retirement {
@@ -265,7 +276,7 @@ final class AppModel: ObservableObject {
             self.resuming = nil
             self.retiringInterruption = nil
             self.start(host, control: control, requestControl: observeFirst ? false : nil,
-                       download: download, clipboard: !observeFirst)
+                       download: download, clipboard: !observeFirst, setup: setup)
         }
     }
 
@@ -311,24 +322,32 @@ final class AppModel: ObservableObject {
     }
 
     private func start(_ host: SavedHost, control: Bool, requestControl: Bool? = nil,
-                       download: FileDownloadResource? = nil, clipboard: Bool = true) {
+                       download: FileDownloadResource? = nil, clipboard: Bool = true, setup: MachineSetup? = nil) {
         do {
             let next = try RemoteSession(host: host, control: control,
                                          requestControl: control && (requestControl ?? settings.controlOnConnect),
-                                         screen: Self.screenPixels(), download: download, clipboard: clipboard)
-            next.$observedPin
-                .compactMap { $0 }
-                .sink { [weak self] pin in
-                    // The offered destination can outlive edits to its saved row.
-                    guard let store = self?.store, let saved = store.host(host.id),
-                          saved.name == host.name, saved.port == host.port,
-                          saved.linkAddress == host.linkAddress,
-                          saved.dialsDirectly == host.dialsDirectly,
-                          saved.pin == host.pin || saved.pin == pin else { return }
-                    store.recordPin(pin, for: host.id)
-                }
-                .store(in: &subscriptions)
-            store.markConnected(host.id)
+                                         screen: Self.screenPixels(), download: download, clipboard: clipboard, setup: setup)
+            if let setup {
+                next.$observedPin.combineLatest(next.$phase)
+                    .compactMap { pin, phase in phase.isViewing ? pin : nil }
+                    .prefix(1)
+                    .sink { [weak self] pin in _ = self?.store.finishSetup(setup, verifiedPin: pin) }
+                    .store(in: &subscriptions)
+            } else {
+                next.$observedPin
+                    .compactMap { $0 }
+                    .sink { [weak self] pin in
+                        // The offered destination can outlive edits to its saved row.
+                        guard let store = self?.store, let saved = store.host(host.id),
+                              saved.name == host.name, saved.port == host.port,
+                              saved.linkAddress == host.linkAddress,
+                              saved.dialsDirectly == host.dialsDirectly,
+                              saved.pin == host.pin || saved.pin == pin else { return }
+                        store.recordPin(pin, for: host.id)
+                    }
+                    .store(in: &subscriptions)
+                store.markConnected(host.id)
+            }
             session = next
         } catch RemoteSession.StartError.invalid {
             startError = "That machine name or its saved pin isn't valid. Edit the machine and try again."
@@ -459,7 +478,7 @@ final class AppModel: ObservableObject {
     /// interrupted control-capable session needs a new physical Control tap.
     func reconnect(_ offer: ReconnectOffer) {
         guard reconnectOffer?.id == offer.id, online, sceneIsActive else { return }
-        connect(offer.host, control: offer.controlCapable, receiveFiles: false, after: offer)
+        connect(offer.host, control: offer.controlCapable, receiveFiles: false, after: offer, setup: offer.setup)
     }
 
     @discardableResult
@@ -484,7 +503,7 @@ final class AppModel: ObservableObject {
         let host = original.displaySwitchHost() ?? original.host
         trackRetirement(original)
         connect(host, control: original.controlCapable && !viewOnly, receiveFiles: false,
-                after: nil, retryViewing: true)
+                after: nil, retryViewing: true, setup: original.setup)
     }
 
     private func interruptViewing(reason: String) {
@@ -494,18 +513,18 @@ final class AppModel: ObservableObject {
         } else if let starting {
             // The queued start has not opened a service. Drop all one-use choices.
             reconnectOffer = ReconnectOffer(host: starting.host, controlCapable: starting.control,
-                                            retirement: retiringInterruption, reason: reason)
+                                            retirement: retiringInterruption, reason: reason, setup: starting.setup)
         }
         cancelStart()
         guard let original = session else { return }
         if !original.phase.isEnded {
-            let host = original.displaySwitchHost()
+            let host = original.displaySwitchHost() ?? original.setup?.host
             original.close()
             original.setVisible(false)
             let retirement = trackRetirement(original)
             if let host {
                 reconnectOffer = ReconnectOffer(host: host, controlCapable: original.controlCapable,
-                                                retirement: retirement, reason: reason)
+                                                retirement: retirement, reason: reason, setup: original.setup)
             } else {
                 startError = reason + " Select the machine again to verify its identity."
             }

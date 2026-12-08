@@ -68,29 +68,27 @@ the address and uses it to reach the named machine after the user accepts.
 TLS still verifies the full machine name, and the host checks the peer through
 Tailscale. A link cannot replace a previously pinned address. Credentials, IP
 literals as hostnames, paths, other query parameters and fragments are refused.
-The recipient reviews the name, port and any supplied address, then chooses
+The recipient reviews the machine and can open its **Connection details**, then chooses
 **Save and view only** for a new machine or **View only** for a saved one.
-If the port differs from a saved machine’s, choose **Update port and view only**
-to accept the new port and open a view. The saved address pin is checked on
-that connection.
+FrankenRemote tries the link’s port and address and saves them when viewing
+begins. A failed connection leaves any existing entry intact.
 Opening a link during a connection leaves the current session in place.
 If a terminal or messaging app displays the link as plain text, copy the output
 of `fr hosts link ALIAS` into **Add a machine**. The form shows the port from
 the link and **Save** adds it to Machines for later use.
 
-**Scanning a Mac’s setup code.** In FrankenRemote Host, select **Start host**
-and **Show setup code**. On the phone, tap **Scan setup code**, allow camera
-access and point the camera at the animation. The scanner collects two frames
-for the same link and verifies that they match before opening the same machine
-review. It uses the camera locally and closes it when the scanner is dismissed
-or the app leaves the foreground. Sending a machine link uses the same
-review without needing the camera.
+**Scanning a Mac’s setup code.** The Mac displays the animation when its host
+is ready. On the phone, tap **Scan setup code**, allow camera access and point
+the camera at the Mac. The scanner verifies that the frames match, then
+FrankenRemote opens a view-only connection and saves the machine when viewing
+begins. The camera runs locally while the scanner is open and the app is in the
+foreground. Sending a machine link provides an alternative to scanning.
 
 **Manual setup.** In **Add a machine**, enter the full `.ts.net` name. Use
 the host’s actual listening port, either in the Port field or as `name:port`.
-If the name alone cannot reach the host, fill in **Tailscale address** with
-the exact listening address displayed by the Mac. The address selects the
-route, and the named TLS certificate still identifies the machine.
+If the name alone cannot reach the host, enter its listening address under
+**Connection details**. The address selects the route, and the named TLS
+certificate identifies the machine.
 
 **The machine list.** Tailscale offers no way for another iOS app to list the
 tailnet's machines, so a FrankenRemote host lists them instead. A host started

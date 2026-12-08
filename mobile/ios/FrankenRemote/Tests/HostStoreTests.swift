@@ -34,7 +34,7 @@ final class HostStoreTests: XCTestCase {
         XCTAssertNil(s.add("other.tail1f21e.ts.net", port: 0))
     }
 
-    func testMachineLinksReviewWithoutSavingAndReuseTheSavedIdentity() throws {
+    func testASetupLinkIsSavedOnlyAfterItConnects() throws {
         let s = store()
         let url = try XCTUnwrap(URL(string: "frs://MAC.tailtest.ts.net:18443"))
         let link = try XCTUnwrap(MachineLink(url))
@@ -42,7 +42,12 @@ final class HostStoreTests: XCTestCase {
         XCTAssertEqual(link.port, 18443)
         XCTAssertTrue(s.hosts.isEmpty)
 
-        var host = try XCTUnwrap(s.accept(link))
+        let setup = try XCTUnwrap(s.prepareSetup(link))
+        XCTAssertTrue(s.hosts.isEmpty)
+        XCTAssertFalse(s.finishSetup(setup, verifiedPin: "fr-pin-v1 other.tailtest.ts.net 100.64.0.1"))
+        XCTAssertTrue(s.hosts.isEmpty)
+        XCTAssertTrue(s.finishSetup(setup, verifiedPin: "fr-pin-v1 mac.tailtest.ts.net 100.64.0.1"))
+        var host = try XCTUnwrap(s.host(setup.host.id))
         host.nickname = "Work"
         host.pin = "fr-pin-v1 mac.tailtest.ts.net 100.64.0.1"
         host.direct = true
@@ -50,11 +55,11 @@ final class HostStoreTests: XCTestCase {
         let shared = try XCTUnwrap(host.shareURL)
         XCTAssertEqual(shared.absoluteString, "fr://mac.tailtest.ts.net:18443")
         XCTAssertEqual(MachineLink(shared), link)
-        XCTAssertEqual(s.accept(link), host)
+        XCTAssertEqual(s.prepareSetup(link)?.host, host)
 
         let different = try XCTUnwrap(MachineLink(try XCTUnwrap(URL(string: "fr://mac.tailtest.ts.net"))))
         XCTAssertEqual(different.port, 8443)
-        XCTAssertNil(s.accept(different))
+        XCTAssertEqual(s.prepareSetup(different)?.host.port, 8443)
         XCTAssertEqual(s.hosts, [host])
         XCTAssertEqual(store().hosts, [host])
     }
@@ -66,14 +71,17 @@ final class HostStoreTests: XCTestCase {
         let link = try XCTUnwrap(MachineLink(text: text))
         XCTAssertTrue(s.hosts.isEmpty)
         XCTAssertEqual(MachineAddressInput(text, portField: "8443").linkAddress, route)
-        let host = try XCTUnwrap(s.accept(link))
+        let setup = try XCTUnwrap(s.prepareSetup(link))
+        let host = setup.host
         XCTAssertNil(host.pin)
         XCTAssertTrue(host.dialsDirectly)
         XCTAssertEqual(host.connectionPin, "fr-pin-v1 mac.tailtest.ts.net "+route)
         XCTAssertEqual(host.shareURL.flatMap(MachineLink.init), link)
-        s.recordPin(try XCTUnwrap(host.connectionPin), for: host.id)
+        XCTAssertFalse(s.finishSetup(setup, verifiedPin: "fr-pin-v1 mac.tailtest.ts.net 100.64.0.1"))
+        XCTAssertTrue(s.hosts.isEmpty)
+        XCTAssertTrue(s.finishSetup(setup, verifiedPin: try XCTUnwrap(host.connectionPin)))
         let other = try XCTUnwrap(MachineLink(text: "fr://mac.tailtest.ts.net:8444?via=fd7a:115c:a1e0::abcd"))
-        XCTAssertNil(s.accept(other))
+        XCTAssertNil(s.prepareSetup(other))
         XCTAssertEqual(store().host(host.id)?.pin, host.connectionPin)
         s.forgetPin(host.id)
         XCTAssertNil(s.host(host.id)?.connectionPin)
@@ -134,36 +142,59 @@ final class HostStoreTests: XCTestCase {
         let oldPin = "fr-pin-v1 mac.tailtest.ts.net 100.64.0.1"
         s.recordPin(oldPin, for: previous.id)
         let link = try XCTUnwrap(MachineLink(text: "fr://mac.tailtest.ts.net:8443?via=fd7a:115c:a1e0::cafe"))
-        let reviewed = try XCTUnwrap(s.accept(link))
+        let setup = try XCTUnwrap(s.prepareSetup(link))
+        let reviewed = setup.host
         XCTAssertEqual(reviewed.id, previous.id)
         XCTAssertTrue(reviewed.dialsDirectly)
         XCTAssertEqual(reviewed.pin, oldPin)
         let dial = try XCTUnwrap(reviewed.connectionPin)
         XCTAssertEqual(dial, "fr-pin-v1 mac.tailtest.ts.net fd7a:115c:a1e0::cafe")
-        s.recordPin(dial, for: previous.id)
+        XCTAssertNil(s.host(previous.id)?.linkAddress)
+        XCTAssertTrue(s.finishSetup(setup, verifiedPin: dial))
         XCTAssertEqual(store().host(previous.id)?.pin, oldPin + " fd7a:115c:a1e0::cafe")
         let different = try XCTUnwrap(MachineLink(text: "fr://mac.tailtest.ts.net:8443?via=fd7a:115c:a1e0::abcd"))
-        XCTAssertNil(s.accept(different))
+        XCTAssertNil(s.prepareSetup(different))
     }
 
-    func testUpdatingThePortRequiresTheReviewedRowAndKeepsItsPin() throws {
+    func testScanningANewPortKeepsTheSavedRowUntilVerification() throws {
         let s = store()
         let host = try XCTUnwrap(s.add("mac.tailtest.ts.net", port: 8443, nickname: "Studio"))
         let pin = "fr-pin-v1 mac.tailtest.ts.net 100.65.1.2"
         s.recordPin(pin, for: host.id)
-        var reviewed = try XCTUnwrap(s.host(host.id))
+        var edited = try XCTUnwrap(s.host(host.id))
         let link = try XCTUnwrap(MachineLink(text: "fr://mac.tailtest.ts.net:8444?via=100.65.1.2"))
-        XCTAssertNil(s.accept(link))
-        reviewed.port = 8445
-        s.update(reviewed)
-        XCTAssertNil(s.accept(link, updatingPortOf: host))
-        let accepted = try XCTUnwrap(s.accept(link, updatingPortOf: reviewed))
+        let first = try XCTUnwrap(s.prepareSetup(link, refreshRoute: true))
+        XCTAssertEqual(first.host.port, 8444)
+        XCTAssertEqual(s.host(host.id)?.port, 8443)
+        edited.port = 8445
+        s.update(edited)
+        XCTAssertFalse(s.finishSetup(first, verifiedPin: pin))
+        XCTAssertEqual(s.host(host.id)?.port, 8445)
+        let next = try XCTUnwrap(s.prepareSetup(link, refreshRoute: true))
+        edited.nickname = "Renamed while connecting"
+        s.update(edited)
+        XCTAssertTrue(s.finishSetup(next, verifiedPin: pin))
+        let accepted = try XCTUnwrap(s.host(host.id))
         XCTAssertEqual(accepted.id, host.id)
         XCTAssertEqual(accepted.port, 8444)
-        XCTAssertEqual(accepted.nickname, "Studio")
+        XCTAssertEqual(accepted.nickname, "Renamed while connecting")
         XCTAssertEqual(accepted.pin, pin)
         XCTAssertEqual(accepted.linkAddress, "100.65.1.2")
-        XCTAssertEqual(s.host(host.id), accepted)
+        XCTAssertEqual(s.hosts, [accepted])
+    }
+
+    func testANewCodeCanReplaceAnOldRoutingHintWithoutChangingThePin() throws {
+        let s = store()
+        let host = try XCTUnwrap(s.add("mac.tailtest.ts.net", port: 8443, linkAddress: "100.65.1.2"))
+        let pin = "fr-pin-v1 mac.tailtest.ts.net 100.65.1.2"
+        s.recordPin(pin, for: host.id)
+        let link = try XCTUnwrap(MachineLink(text: "fr://mac.tailtest.ts.net:8443"))
+        XCTAssertEqual(s.prepareSetup(link)?.host.linkAddress, "100.65.1.2")
+        let scanned = try XCTUnwrap(s.prepareSetup(link, refreshRoute: true))
+        XCTAssertFalse(scanned.host.dialsDirectly)
+        XCTAssertTrue(s.finishSetup(scanned, verifiedPin: pin))
+        XCTAssertEqual(s.host(host.id)?.pin, pin)
+        XCTAssertNil(s.host(host.id)?.linkAddress)
     }
 
     func testMachineLinkRejectsCredentialsAmbiguousTargetsAndUnusablePorts() {

@@ -79,7 +79,7 @@ xcrun swiftc -parse-as-library -target arm64-apple-macos14.0 -module-cache-path 
   "$root/mobile/ios/FrankenRemote/Core/MachineRoute.swift" \
   "$root/mobile/ios/FrankenRemote/Core/MachineSetupCode.swift" \
   "$root/mobile/ios/FrankenRemote/Core/MachineSetupCodeImage.swift" \
-  "$root/mobile/macos-host/Host.swift" "$root/mobile/macos-host/HostSetupCodeView.swift" \
+  "$root/mobile/macos-host/Host.swift" "$root/mobile/macos-host/HostSetupCodeView.swift" "$root/mobile/macos-host/HostSetupStatus.swift" \
   -o "$app/Contents/MacOS/FrankenRemoteHost"
 codesign --force --options runtime --timestamp --sign "$identity" "$app"
 codesign --verify --strict --deep "$app"

@@ -3,6 +3,7 @@ import SwiftUI
 /// The home screen: the user's saved machines, add-by-name, and the
 /// reconnect offer after the app comes back to the foreground.
 struct MachinePickerView: View {
+    @Environment(\.scenePhase) private var scenePhase
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var store: HostStore
     @EnvironmentObject private var settings: AppSettings
@@ -10,6 +11,7 @@ struct MachinePickerView: View {
     @State private var showSettings = false
     @State private var showSetup = false
     @State private var showScanner = false
+    @State private var scannedLink: MachineLink?
     @State private var showReceivedFiles = false
     @State private var confirmReceiving = false
     @State private var receiveHost: SavedHost?
@@ -56,7 +58,7 @@ struct MachinePickerView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                if !store.hosts.isEmpty {
+                if !store.hosts.isEmpty || model.startError != nil || model.reconnectOffer != nil {
                     Section {
                         ForEach(sortedHosts) { host in
                             HostRow(host: host) { control in
@@ -73,8 +75,10 @@ struct MachinePickerView: View {
                             let hosts = sortedHosts
                             for index in offsets { store.remove(hosts[index].id) }
                         }
-                        Button { showScanner = true } label: {
-                            Label("Scan setup code", systemImage: "qrcode.viewfinder")
+                        if store.hosts.isEmpty {
+                            Button { showScanner = true } label: {
+                                Label("Scan setup code", systemImage: "qrcode.viewfinder")
+                            }
                         }
                         Button { editing = .add } label: {
                             Label("Add a machine", systemImage: "plus.circle")
@@ -82,6 +86,8 @@ struct MachinePickerView: View {
                     } header: {
                         Text("Machines")
                     }
+                }
+                if !store.hosts.isEmpty {
                     DirectorySection(listing: model.listing, asking: model.listingFrom) { machine, control in
                         model.connect(machine, control: control)
                     } receiveFiles: { machine in
@@ -100,6 +106,14 @@ struct MachinePickerView: View {
                         Image(systemName: "tray.and.arrow.down")
                     }
                     .accessibilityLabel("Received files")
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    if !store.hosts.isEmpty {
+                        Button { showScanner = true } label: {
+                            Image(systemName: "qrcode.viewfinder")
+                        }
+                        .accessibilityLabel("Scan setup code")
+                    }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -128,10 +142,10 @@ struct MachinePickerView: View {
                         }
                 }
             }
-            .sheet(isPresented: $showScanner) {
+            .sheet(isPresented: $showScanner, onDismiss: connectAfterScanning) {
                 MachineCodeScanner { link in
+                    scannedLink = link
                     showScanner = false
-                    review(link)
                 }
             }
             .sheet(isPresented: $showReceivedFiles) { ReceivedFilesView() }
@@ -151,7 +165,8 @@ struct MachinePickerView: View {
                 Text("Once you take control, this host can send selected files into FrankenRemote on this device: up to 256 MiB per file and 1 GiB for this session. Existing files are kept. Nothing opens automatically. This permission ends with the original connection; a reconnect needs a new choice.")
             }
             .overlay {
-                if store.hosts.isEmpty && pendingLink == nil && linkError == nil {
+                if store.hosts.isEmpty && pendingLink == nil && linkError == nil &&
+                    model.startError == nil && model.reconnectOffer == nil && model.starting == nil {
                     ContentUnavailableView {
                         Label("No machines yet", systemImage: "desktopcomputer")
                     } description: {
@@ -178,29 +193,18 @@ struct MachinePickerView: View {
     private var linkReview: some View {
         if let link = pendingLink {
             let saved = store.savedHost(for: link)
-            let portUpdate = saved.flatMap { $0.port == link.port ? nil : $0 }
             Section {
-                Text(verbatim: "\(link.name):\(link.port)")
-                    .textSelection(.enabled)
-                if let address = link.address { LabeledContent("Tailscale address", value: address) }
+                Text(verbatim: link.name).textSelection(.enabled)
+                DisclosureGroup("Connection details") {
+                    LabeledContent("Port", value: String(link.port))
+                    if let address = link.address { LabeledContent("Tailscale address", value: address) }
+                }
                 if let saved, let address = link.address, !saved.permitsRoute(address) {
                     Text("This address conflicts with the saved machine. Check the address in Edit machine.")
                 } else {
-                    if let portUpdate {
-                        Text("Update the saved port from \(portUpdate.port.formatted(.number.grouping(.never))) to \(link.port.formatted(.number.grouping(.never))).")
-                    }
-                    let action = portUpdate != nil ? "Update port and view only" : (saved == nil ? "Save and view only" : "View only")
-                    Button(action) {
-                        guard model.session == nil, model.starting == nil else {
-                            dismissLink()
-                            return
-                        }
+                    Button(saved == nil ? "Save and view only" : "View only") {
                         dismissLink()
-                        if let host = store.accept(link, updatingPortOf: portUpdate) {
-                            model.connect(host, control: false)
-                        } else {
-                            linkError = "This link conflicts with the saved machine. Check the name, port and saved address in Edit machine."
-                        }
+                        model.connectSetup(link, scanned: false)
                     }
                 }
                 Button("Dismiss", role: .cancel) { dismissLink() }
@@ -217,8 +221,18 @@ struct MachinePickerView: View {
         }
     }
 
+    private func connectAfterScanning() {
+        guard let scannedLink else { return }
+        self.scannedLink = nil
+        guard model.session == nil, model.starting == nil else { return }
+        if scenePhase == .active { model.connectSetup(scannedLink, scanned: true) }
+        else { review(scannedLink) }
+    }
+
     private func review(_ link: MachineLink?) {
         guard model.session == nil, model.starting == nil else { return }
+        scannedLink = nil
+        showScanner = false
         pendingLink = link
         linkError = link == nil ? "This link needs a full MagicDNS machine name and an optional service port." : nil
     }
@@ -428,6 +442,7 @@ struct HostEditor: View {
     @State private var nickname = ""
     @State private var port = ""
     @State private var route = ""
+    @State private var showConnectionDetails = false
     @State private var loaded = false
 
     private var existing: SavedHost? {
@@ -468,38 +483,36 @@ struct HostEditor: View {
                     TextField("Studio Mac", text: $nickname)
                 }
                 Section {
-                    if address.portFromLink || address.portFromName {
-                        if let port = address.port {
-                            LabeledContent(address.portFromLink ? "Port from link" : "Port from name", value: String(port))
+                    DisclosureGroup("Connection details", isExpanded: $showConnectionDetails) {
+                        Text("Port").font(.caption).foregroundStyle(.secondary)
+                        if address.portFromLink || address.portFromName {
+                            if let port = address.port {
+                                LabeledContent(address.portFromLink ? "Port from link" : "Port from name", value: String(port))
+                            } else {
+                                Text("Enter a port from 1 to 65535 in the machine name.").foregroundStyle(.orange)
+                            }
                         } else {
-                            Text("Enter a port from 1 to 65535 in the machine name.").foregroundStyle(.orange)
+                            TextField("8443", text: $port).keyboardType(.numberPad)
                         }
-                    } else {
-                        TextField("8443", text: $port).keyboardType(.numberPad)
-                    }
-                } header: {
-                    Text("Port")
-                } footer: {
-                    Text("The port FrankenRemote listens on there (frd's default is 8443).")
-                }
-                Section {
-                    if address.addressFromLink, let route = address.linkAddress {
-                        LabeledContent("Address from link", value: route)
-                    } else {
-                        TextField("Tailscale IPv4 or IPv6 address", text: $route)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .keyboardType(.URL)
-                    }
-                } header: {
-                    Text("Tailscale address (optional)")
-                } footer: {
-                    if address.invalidAddress {
-                        Text("Enter a Tailscale IPv4 or IPv6 address.").foregroundStyle(.orange)
-                    } else if routeConflicts {
-                        Text("This address conflicts with the saved address pin.").foregroundStyle(.orange)
-                    } else {
-                        Text("If the name alone cannot reach the host, enter the listening address shown in FrankenRemote Host.")
+                        Text("Tailscale address (optional)").font(.caption).foregroundStyle(.secondary)
+                        if address.addressFromLink, let route = address.linkAddress {
+                            LabeledContent("Address from link", value: route)
+                        } else {
+                            TextField("Tailscale IPv4 or IPv6 address", text: $route)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .keyboardType(.URL)
+                        }
+                        if address.invalidAddress {
+                            Text("Enter a Tailscale IPv4 or IPv6 address.").foregroundStyle(.orange)
+                        } else if routeConflicts {
+                            Text("This address conflicts with the saved address pin.").foregroundStyle(.orange)
+                        } else if address.port == nil && !address.portFromName {
+                            Text("Enter a port from 1 to 65535.").foregroundStyle(.orange)
+                        } else {
+                            Text("The default port is 8443. FrankenRemote Host shows its port and address under Connection details.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
                     }
                 }
                 if let host = existing, host.pin != nil {
@@ -522,6 +535,9 @@ struct HostEditor: View {
                 }
             }
             .onAppear(perform: load)
+            .onChange(of: address.port == nil || address.invalidAddress || routeConflicts) { _, problem in
+                if loaded, problem { showConnectionDetails = true }
+            }
             .onChange(of: address.name) { previous, current in
                 if let host = existing, previous == host.name, current != host.name, route == host.linkAddress {
                     route = ""
