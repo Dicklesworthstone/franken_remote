@@ -92,10 +92,10 @@ use frd::{
             NativeCapture, PositionedAction, Source,
         },
     },
-    worker::{Deadline, Launch, LocalPresenter},
+    worker::{Deadline, Launch, LocalPresenter, LocalRetirement},
 };
 use std::{
-    cell::Cell,
+    cell::RefCell,
     future::{Future, poll_fn},
     ops::ControlFlow,
     pin::pin,
@@ -2059,7 +2059,15 @@ fn run(shared: &Arc<Shared>, config: Config, playback: Option<PlaybackFactory>) 
     let focus_closed = shared.focus_close_requested.load(Ordering::SeqCst)
         && completion::focus_closed(result, app.service_succeeded, closed, stopped, terminal);
     let reconnect_ready = completion::reconnect_ready(result, app.cleanup_succeeded, terminal);
-    let (code, detail) = ending(result, closed, stopped, terminal);
+    let (code, mut detail) = ending(result, closed, stopped, terminal);
+    if terminal.is_none()
+        && matches!(result, Err(Failure::Cleanup | Failure::CleanupExpired))
+        && let Some(cause) = app.preceding_failure
+        && let Some(detail) = &mut detail
+    {
+        use std::fmt::Write as _;
+        let _ = write!(detail, "; preceding: {cause:?}");
+    }
     shared.clear_presentation();
     shared.orderly_closed.store(orderly, Ordering::SeqCst);
     shared.focus_closed.store(focus_closed, Ordering::SeqCst);
@@ -2446,7 +2454,8 @@ struct Mobile {
     watch: Option<PinWatch>,
     observer: Option<NativeObserver>,
     started: bool,
-    native_started: Rc<Cell<bool>>,
+    native_retirement: Rc<RefCell<Option<LocalRetirement>>>,
+    preceding_failure: Option<Failure>,
     service_succeeded: bool,
     cleanup_succeeded: bool,
     terminal: Option<ObserverError>,
@@ -2473,7 +2482,8 @@ impl Mobile {
             watch,
             observer: None,
             started: false,
-            native_started: Rc::default(),
+            native_retirement: Rc::default(),
+            preceding_failure: None,
             service_succeeded: false,
             cleanup_succeeded: false,
             terminal: None,
@@ -2553,7 +2563,7 @@ impl Application for Mobile {
     async fn run(&mut self, attempt: u8, viewer: Viewer) -> Result<(), ObserverError> {
         self.cleanup_succeeded = false;
         if self.started
-            || self.native_started.get()
+            || self.native_retirement.borrow().is_some()
             || self.observer.is_some()
             || self.playback.is_some()
         {
@@ -2586,21 +2596,20 @@ impl Application for Mobile {
             .filter(|epoch| *epoch != 0)
             .ok_or(ObserverError::InvalidConfiguration)?;
         let shared = self.shared.clone();
-        let native_started = self.native_started.clone();
+        let native_retirement = self.native_retirement.clone();
         let approvals = self.shared.clone();
         let selection = self.shared.clone();
         let display_choice = self.display;
         let opening = viewer.observe_with_renderer(
             move |display, original| async move {
                 shared.bind_presentation_control(presentation_attempt, original)?;
-                native_started.set(true);
                 shared.events.push(Event {
                     kind: kind::VIDEO,
                     display_width: display.pixel_width,
                     display_height: display.pixel_height,
                     ..Event::default()
                 });
-                Launch::in_process(
+                let (launch, retirement) = Launch::in_process(
                     Box::new(Presenter {
                         shared,
                         attempt: presentation_attempt,
@@ -2609,7 +2618,10 @@ impl Application for Mobile {
                     }),
                     epoch,
                 )
-                .map_err(|_| ())
+                .and_then(Launch::retain_local_cleanup)
+                .map_err(|_| ())?;
+                *native_retirement.borrow_mut() = Some(retirement);
+                Ok(launch)
             },
             ObserverPolicy::default(),
             self.control.then(ClockPolicy::default),
@@ -2859,9 +2871,14 @@ impl Application for Mobile {
                         && files.is_ok()
                         && clipboard::cleanup_finished(clipboard)
                 }
-                // Approval and display selection precede the deferred native
-                // factory; once it started, losing it proves no cleanup.
-                None => !self.native_started.get(),
+                None => {
+                    let retirement = self.native_retirement.borrow().clone();
+                    if let Some(retirement) = retirement {
+                        retirement.reap(cx, deadline).await.is_ok()
+                    } else {
+                        true // Approval or selection ended before the factory ran.
+                    }
+                }
             };
             let audio = playback::reap(self.playback.as_deref(), cx, deadline).await;
             if !result || !audio {
@@ -2870,7 +2887,7 @@ impl Application for Mobile {
             self.playback = None;
             self.observer = None;
             self.started = false;
-            self.native_started.set(false);
+            *self.native_retirement.borrow_mut() = None;
             self.cleanup_succeeded = true;
             Ok(())
         }
@@ -2881,7 +2898,7 @@ impl Application for Mobile {
             Status::Connecting { attempt } => {
                 self.cleanup_succeeded = false;
                 if self.started
-                    || self.native_started.get()
+                    || self.native_retirement.borrow().is_some()
                     || self.observer.is_some()
                     || self.playback.is_some()
                 {
@@ -2891,6 +2908,7 @@ impl Application for Mobile {
                     return Err(CallbackError);
                 }
                 self.terminal = None;
+                self.preceding_failure = None;
                 self.service_succeeded = false;
                 self.shared
                     .events
@@ -2914,7 +2932,8 @@ impl Application for Mobile {
                     .events
                     .state(state::RECONNECTING, u32::from(attempt));
             }
-            Status::Cleaning { .. } | Status::Completed { .. } | Status::Stopped { .. } => {}
+            Status::Cleaning { failure, .. } => self.preceding_failure = failure,
+            Status::Completed { .. } | Status::Stopped { .. } => {}
         }
         Ok(())
     }

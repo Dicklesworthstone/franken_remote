@@ -22,7 +22,7 @@ pub use retirement::Retirement;
 mod selected;
 pub use selected::MonitorDiscovery;
 mod local;
-pub use local::LocalPresenter;
+pub use local::{LocalPresenter, LocalRetirement};
 pub mod lifecycle;
 pub use lifecycle::*;
 
@@ -125,7 +125,7 @@ pub struct Launch {
     fit_target: bool,
     mapped_target: Option<worker::presentation::MappedX11Target>,
     retirement: Option<retirement::Registration>,
-    local: Option<Box<dyn LocalPresenter>>,
+    local: Option<local::Presenter>,
     #[cfg(target_os = "linux")]
     observation: Option<std::os::fd::OwnedFd>,
 }
@@ -225,7 +225,7 @@ impl Launch {
             fit_target: false,
             mapped_target: None,
             retirement: None,
-            local: Some(presenter),
+            local: Some(local::Presenter::new(presenter)),
             #[cfg(target_os = "linux")]
             observation: None,
         })
@@ -251,6 +251,17 @@ impl Launch {
         let (registration, owner) = retirement::Registration::new();
         self.retirement = Some(registration);
         Ok((self, owner))
+    }
+
+    /// Observe destruction of this exact in-process presenter even if a
+    /// failed bootstrap never returns its configured worker.
+    pub fn retain_local_cleanup(mut self) -> Result<(Self, LocalRetirement), Error> {
+        let retirement = self
+            .local
+            .as_mut()
+            .ok_or(Error::InvalidLaunch)?
+            .retain_cleanup()?;
+        Ok((self, retirement))
     }
     /// Select a locally owned UI window before decoder startup. This is private
     /// launch configuration, never a peer request or a decoder-selected input

@@ -538,6 +538,42 @@ fn blocked_configuration_expires_while_the_authority_future_keeps_running() {
 }
 
 #[test]
+fn abandoned_decoder_bootstrap_can_confirm_only_its_original_presenter_retirement() {
+    RuntimeBuilder::current_thread()
+        .blocking_threads(1, 2)
+        .build()
+        .unwrap()
+        .block_on(async {
+            let cx = Cx::current().unwrap();
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let (presenter, mut gate) = stalling(&calls, Stage::Configure);
+            let (launch, retirement) = Launch::in_process(Box::new(presenter), 7)
+                .unwrap()
+                .retain_local_cleanup()
+                .unwrap();
+            let config = record();
+            let startup_deadline = Deadline::after(&cx, Duration::from_secs(2)).unwrap();
+            let mut starting = Box::pin(Worker::start_decoder(
+                &cx,
+                launch,
+                configuration(),
+                &config,
+                startup_deadline,
+            ));
+            entered(&cx, &mut starting, &mut gate).await;
+            drop(starting);
+            let short = Deadline::after(&cx, Duration::from_millis(25)).unwrap();
+            assert_eq!(retirement.reap(&cx, short).await, Err(Error::Deadline));
+            no_release(&calls);
+
+            gate.release.send(()).unwrap();
+            let cleanup = Deadline::after(&cx, Duration::from_secs(1)).unwrap();
+            retirement.reap(&cx, cleanup).await.unwrap();
+            assert_eq!(calls.lock().unwrap().last(), Some(&Call::Dropped));
+        });
+}
+
+#[test]
 fn native_submit_overlay_snapshot_and_destructor_stalls_keep_cleanup_pending() {
     for stage in [
         Stage::Submit,

@@ -32,7 +32,7 @@ use std::{
     pin::pin,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
         mpsc::{self, Receiver, SyncSender},
     },
     task::Poll,
@@ -74,6 +74,75 @@ pub trait LocalPresenter: Send {
     /// configuration, between commands, on this presenter's same native task.
     fn refresh(&mut self) -> Result<(), worker::Error> {
         Ok(())
+    }
+}
+
+const PENDING: u8 = 0;
+const RETIRED: u8 = 1;
+const FAILED: u8 = 2;
+
+/// Positive evidence of destruction of an original in-process presenter.
+/// It remains usable if bootstrap aborts before returning its worker.
+#[derive(Clone)]
+pub struct LocalRetirement {
+    status: Arc<AtomicU8>,
+}
+
+impl LocalRetirement {
+    pub async fn reap(&self, cx: &Cx, deadline: Deadline) -> Result<(), Error> {
+        bounded(cx, deadline, || Ok(deadline.0), async {
+            loop {
+                match self.status.load(Ordering::Acquire) {
+                    RETIRED => return Ok(()),
+                    FAILED => return Err(Error::Unavailable),
+                    _ => {
+                        let wake = now(cx)?.as_nanos().saturating_add(5_000_000);
+                        sleep_until(Time::from_nanos(wake).min(deadline.0)).await;
+                    }
+                }
+            }
+        })
+        .await
+    }
+}
+
+struct ReportRetirement(LocalRetirement);
+
+impl Drop for ReportRetirement {
+    fn drop(&mut self) {
+        // A destructor that unwinds cannot attest successful native cleanup.
+        let status = if std::thread::panicking() {
+            FAILED
+        } else {
+            RETIRED
+        };
+        self.0.status.store(status, Ordering::Release);
+    }
+}
+
+pub(super) struct Presenter {
+    // Field order matters: publish the receipt only after native destruction.
+    native: Box<dyn LocalPresenter>,
+    retirement: Option<ReportRetirement>,
+}
+
+impl Presenter {
+    pub(super) fn new(native: Box<dyn LocalPresenter>) -> Self {
+        Self {
+            native,
+            retirement: None,
+        }
+    }
+
+    pub(super) fn retain_cleanup(&mut self) -> Result<LocalRetirement, Error> {
+        if self.retirement.is_some() {
+            return Err(Error::InvalidLaunch);
+        }
+        let retirement = LocalRetirement {
+            status: Arc::new(AtomicU8::new(PENDING)),
+        };
+        self.retirement = Some(ReportRetirement(retirement.clone()));
+        Ok(retirement)
     }
 }
 
@@ -187,11 +256,7 @@ pub(super) struct Owner {
     join_failed: bool,
 }
 impl Owner {
-    fn start(
-        cx: &Cx,
-        presenter: Box<dyn LocalPresenter>,
-        limits: ProtocolLimits,
-    ) -> Result<Self, Error> {
+    fn start(cx: &Cx, presenter: Presenter, limits: ProtocolLimits) -> Result<Self, Error> {
         let (commands, requests) = mpsc::sync_channel(1);
         let stopped = Arc::new(AtomicBool::new(false));
         let stop = Arc::clone(&stopped);
@@ -272,7 +337,7 @@ impl Drop for Owner {
 
 fn run(
     cx: &Cx,
-    mut presenter: Box<dyn LocalPresenter>,
+    mut presenter: Presenter,
     requests: &Receiver<Request>,
     stopped: &AtomicBool,
     limits: &ProtocolLimits,
@@ -288,7 +353,7 @@ fn run(
                 if configured.is_some()
                     && (stopped.load(Ordering::Acquire)
                         || cx.checkpoint().is_err()
-                        || presenter.refresh().is_err())
+                        || presenter.native.refresh().is_err())
                 {
                     return;
                 }
@@ -323,7 +388,7 @@ fn run(
                     Absent::NotCurrent.encode().to_vec(),
                 ))
             }
-            command => command.apply(presenter.as_mut(), limits, request.maximum_capacity),
+            command => command.apply(presenter.native.as_mut(), limits, request.maximum_capacity),
         };
         if !publish(cx, request.reply, stopped, request.deadline, || {
             let (kind, body) = response?;
