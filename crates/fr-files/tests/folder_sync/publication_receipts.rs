@@ -66,7 +66,10 @@ impl Round {
 }
 
 fn assert_unchanged_round(result: &SyncRoundOutcome) {
-    assert!(result.published.is_empty());
+    assert_eq!(
+        result.published,
+        [] as [fr_files::sync::PublishedSyncEntry; 0]
+    );
     assert_eq!(result.bytes_transferred, 0);
     assert_eq!(result.conflicts_kept, 0);
     assert_eq!(result.final_phase, SyncPhase::Settled);

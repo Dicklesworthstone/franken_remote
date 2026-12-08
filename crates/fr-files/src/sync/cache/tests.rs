@@ -92,7 +92,7 @@ fn unchanged_snapshots_skip_content_work_but_force_a_full_scan_after_three_hits(
         eprintln!("Coarse filesystem timestamps: verifying conservative full-scan fallback.");
         for revision in 8..=12 {
             let current = directory.cached(&mut cache, revision, limits);
-            assert!(current == directory.canonical(revision, limits));
+            assert_eq!(current, directory.canonical(revision, limits));
             assert_eq!(reuses(&cache), 0);
         }
         return;
@@ -107,7 +107,7 @@ fn unchanged_snapshots_skip_content_work_but_force_a_full_scan_after_three_hits(
                 Ok(())
             })
             .unwrap();
-        assert!(current == first);
+        assert_eq!(current, first);
         assert_eq!(reuses(&cache), expected);
         // The real full scanner checks authority around each bounded read.
         // Hits still perform metadata/authority checks, but skip those reads.
@@ -122,7 +122,7 @@ fn unchanged_snapshots_skip_content_work_but_force_a_full_scan_after_three_hits(
         .unwrap();
     assert_eq!(reuses(&cache), 0);
     assert!(periodic_checks > hit_checks * 4);
-    assert!(refreshed == directory.canonical(8, limits));
+    assert_eq!(refreshed, directory.canonical(8, limits));
 }
 
 #[test]
@@ -157,7 +157,7 @@ fn same_size_edit_with_restored_mtime_is_detected_without_skipping_other_entries
         changed.entries["a"].sha256_hex
     );
     assert_eq!(changed.entries.len(), 2);
-    assert!(changed == directory.canonical(revision, limits));
+    assert_eq!(changed, directory.canonical(revision, limits));
     let expected_reuses = u8::from(revision == 2 && directory.precise_timestamps("b"));
     assert_eq!(reuses(&cache), expected_reuses);
     // Cache probing and fallback enumeration must not share an exhausted offset.
@@ -186,7 +186,7 @@ fn replacement_inode_cannot_reuse_an_original_file_digest() {
         first.entries["document"].sha256_hex,
         replaced.entries["document"].sha256_hex
     );
-    assert!(replaced == directory.canonical(2, limits));
+    assert_eq!(replaced, directory.canonical(2, limits));
     assert_eq!(reuses(&cache), 0);
     drop(held);
 }
@@ -200,14 +200,14 @@ fn changed_names_replace_the_snapshot_instead_of_accumulating_old_entries() {
     directory.cached(&mut cache, 1, limits);
     fs::rename(directory.path.join("before"), directory.path.join("after")).unwrap();
     let renamed = directory.cached(&mut cache, 2, limits);
-    assert!(renamed == directory.canonical(2, limits));
+    assert_eq!(renamed, directory.canonical(2, limits));
     let snapshot = &cache.snapshot.as_ref().unwrap().scan.manifest;
     assert_eq!(snapshot.entries.len(), 1);
     assert!(!snapshot.entries.contains_key("before"));
     assert!(snapshot.entries.contains_key("after"));
     directory.write("added", b"another");
     let added = directory.cached(&mut cache, 3, limits);
-    assert!(added == directory.canonical(3, limits));
+    assert_eq!(added, directory.canonical(3, limits));
     assert_eq!(
         cache.snapshot.as_ref().unwrap().scan.manifest.entries.len(),
         2
@@ -224,7 +224,7 @@ fn a_different_pinned_root_never_inherits_a_snapshot() {
     let mut cache = ScanCache::default();
     first.cached(&mut cache, 1, limits);
     let switched = second.cached(&mut cache, 2, limits);
-    assert!(switched == second.canonical(2, limits));
+    assert_eq!(switched, second.canonical(2, limits));
     assert_eq!(reuses(&cache), 0);
 }
 
@@ -281,7 +281,7 @@ fn empty_or_coarse_timestamp_sources_keep_the_full_content_and_eof_checks() {
         let mut cache = ScanCache::default();
         for revision in 1..=5 {
             let current = directory.cached(&mut cache, revision, limits);
-            assert!(current == directory.canonical(revision, limits));
+            assert_eq!(current, directory.canonical(revision, limits));
             assert_eq!(reuses(&cache), 0);
         }
     }
@@ -317,7 +317,10 @@ fn late_authority_loss_discards_the_snapshot_without_returning_cached_data() {
     });
     assert!(matches!(result, Err(SyncError::AuthorityRevoked)));
     assert!(cache.snapshot.is_none());
-    assert!(directory.cached(&mut cache, 4, limits) == directory.canonical(4, limits));
+    assert_eq!(
+        directory.cached(&mut cache, 4, limits),
+        directory.canonical(4, limits)
+    );
     assert_eq!(reuses(&cache), 0);
 }
 
@@ -340,7 +343,7 @@ fn an_edit_during_the_authority_callback_cannot_use_the_prior_digest() {
         assert_eq!(reuses(&cache), 0);
         directory.write("document", b"modified");
         let current = directory.cached(&mut cache, 3, limits);
-        assert!(current == directory.canonical(3, limits));
+        assert_eq!(current, directory.canonical(3, limits));
         assert_ne!(
             first.entries["document"].sha256_hex,
             current.entries["document"].sha256_hex
@@ -374,7 +377,7 @@ fn an_edit_during_the_authority_callback_cannot_use_the_prior_digest() {
         first.entries["document"].sha256_hex,
         current.entries["document"].sha256_hex
     );
-    assert!(current == directory.canonical(3, limits));
+    assert_eq!(current, directory.canonical(3, limits));
     assert_eq!(reuses(&cache), 0);
 }
 
@@ -433,7 +436,7 @@ fn a_small_edit_reuses_large_siblings_without_refreshing_the_full_scan_deadline(
                 Ok(())
             })
             .unwrap();
-        assert!(current == directory.canonical(revision, limits));
+        assert_eq!(current, directory.canonical(revision, limits));
         assert_eq!(
             current.entries["large"].sha256_hex,
             first.entries["large"].sha256_hex
@@ -478,7 +481,7 @@ fn mixed_entry_eligibility_and_changed_names_preserve_the_canonical_merkle_root(
         .set_times(FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(1_700_000_001)))
         .unwrap();
     let current = directory.cached(&mut cache, 2, limits);
-    assert!(current == directory.canonical(2, limits));
+    assert_eq!(current, directory.canonical(2, limits));
     assert_eq!(current.entries.len(), 5);
     assert!(!current.entries.contains_key("removed"));
     assert_eq!(
@@ -546,7 +549,7 @@ fn cancelled_partial_scan_cannot_leave_reusable_large_file_evidence() {
             Ok(())
         })
         .unwrap();
-    assert!(current == directory.canonical(3, limits));
+    assert_eq!(current, directory.canonical(3, limits));
     assert_eq!(reuses(&cache), 0);
     assert!(reread_checks > 128);
 }

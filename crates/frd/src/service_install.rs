@@ -639,13 +639,12 @@ pub fn preflight_check(options: &InstallOptions) -> Result<(), ServiceError> {
     // addresses under its original node identity.
     if !options.dry_run {
         match probe_port(options.listener, options.service_port) {
-            Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
                 return Err(ServiceError::PortConflict {
                     port: options.service_port,
                 });
             }
-            Err(_) => {
+            Ok(()) | Err(_) => {
                 // Binding localhost failed for other reasons (e.g. sandbox restriction); ignore.
             }
         }

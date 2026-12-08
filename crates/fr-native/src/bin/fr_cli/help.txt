@@ -143,19 +143,17 @@ connection; reconnect never repeats choices.
 --send PATH needs --control and host frd run --files DIR: up to 8 regular files
 or portable directory roots, ordered. Symlinks/special files/existing names
 refuse; empty items survive. Upload progress/receipts are separate.
-Panel: Pause / Resume / Cancel; close hides it while accepted work continues.
-Pause never extends expiry. With viewer focus, physical Ctrl+Alt+Shift+F8/F9/F10
-pause/resume/cancel the original --send only; release each key. Ambiguous keys
-disable shortcuts.
-Open panels accept X11 file-manager Copy drops. --file-drop needs no --send;
-wait for Ready to send files. Local file URIs/Copy only; 8 selections/batch,
-8 retained batches, cumulative limits unchanged. Finish each drop before the
-next; use panel buttons. Hide stops drops; Cancel before the first ends sharing.
-Reconnect never restores drops/repeats choices. Missing: file_drop_unavailable.
-Mac/Linux --choose-receive-directory pins one existing private folder before
-connecting; needs --control, uses receiver defaults/reject-conflict, excludes
---receive, receive-policy overrides and --pick-only. Cancel/timeout never connects;
-each new viewer needs a fresh choice. Linux needs the FileChooser portal.
+Panel: Pause/Resume/Cancel. Close hides it; accepted work continues. Pause
+keeps the deadline. Focus the viewer; press and release Ctrl+Alt+Shift+F8/F9/F10
+to pause/resume/cancel the original --send. Ambiguous keys disable shortcuts.
+X11 --file-drop accepts local file URI Copy drops after Ready to send files,
+without --send: 8 items/batch, 8 retained batches, same quotas. Finish each
+batch before the next. Hide stops drops; Cancel before the first ends sharing.
+Reconnect repeats no choices. Missing support: file_drop_unavailable.
+Mac/Linux --choose-receive-directory pins a private folder before connecting.
+Needs --control; uses defaults/reject-conflict. Excludes --receive, receive
+overrides and --pick-only. Cancel/timeout opens nothing. Choose again for each
+viewer. Linux needs the FileChooser portal.
 --receive DIR: absolute, owned by you, no group/other write or symlink components.
 Host: frd run --once --input-agent PATH --send PATH... . Atomic publication,
 never open/run. Defaults: 256 MiB/selection, 1 GiB/session. --receive-max-* must be
@@ -199,27 +197,21 @@ Changes affect new submissions; queued sound drains briefly. Host/microphone/
 system volume stay unchanged.
 
 Microphone:
---microphone needs --control, explicit --microphone-source NAME, independently
-enabled/approved host endpoint and visible controls at both ends.
-Starts muted; Talk authorizes that source. Mute stops that talk generation;
-wait for capture-child exit before another Talk. Off/hide/close ends the choice.
-Connection/playback/restored permission/viewing reconnect/F8 never records.
+--microphone requires --control, --microphone-source NAME, independent host
+enablement/approval and visible controls at both ends. Starts muted; Talk
+authorizes the source under the original lease. Mute fences speech; wait for capture-child
+exit before Talk. Off, hide, close, suspend or disconnect ends the choice.
+Connection, playback, permission, reconnect and F8 never record.
 Linux: linux-desktop,linux-microphone; fr-audio-worker beside fr. Talk waits for
-host configuration and PulseAudio RECORD access. Panel needs visible space
-outside the viewer; --fit can leave room. Server: --microphone-server, else
-PULSE_SERVER, else XDG_RUNTIME_DIR/pulse/native. Local Unix socket and named
-source only; no default-source alias/creation/implicit device change/downloaded worker.
+host setup and PulseAudio RECORD access. Use --fit to leave space for the panel.
+Server: --microphone-server, PULSE_SERVER or XDG_RUNTIME_DIR/pulse/native.
+Needs a local Unix socket and named source; no implicit device change or download.
 Mac: macos-desktop,macos-microphone and matching signed fr-audio-worker.
---microphone-source default pins the current input before connecting; exact
-CoreAudio UID selects that device. Changed defaults are never followed.
---microphone-server is Linux-only.
-Mac Allow microphone prompts for that helper's permission; a NEW Talk is needed
-after grant. Allow never records. Capture requires positive host setup and the
-original control lease. Mute immediately fences speech; hide/close/lost visible
-controls/suspend/disconnect/reconnect never resumes recording.
-Installer --audio includes both Mac directions. Reports distinguish capture/
-host-app audibility; physical microphone/live-tailnet qualification is separate.
-Missing host selection is typed absence; unsafe pending output may end connection.
+Choose an exact CoreAudio UID or `default` to pin the current input before
+connecting. Allow microphone prompts for permission; Talk again after approval.
+Installer --audio includes both Mac directions. Reports separate capture and
+host-app audibility. Physical/live qualification is separate. Missing host
+selection is typed absence; unsafe pending output may end the connection.
 
 Local foreground sessions:
 disconnect TARGET / robot session close TARGET stop that target's

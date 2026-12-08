@@ -138,7 +138,7 @@ mod tests {
         assert_eq!(pages, 8);
         assert_eq!(ledger.len(), entries.len());
         let empty = plan(&entries, &ledger, &cursor);
-        assert!(empty.names.is_empty());
+        assert_eq!(empty.names, [] as [&str; 0]);
         cursor.stage(empty.continuation).unwrap();
         assert!(!cursor.settle().unwrap());
         assert_eq!(cursor.after(), Some("file-255"));

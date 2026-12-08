@@ -40,17 +40,16 @@ USAGE:
     frd --help
 
 COMMANDS:
-    run             Share this desktop over the tailnet, view-only unless --input-agent (foreground; needs root or the ingress helper)
-    status          Report host daemon health, capabilities, sessions, and restrictions
-    approval        Inspect or update local operator approval policy
-    sharing         Inspect or update tailnet sharing admission scope
-    install         Install frd as an idempotent background service (systemd / launchd)
-                    (options after `--` go to frd run, e.g. -- --input-agent PATH
-                    --logind-session ID; validated now, systemd units only)
-    uninstall       Remove installed service and unit files cleanly
-    service-status  Check whether background service is registered and active
-    ingress-helper  Root-only: own the nftables ingress rule for an unprivileged frd run
-                    (config default /etc/frankenremote/ingress-helper.json)
+    run             Share this desktop over the tailnet in the foreground
+    status          Report host health, capabilities, sessions and restrictions
+    approval        Inspect or set local approval policy
+    sharing         Inspect or set tailnet admission scope
+    install         Install a background service (systemd or launchd)
+                    (systemd validates and passes options after `--` to frd run)
+    uninstall       Remove the service and unit files
+    service-status  Check service registration and state
+    ingress-helper  Root-only nftables helper for an unprivileged frd run
+                    (default config /etc/frankenremote/ingress-helper.json)
 
 OPTIONS:
     --port PORT     Ingress port for the native QUIC listener (default: 8443)
