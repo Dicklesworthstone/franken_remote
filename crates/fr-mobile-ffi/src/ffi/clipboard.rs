@@ -52,7 +52,7 @@ pub unsafe extern "C" fn fr_session_start_with_clipboard(
         _ => return FR_INVALID,
     };
     // SAFETY: forwarded configuration/string/output contract.
-    unsafe { start(config, display, upload, receive, true, out) }
+    unsafe { start(config, display, upload, receive, true, false, out) }
 }
 
 /// # Safety

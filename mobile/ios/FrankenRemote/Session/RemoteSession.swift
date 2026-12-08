@@ -101,6 +101,13 @@ enum SessionEnd: Equatable {
         default: return true
         }
     }
+
+    var canRescanSetup: Bool {
+        switch self {
+        case .nameUnresolved, .outsideTailnet, .unreachable: return true
+        default: return false
+        }
+    }
 }
 
 /// One live session over the C ABI. Main thread: the app polls it once per
@@ -166,12 +173,16 @@ final class RemoteSession: ObservableObject, InputSink {
         self.wantsControl = control && requestControl
         self.downloadResource = download
         var out: FrHandle = 0
+        let alternateRoutePin = setup?.alternateRoutePin
         let status: Int32 = host.name.withCString { name in
             func start(_ pin: UnsafePointer<CChar>?) -> Int32 {
                 var config = FrConfig(host: name, port: host.port, control: control,
                                       direct: host.dialsDirectly, pin: pin,
                                       picture_width: screen.width,
                                       picture_height: screen.height)
+                if alternateRoutePin != nil {
+                    return fr_session_start_setup(&config, &out)
+                }
                 if control && clipboard {
                     return fr_session_start_with_clipboard(&config, UInt32(FR_DISPLAY_CHOOSE), true,
                                                            download?.token ?? 0, &out)
@@ -184,7 +195,7 @@ final class RemoteSession: ObservableObject, InputSink {
                     ? fr_session_start_with_upload(&config, UInt32(FR_DISPLAY_CHOOSE), &out)
                     : fr_session_start_with_display(&config, UInt32(FR_DISPLAY_CHOOSE), &out)
             }
-            if let pin = host.connectionPin {
+            if let pin = alternateRoutePin ?? host.connectionPin {
                 return pin.withCString { start($0) }
             }
             return start(nil)
@@ -292,7 +303,12 @@ final class RemoteSession: ObservableObject, InputSink {
     /// The next viewing session keeps this target and the offered profile,
     /// but no pending control intent, input, catalog or selected host alias.
     func displaySwitchHost() -> SavedHost? {
-        DisplayReopen.pinnedHost(host, observedPin: copyString(fr_session_copy_pin))
+        let observed = copyString(fr_session_copy_pin)
+        if let setup, let addresses = HostStore.pinAddresses(observed, name: host.name),
+           let verified = setup.verifiedHost(addresses: addresses) {
+            return DisplayReopen.pinnedHost(verified, observedPin: observed)
+        }
+        return DisplayReopen.pinnedHost(host, observedPin: observed)
     }
 
     var reopenStatus: Int32 { fr_session_reopen_status(handle) }

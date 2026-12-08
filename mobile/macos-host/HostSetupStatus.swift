@@ -1,6 +1,37 @@
 import Darwin
 import Foundation
 
+enum HostStartupProgress: Equatable {
+    case preparing, obtainingCertificate, awaitingScreenRecording, waitingForListener, listening
+    case refused(String)
+    case stopped, failed
+
+    var detail: String {
+        switch self {
+        case .preparing, .listening: return ""
+        case .obtainingCertificate: return "Getting this Mac’s Tailscale certificate…"
+        case .awaitingScreenRecording: return "Allow Screen Recording to start sharing this Mac."
+        case .waitingForListener: return "Waiting for the host listener…"
+        case .refused(let message): return message
+        case .stopped: return "Sharing stopped."
+        case .failed: return "The host stopped. Check Tailscale and the Mac permissions shown above, then try again."
+        }
+    }
+
+    func afterListenerClosed() -> Self {
+        if case .refused = self { return self }
+        return .waitingForListener
+    }
+
+    func afterExit(requested: Bool, successful: Bool) -> Self {
+        if requested || successful { return .stopped }
+        switch self {
+        case .awaitingScreenRecording, .refused: return self
+        default: return .failed
+        }
+    }
+}
+
 struct HostListeningEndpoint: Equatable {
     let port: UInt16
     let addresses: Set<String>
@@ -11,9 +42,13 @@ struct HostListeningEndpoint: Equatable {
         self.addresses = addresses
     }
 
-    func link(name: String) -> URL? {
-        let route = addresses.count == 1 ? addresses.first : nil
-        return URL(string: "fr://\(name):\(port)" + (route.map { "?via=\($0)" } ?? ""))
+    func link(name: String, includeAlternate: Bool = false) -> URL? {
+        let ordered = addresses.sorted()
+        let ipv6 = ordered.first { $0.contains(":") }
+        let ipv4 = ordered.first { !$0.contains(":") }
+        guard let primary = ipv6 ?? ipv4 else { return nil }
+        let alternate = includeAlternate && ipv6 != nil ? ipv4 : nil
+        return URL(string: "fr://\(name):\(port)?via=\(primary)" + (alternate.map { "&alternate=\($0)" } ?? ""))
     }
 
     static func socket(_ text: Substring) -> (ip: String, port: UInt16)? {

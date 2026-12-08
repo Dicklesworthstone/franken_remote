@@ -206,6 +206,25 @@ final class SessionInterruptionTests: XCTestCase {
     }
 
     @MainActor
+    func testClosingAViewFencesAnImmediateSecondPickerStart() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+        let store = HostStore(defaults: defaults, isValidName: { _ in true })
+        let model = AppModel(store: store, settings: AppSettings(defaults: defaults), monitor: nil)
+        let host = try XCTUnwrap(store.add("work.tailtest.ts.net", port: 18443))
+        model.scenePhaseChanged(.active)
+        model.connect(host, control: false)
+        let original = try XCTUnwrap(model.session)
+        model.disconnect(original)
+        XCTAssertTrue(original.phase == .closing || original.phase.isEnded)
+        XCTAssertNil(model.session)
+
+        model.connect(host, control: false)
+        XCTAssertEqual(model.starting?.host, host)
+        XCTAssertNil(model.session)
+        model.disconnect()
+    }
+
+    @MainActor
     func testPickerCannotOpenOrReplaceAnOfferOutsideAnActiveScene() throws {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
         let model = AppModel(store: HostStore(defaults: defaults, isValidName: { _ in true }),

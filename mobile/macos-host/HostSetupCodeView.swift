@@ -3,6 +3,7 @@ import SwiftUI
 
 struct HostSetupCodeView: View {
     let link: URL
+    let shareLink: URL
     @State private var symbol: CGImage?
     @State private var failed = false
 
@@ -17,7 +18,7 @@ struct HostSetupCodeView: View {
                     .frame(width: 264, height: 264)
                     .accessibilityLabel("Animated FrankenRemote setup code")
             }
-            ShareLink(item: link) { Label("Send machine link", systemImage: "square.and.arrow.up") }
+            ShareLink(item: shareLink) { Label("Send machine link", systemImage: "square.and.arrow.up") }
         }
         .frame(maxWidth: .infinity)
         .task { await play() }

@@ -80,7 +80,7 @@ final class AppModel: ObservableObject {
     /// state. A terminal receipt can be retained without its decoder, file
     /// resources or display. No user gesture is needed to collect it.
     @MainActor
-    final class InterruptedRetirement {
+    final class SessionRetirement {
         private(set) var original: RemoteSession?
         private var terminal: Int32?
 
@@ -97,16 +97,21 @@ final class AppModel: ObservableObject {
             }
             return status
         }
+
+        func freshDialStatus() -> Int32 {
+            let result = status()
+            return result == FR_CLOSED ? FR_OK : result
+        }
     }
 
-    private var retiringInterruption: InterruptedRetirement?
+    private var retiringSession: SessionRetirement?
     private var retirementTask: Task<Void, Never>?
 
     struct ReconnectOffer: Identifiable {
         let id = UUID()
         let host: SavedHost
         let controlCapable: Bool
-        let retirement: InterruptedRetirement?
+        let retirement: SessionRetirement?
         let reason: String
         var setup: MachineSetup? = nil
 
@@ -203,7 +208,7 @@ final class AppModel: ObservableObject {
             startError = "This device is offline. Connect to the network before opening a session."
             return
         }
-        let retirement = offer?.retirement ?? retiringInterruption
+        let retirement = offer?.retirement ?? retiringSession
         guard listingFrom == host.name || receiveFiles || retiredReceiver != nil || offer != nil || retirement != nil else {
             start(host, control: control, requestControl: observeFirst ? false : nil, clipboard: !observeFirst, setup: setup)
             return
@@ -213,11 +218,10 @@ final class AppModel: ObservableObject {
         connectTask = Task { @MainActor [weak self] in
             if let retirement {
                 let ready = await Self.confirmedClose {
-                    let status = retirement.status()
                     // An explicit picker choice starts independent admission
                     // after the original service exits. An offer requires
                     // successful original cleanup in addition to termination.
-                    return offer == nil && status == FR_CLOSED ? FR_OK : status
+                    offer == nil ? retirement.freshDialStatus() : retirement.status()
                 }
                 guard !Task.isCancelled else { return }
                 guard ready else {
@@ -274,7 +278,7 @@ final class AppModel: ObservableObject {
             self.connectTask = nil
             self.starting = nil
             self.resuming = nil
-            self.retiringInterruption = nil
+            self.retiringSession = nil
             self.start(host, control: control, requestControl: observeFirst ? false : nil,
                        download: download, clipboard: !observeFirst, setup: setup)
         }
@@ -444,6 +448,15 @@ final class AppModel: ObservableObject {
         listingTask?.cancel()
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
+            let retirement = self.retiringSession
+            if let retirement {
+                // Returning to the picker must leave the host's original
+                // service and listener rebind time to finish.
+                guard await Self.confirmedClose(retirement.freshDialStatus) else { return }
+            }
+            guard !Task.isCancelled, !self.sessionBusy,
+                  self.retiringSession === retirement else { return }
+            self.retiringSession = nil
             let candidates = Self.directoryCandidates(self.store.hosts)
             guard !candidates.isEmpty else {
                 self.listing = nil
@@ -482,12 +495,12 @@ final class AppModel: ObservableObject {
     }
 
     @discardableResult
-    private func trackRetirement(_ original: RemoteSession) -> InterruptedRetirement {
-        let retirement = InterruptedRetirement(original)
-        retiringInterruption = retirement
+    private func trackRetirement(_ original: RemoteSession) -> SessionRetirement {
+        let retirement = SessionRetirement(original)
+        retiringSession = retirement
         retirementTask?.cancel()
         retirementTask = Task { @MainActor [weak self, retirement] in
-            while !Task.isCancelled, self?.retiringInterruption === retirement {
+            while !Task.isCancelled, self?.retiringSession === retirement {
                 guard retirement.status() == FR_PENDING else { return }
                 try? await Task.sleep(for: .milliseconds(250))
             }
@@ -503,7 +516,7 @@ final class AppModel: ObservableObject {
         let host = original.displaySwitchHost() ?? original.host
         trackRetirement(original)
         connect(host, control: original.controlCapable && !viewOnly, receiveFiles: false,
-                after: nil, retryViewing: true, setup: original.setup)
+                after: nil, retryViewing: true, setup: original.everViewed ? nil : original.setup)
     }
 
     private func interruptViewing(reason: String) {
@@ -513,7 +526,7 @@ final class AppModel: ObservableObject {
         } else if let starting {
             // The queued start has not opened a service. Drop all one-use choices.
             reconnectOffer = ReconnectOffer(host: starting.host, controlCapable: starting.control,
-                                            retirement: retiringInterruption, reason: reason, setup: starting.setup)
+                                            retirement: retiringSession, reason: reason, setup: starting.setup)
         }
         cancelStart()
         guard let original = session else { return }
@@ -524,7 +537,8 @@ final class AppModel: ObservableObject {
             let retirement = trackRetirement(original)
             if let host {
                 reconnectOffer = ReconnectOffer(host: host, controlCapable: original.controlCapable,
-                                                retirement: retirement, reason: reason, setup: original.setup)
+                                                retirement: retirement, reason: reason,
+                                                setup: original.everViewed ? nil : original.setup)
             } else {
                 startError = reason + " Select the machine again to verify its identity."
             }
@@ -565,11 +579,22 @@ final class AppModel: ObservableObject {
         if session === original { disconnect() }
     }
 
+    /// The failed session's service must exit before a scan can dial again.
+    func closeForSetupScan(_ original: RemoteSession) -> Bool {
+        guard sceneIsActive, session === original,
+              case .ended(let end) = original.phase, end.canRescanSetup else { return false }
+        disconnect()
+        return true
+    }
+
     func disconnect() {
         cancelDisplaySwitch()
         cancelStart()
-        session?.close()
-        if let original = session { retireReceiver(original) }
+        if let original = session {
+            original.close()
+            trackRetirement(original)
+            retireReceiver(original)
+        }
         session = nil
         subscriptions.removeAll()
     }

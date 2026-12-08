@@ -10,13 +10,14 @@ struct MachinePickerView: View {
     @State private var editing: HostEditor.Target?
     @State private var showSettings = false
     @State private var showSetup = false
-    @State private var showScanner = false
+    @Binding var showScanner: Bool
     @State private var scannedLink: MachineLink?
     @State private var showReceivedFiles = false
     @State private var confirmReceiving = false
     @State private var receiveHost: SavedHost?
     @State private var receiveMachine: DirectoryMachine?
     @State private var pendingLink: MachineLink?
+    @State private var pendingLinkWasScanned = false
     @State private var linkError: String?
 
     var body: some View {
@@ -98,7 +99,9 @@ struct MachinePickerView: View {
                 }
             }
             .refreshable { await model.refreshDirectory() }
-            .task(id: store.hosts.map(\.name)) { await model.refreshDirectory() }
+            .task(id: directoryRefreshNames) {
+                if directoryRefreshNames != nil { await model.refreshDirectory() }
+            }
             .navigationTitle("FrankenRemote")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -197,15 +200,19 @@ struct MachinePickerView: View {
                 Text(verbatim: link.name).textSelection(.enabled)
                 DisclosureGroup("Connection details") {
                     LabeledContent("Port", value: String(link.port))
-                    if let address = link.address { LabeledContent("Tailscale address", value: address) }
+                    ForEach(link.routes, id: \.self) { address in
+                        LabeledContent("Tailscale address", value: address)
+                    }
                 }
-                if let saved, let address = link.address, !saved.permitsRoute(address) {
+                if let saved, link.address != nil, !link.routes.contains(where: saved.permitsRoute) {
                     Text("This address conflicts with the saved machine. Check the address in Edit machine.")
                 } else {
                     Button(saved == nil ? "Save and view only" : "View only") {
+                        let scanned = pendingLinkWasScanned
                         dismissLink()
-                        model.connectSetup(link, scanned: false)
+                        model.connectSetup(link, scanned: scanned)
                     }
+                    .disabled(!model.online)
                 }
                 Button("Dismiss", role: .cancel) { dismissLink() }
             } header: {
@@ -225,20 +232,22 @@ struct MachinePickerView: View {
         guard let scannedLink else { return }
         self.scannedLink = nil
         guard model.session == nil, model.starting == nil else { return }
-        if scenePhase == .active { model.connectSetup(scannedLink, scanned: true) }
-        else { review(scannedLink) }
+        if scenePhase == .active && model.online { model.connectSetup(scannedLink, scanned: true) }
+        else { review(scannedLink, scanned: true) }
     }
 
-    private func review(_ link: MachineLink?) {
+    private func review(_ link: MachineLink?, scanned: Bool = false) {
         guard model.session == nil, model.starting == nil else { return }
         scannedLink = nil
         showScanner = false
         pendingLink = link
+        pendingLinkWasScanned = scanned
         linkError = link == nil ? "This link needs a full MagicDNS machine name and an optional service port." : nil
     }
 
     private func dismissLink() {
         pendingLink = nil
+        pendingLinkWasScanned = false
         linkError = nil
     }
 
@@ -246,6 +255,11 @@ struct MachinePickerView: View {
         store.hosts.sorted {
             ($0.lastConnected ?? .distantPast, $1.title) > ($1.lastConnected ?? .distantPast, $0.title)
         }
+    }
+
+    private var directoryRefreshNames: [String]? {
+        guard model.session == nil, model.starting == nil else { return nil }
+        return store.hosts.map(\.name)
     }
 }
 

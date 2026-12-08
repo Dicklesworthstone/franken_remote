@@ -31,7 +31,19 @@ struct HostSetupStatusTests {
         let ambiguous = ipv6Only + "f11\nn100.64.0.2:8443\n"
         precondition(BackgroundHost.endpoint(Data(ambiguous.utf8), pid: 16, addresses: identity.addresses) == nil)
         let dual = ipv6Only + "f11\nn100.64.0.2:8444\n"
-        precondition(BackgroundHost.endpoint(Data(dual.utf8), pid: 16, addresses: identity.addresses)?.addresses == identity.addresses)
+        let both = BackgroundHost.endpoint(Data(dual.utf8), pid: 16, addresses: identity.addresses)
+        precondition(both?.addresses == identity.addresses)
+        precondition(both?.link(name: identity.name)?.absoluteString == "fr://studio.tailtest.ts.net:8444?via=fd7a:115c:a1e0::2")
+        precondition(both?.link(name: identity.name, includeAlternate: true)?.absoluteString ==
+                     "fr://studio.tailtest.ts.net:8444?via=fd7a:115c:a1e0::2&alternate=100.64.0.2")
+
+        let lostListener = HostStartupProgress.listening.afterListenerClosed()
+        precondition(lostListener == .waitingForListener)
+        precondition(lostListener.afterExit(requested: false, successful: false) == .failed)
+        precondition(lostListener.afterExit(requested: true, successful: false) == .stopped)
+        let refusal = HostStartupProgress.refused("Check the network.")
+        precondition(refusal.afterListenerClosed().afterExit(requested: false, successful: false) == refusal)
+        precondition(HostStartupProgress.awaitingScreenRecording.afterExit(requested: false, successful: false) == .awaitingScreenRecording)
         print("Mac setup status tests passed")
 
         if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--live" {

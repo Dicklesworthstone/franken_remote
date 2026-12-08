@@ -197,6 +197,39 @@ final class HostStoreTests: XCTestCase {
         XCTAssertNil(s.host(host.id)?.linkAddress)
     }
 
+    func testDualStackSetupStoresOnlyTheAddressThatAnswered() throws {
+        let s = store()
+        let link = try XCTUnwrap(MachineLink(text: "fr://mac.tailtest.ts.net:8449?via=fd7a:115c:a1e0::cafe&alternate=100.65.1.2"))
+        let setup = try XCTUnwrap(s.prepareSetup(link, refreshRoute: true))
+        let offered = "fr-pin-v1 mac.tailtest.ts.net 100.65.1.2 fd7a:115c:a1e0::cafe"
+        XCTAssertEqual(setup.alternateRoutePin, offered)
+        XCTAssertFalse(s.finishSetup(setup, verifiedPin: offered))
+        XCTAssertFalse(s.finishSetup(setup, verifiedPin: "fr-pin-v1 mac.tailtest.ts.net 100.65.1.3"))
+        XCTAssertTrue(s.hosts.isEmpty)
+        let authenticated = "fr-pin-v1 mac.tailtest.ts.net 100.65.1.2"
+        XCTAssertTrue(s.finishSetup(setup, verifiedPin: authenticated))
+        let saved = try XCTUnwrap(store().hosts.first)
+        XCTAssertEqual(saved.port, 8449)
+        XCTAssertEqual(saved.linkAddress, "100.65.1.2")
+        XCTAssertEqual(saved.connectionPin, authenticated)
+        XCTAssertEqual(saved.pin, authenticated)
+    }
+
+    func testDualStackSetupNeverDialsAnAddressThatConflictsWithTheSavedPin() throws {
+        let s = store()
+        let host = try XCTUnwrap(s.add("mac.tailtest.ts.net", port: 8443))
+        let original = "fr-pin-v1 mac.tailtest.ts.net 100.65.1.2 fd7a:115c:a1e0::a"
+        s.recordPin(original, for: host.id)
+        let link = try XCTUnwrap(MachineLink(text: "fr://mac.tailtest.ts.net:8449?via=fd7a:115c:a1e0::b&alternate=100.65.1.2"))
+        let accepted = try XCTUnwrap(s.prepareSetup(link, refreshRoute: true))
+        XCTAssertNil(accepted.alternateRoutePin)
+        XCTAssertEqual(accepted.host.linkAddress, "100.65.1.2")
+        XCTAssertFalse(s.finishSetup(accepted, verifiedPin: "fr-pin-v1 mac.tailtest.ts.net fd7a:115c:a1e0::b"))
+        XCTAssertTrue(s.finishSetup(accepted, verifiedPin: "fr-pin-v1 mac.tailtest.ts.net 100.65.1.2"))
+        XCTAssertEqual(s.host(host.id)?.pin, original)
+        XCTAssertEqual(s.host(host.id)?.port, 8449)
+    }
+
     func testMachineLinkRejectsCredentialsAmbiguousTargetsAndUnusablePorts() {
         for raw in [
             "https://mac.tailtest.ts.net", "fr://100.64.0.1", "fr://mac", "fr://mac.example.com",
@@ -204,7 +237,11 @@ final class HostStoreTests: XCTestCase {
             "fr://mac.tailtest.ts.net:", "fr://person@mac.tailtest.ts.net",
             "fr://mac.tailtest.ts.net?control=1", "fr://mac.tailtest.ts.net?token=abc",
             "fr://mac.tailtest.ts.net#pin", "fr://mac.tailtest.ts.net/file",
-            "fr://mac%2etailtest.ts.net", "fr://mac.tailtest.ts.net/%00"
+            "fr://mac%2etailtest.ts.net", "fr://mac.tailtest.ts.net/%00",
+            "fr://mac.tailtest.ts.net?alternate=100.65.1.2",
+            "fr://mac.tailtest.ts.net?via=100.65.1.2&alternate=100.65.1.3",
+            "fr://mac.tailtest.ts.net?via=fd7a:115c:a1e0::cafe&alternate=10.0.0.1",
+            "fr://mac.tailtest.ts.net?via=fd7a:115c:a1e0::cafe&alternate=100.65.1.2&control=1"
         ] {
             XCTAssertNil(URL(string: raw).flatMap(MachineLink.init), raw)
         }

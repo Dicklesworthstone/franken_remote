@@ -73,7 +73,7 @@ private final class HostModel: ObservableObject {
     @Published private(set) var background = BackgroundHost.unavailable
     @Published private(set) var checked = false
     @Published private(set) var checkingStart = false
-    @Published private(set) var waitingForScreenRecording = false
+    @Published private var startupProgress: HostStartupProgress?
 
     var endpoint: HostListeningEndpoint? {
         if running, let identity, let port = listeningPort, !stopping {
@@ -83,7 +83,9 @@ private final class HostModel: ObservableObject {
         return nil
     }
 
-    @Published var detail = ""
+    @Published private var backgroundDetail = ""
+    var detail: String { startupProgress?.detail ?? backgroundDetail }
+    var waitingForScreenRecording: Bool { startupProgress == .awaitingScreenRecording }
     private var child: Process?
     private var lifeline: Pipe?
     private var startGeneration = UUID()
@@ -107,17 +109,18 @@ private final class HostModel: ObservableObject {
         startGeneration = UUID()
         checkingStart = true
         defer { checkingStart = false }
-        detail = ""
+        startupProgress = nil
+        backgroundDetail = ""
         let snapshot = await readStatus(checkBackground: true)
         apply(snapshot, includingBackground: true)
         guard identity != nil else { return }
         switch background {
         case .listening: return
         case .unavailable:
-            detail = "Couldn’t check the background host. Try again."
+            backgroundDetail = "Couldn’t check the background host. Try again."
         case .installed:
             let started = await Task.detached { BackgroundHost.startInstalled() }.value
-            detail = started ? "Waiting for background sharing…" : "Couldn’t start the background host. Check its macOS sharing permissions."
+            backgroundDetail = started ? "Waiting for background sharing…" : "Couldn’t start the background host. Check its macOS sharing permissions."
         case .absent:
             launchCompanionHost()
         }
@@ -134,7 +137,10 @@ private final class HostModel: ObservableObject {
         if identity != status.identity { identity = status.identity }
         if includingBackground && background != status.background {
             background = status.background
-            if case .listening = background { detail = "" }
+            if case .listening = background {
+                startupProgress = nil
+                backgroundDetail = ""
+            }
         }
         if !checked { checked = true }
     }
@@ -142,7 +148,7 @@ private final class HostModel: ObservableObject {
     private func launchCompanionHost() {
         guard let executable = Bundle.main.executableURL else { return }
         guard let port = (UInt16(8443)...8452).first(where: { !portOccupied($0) }) else {
-            detail = "Ports 8443 through 8452 are all in use. Close an unused host and try again."
+            startupProgress = .refused("Ports 8443 through 8452 are all in use. Close an unused host and try again.")
             return
         }
         let proc = Process(), pipe = Pipe(), output = Pipe()
@@ -151,11 +157,11 @@ private final class HostModel: ObservableObject {
         proc.standardInput = pipe
         proc.standardOutput = output
         proc.standardError = output
-        detail = ""
+        startupProgress = .preparing
         listeningAddresses.removeAll()
         do {
             try proc.run()
-        } catch { detail = error.localizedDescription; return }
+        } catch { startupProgress = .refused("Couldn’t start the bundled host. Reopen FrankenRemote Host and try again."); return }
         child = proc; lifeline = pipe; running = true
         // A single reader delivers complete JSON lines before reporting exit.
         // A short-lived refusal cannot race the process termination callback.
@@ -180,34 +186,29 @@ private final class HostModel: ObservableObject {
         if event == "listening", let address, let socket = HostListeningEndpoint.socket(address[...]), socket.port == port {
             listeningAddresses.insert(socket.ip)
             listeningPort = port
-            waitingForScreenRecording = false
-            detail = ""
+            startupProgress = .listening
         } else if event == "awaiting_permission", permission == "screen_recording" {
-            waitingForScreenRecording = true
-            detail = "Allow Screen Recording to start sharing this Mac."
+            startupProgress = .awaitingScreenRecording
         } else if let refusal {
             listeningPort = nil
-            waitingForScreenRecording = false
-            detail = refusalMessage(refusal, port: port)
+            startupProgress = .refused(refusalMessage(refusal, port: port))
         } else if event == "share_ended" {
             listeningPort = nil
             listeningAddresses.removeAll()
-            detail = "Waiting for the host listener…"
+            startupProgress = startupProgress?.afterListenerClosed()
         } else if event == "obtaining_certificate" {
             listeningPort = nil
             listeningAddresses.removeAll()
-            detail = "Getting this Mac’s Tailscale certificate…"
+            startupProgress = .obtainingCertificate
         }
     }
 
     private func ended(_ proc: Process) {
         guard child === proc else { return }
-        if stopping || proc.terminationStatus == 0 { detail = "Sharing stopped." }
-        else if detail.isEmpty || listeningPort != nil || detail.hasPrefix("Getting this Mac") {
-            detail = "The host stopped. Check Tailscale and the Mac permissions shown above, then try again."
-        }
+        startupProgress = (startupProgress ?? .preparing).afterExit(
+            requested: stopping, successful: proc.terminationStatus == 0
+        )
         listeningPort = nil; child = nil; lifeline = nil; running = false; stopping = false
-        waitingForScreenRecording = false
     }
 
     func stop() {
@@ -235,8 +236,10 @@ private struct HostWindow: View {
                 }
             }
             Divider()
-            if let identity = host.identity, let endpoint = host.endpoint, let link = endpoint.link(name: identity.name) {
-                HostSetupCodeView(link: link).id(link)
+            if let identity = host.identity, let endpoint = host.endpoint,
+               let link = endpoint.link(name: identity.name, includeAlternate: true),
+               let shareLink = endpoint.link(name: identity.name) {
+                HostSetupCodeView(link: link, shareLink: shareLink).id(link)
                 if !host.running {
                     Label("Sharing in the background", systemImage: "checkmark.circle").foregroundStyle(.secondary)
                 }

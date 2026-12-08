@@ -4,7 +4,8 @@ import Network
 /// An optional network destination. The TLS server name and the host's
 /// independent Tailscale identity checks are the same as for a DNS lookup.
 enum MachineRoute {
-    static let maximumLinkBytes = 309
+    // An IPv4 alternate is at most 15 bytes, an IPv6 one at most 39.
+    static let maximumLinkBytes = 309 + 11 + 39
 
     static func address(_ text: String) -> String? {
         guard !text.isEmpty, text.utf8.count <= 39,

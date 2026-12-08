@@ -167,10 +167,14 @@ enum Route {
     Named {
         client: NamedClient,
         pin: Arc<Mutex<NamedPin>>,
-        /// Dial the pin's addresses instead of resolving the name
-        /// ([`Client::named_at`]).
-        direct: bool,
+        mode: NamedRoute,
     },
+}
+#[derive(Clone, Copy)]
+enum NamedRoute {
+    Resolved,
+    Directory,
+    Setup,
 }
 /// A caller-supplied route becomes an observation only after a successful TLS handshake.
 enum NamedPin {
@@ -257,7 +261,7 @@ impl Client {
             route: Route::Named {
                 client,
                 pin: Arc::new(Mutex::new(NamedPin::Supplied(pin))),
-                direct: false,
+                mode: NamedRoute::Resolved,
             },
         })
     }
@@ -270,13 +274,32 @@ impl Client {
         roots: Vec<Certificate>,
         handshake_timeout: Duration,
     ) -> Result<Self, Error> {
+        Self::named_direct(pin, roots, handshake_timeout, NamedRoute::Directory)
+    }
+
+    /// Dial the endpoints offered by a setup code. TLS authenticates just the
+    /// endpoint that answered, and further attempts reuse only that route.
+    pub fn named_setup(
+        routes: HostPin,
+        roots: Vec<Certificate>,
+        handshake_timeout: Duration,
+    ) -> Result<Self, Error> {
+        Self::named_direct(routes, roots, handshake_timeout, NamedRoute::Setup)
+    }
+
+    fn named_direct(
+        pin: HostPin,
+        roots: Vec<Certificate>,
+        handshake_timeout: Duration,
+        mode: NamedRoute,
+    ) -> Result<Self, Error> {
         let client = NamedClient::new(pin.name().clone(), roots, handshake_timeout)
             .map_err(Error::Tailnet)?;
         Ok(Self {
             route: Route::Named {
                 client,
                 pin: Arc::new(Mutex::new(NamedPin::Supplied(Some(pin)))),
-                direct: true,
+                mode,
             },
         })
     }
@@ -421,14 +444,7 @@ impl Client {
                         )
                         .await
                     }
-                    (
-                        Route::Named {
-                            client,
-                            pin,
-                            direct,
-                        },
-                        Destination::Named,
-                    ) => {
+                    (Route::Named { client, pin, mode }, Destination::Named) => {
                         // Named destinations prefer IPv6 then IPv4 like the
                         // installed route's Automatic; no explicit family.
                         if cfg.family != AddressFamily::Automatic {
@@ -439,20 +455,29 @@ impl Client {
                             .map_err(|_| Error::InvalidConfiguration)?
                             .current()
                             .cloned();
-                        let connected = if *direct {
+                        let connected = if matches!(mode, NamedRoute::Resolved) {
+                            client
+                                .dial(&cx, cfg.port, current.as_ref())
+                                .map_err(Error::Tailnet)?
+                                .await
+                        } else {
                             let at = current.as_ref().ok_or(Error::InvalidConfiguration)?;
                             client
                                 .dial_pinned(&cx, cfg.port, at)
                                 .map_err(Error::Tailnet)?
                                 .await
-                        } else {
-                            client
-                                .dial(&cx, cfg.port, current.as_ref())
-                                .map_err(Error::Tailnet)?
-                                .await
                         }
                         .map_err(Error::Tailnet)?;
                         let (observed, native) = connected.into_parts();
+                        let observed = if matches!(mode, NamedRoute::Setup) {
+                            HostPin::from_addresses(
+                                observed.name().clone(),
+                                vec![native.peer_addr().ip()],
+                            )
+                            .map_err(Error::Tailnet)?
+                        } else {
+                            observed
+                        };
                         // Every later attempt of this client must match it.
                         *pin.lock().map_err(|_| Error::InvalidConfiguration)? =
                             NamedPin::Authenticated(observed);

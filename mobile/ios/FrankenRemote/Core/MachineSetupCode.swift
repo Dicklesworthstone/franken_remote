@@ -24,11 +24,16 @@ enum MachineSetupCode {
     private static func base64Length(_ bytes: Int) -> Int { 4 * ((bytes + 2) / 3) }
 
     struct Collector {
+        private static let assemblyLifetime: Duration = .seconds(3)
         private var id: Data?
         private var parts: [Substring: Data] = [:]
+        private var firstSeen: ContinuousClock.Instant?
         var receivedCount: Int { parts.count }
 
-        mutating func ingest(_ text: String) -> String? {
+        mutating func ingest(_ text: String, now: ContinuousClock.Instant = .now) -> String? {
+            if let firstSeen, now >= firstSeen + Self.assemblyLifetime {
+                self = Self()
+            }
             guard text.utf8.count <= maxFrameBytes else { return nil }
             let fields = text.split(separator: ":", omittingEmptySubsequences: false)
             guard fields.count == 4, fields[0] == prefix, fields[1] == "1" || fields[1] == "2",
@@ -38,6 +43,7 @@ enum MachineSetupCode {
                   let part = Data(base64Encoded: String(fields[3])), (1...maxPartBytes).contains(part.count) else { return nil }
             id = digest
             parts[fields[1]] = part
+            if firstSeen == nil { firstSeen = now }
             guard let first = parts["1"], let second = parts["2"] else { return nil }
 
             self = Self()

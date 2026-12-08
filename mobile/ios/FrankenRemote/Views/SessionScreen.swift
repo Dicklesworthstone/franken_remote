@@ -6,6 +6,7 @@ import UIKit
 /// connection's state when there is no picture to show.
 struct SessionScreen: View {
     @ObservedObject var session: RemoteSession
+    let scanSetup: () -> Void
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var settings: AppSettings
     @Environment(\.scenePhase) private var scenePhase
@@ -31,7 +32,7 @@ struct SessionScreen: View {
                                && uploadPicker == nil && !uploadPickerVisible)
                 .ignoresSafeArea()
             if !session.phase.isViewing {
-                StatusCard(session: session, retry: retry, close: close)
+                StatusCard(session: session, retry: retry, scanSetup: scanSetup, close: close)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             if toolbarVisible || !session.phase.isViewing {
@@ -212,6 +213,7 @@ struct SessionScreen: View {
 private struct StatusCard: View {
     @ObservedObject var session: RemoteSession
     let retry: () -> Void
+    let scanSetup: () -> Void
     let close: () -> Void
     @EnvironmentObject private var model: AppModel
     @State private var showDetail = false
@@ -249,6 +251,10 @@ private struct StatusCard: View {
                             .buttonStyle(.bordered)
                         }
                         Button("Close", action: close).buttonStyle(.bordered)
+                    }
+                    if end.canRescanSetup {
+                        Button(action: scanSetup) { Label("Scan setup code", systemImage: "qrcode.viewfinder") }
+                            .buttonStyle(.bordered)
                     }
                     if !session.detail.isEmpty {
                         DisclosureGroup("Details", isExpanded: $showDetail) {

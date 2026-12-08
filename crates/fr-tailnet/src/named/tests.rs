@@ -447,7 +447,7 @@ async fn accept(
 
 /// Dial the loopback server through the named dialer's own resolved-address
 /// path (resolution and the tailnet-range check are covered above).
-fn handshake(leaf: &str, ca: &str) -> Result<NativeQuicUdpConnection, Error> {
+fn handshake(leaf: &str, ca: &str, addresses: &[IpAddr]) -> Result<NativeQuicUdpConnection, Error> {
     runtime().block_on(async {
         let cx = Cx::current().unwrap();
         let client = NamedClient::new(
@@ -463,8 +463,7 @@ fn handshake(leaf: &str, ca: &str) -> Result<NativeQuicUdpConnection, Error> {
         let port = endpoint.local_addr().port();
         let started = now(&cx).unwrap();
         let end = started + 4_000_000;
-        let loopback = ips(&["127.0.0.1"]);
-        let mut dial = Box::pin(client.dial_resolved(&cx, &loopback, port, started, end));
+        let mut dial = Box::pin(client.dial_resolved(&cx, addresses, port, started, end));
         let mut host = Box::pin(accept(&cx, endpoint, leaf));
         let (mut dialed, mut accepted) = (None, None);
         let both = std::future::poll_fn(|task| {
@@ -500,12 +499,18 @@ fn handshake(leaf: &str, ca: &str) -> Result<NativeQuicUdpConnection, Error> {
 
 #[test]
 fn the_exact_name_under_a_trusted_root_completes_a_real_handshake() {
-    let native = handshake("leaf", "ca").unwrap();
+    let native = handshake("leaf", "ca", &ips(&["127.0.0.1"])).unwrap();
     assert!(native.connection().can_send_app_data());
     assert!(
         native.connection().inner().streams().is_empty(),
         "dialing sends no application data"
     );
+}
+
+#[test]
+fn an_unanswered_ipv6_route_falls_back_to_an_authenticated_ipv4_listener() {
+    let native = handshake("leaf", "ca", &ips(&["::1", "127.0.0.1"])).unwrap();
+    assert!(native.peer_addr().is_ipv4());
 }
 
 // Since asupersync f7b674c83 the client's own certificate refusal arrives as
@@ -517,14 +522,24 @@ const CERTIFICATE_REFUSAL: Error = Error::PeerCertificateRejected;
 
 #[test]
 fn another_name_under_the_trusted_root_is_refused() {
-    assert_eq!(handshake("other", "ca").err(), Some(CERTIFICATE_REFUSAL));
+    assert_eq!(
+        handshake("other", "ca", &ips(&["127.0.0.1"])).err(),
+        Some(CERTIFICATE_REFUSAL)
+    );
 }
 
 #[test]
 fn the_exact_name_under_an_untrusted_root_is_refused() {
-    assert_eq!(handshake("forged", "ca").err(), Some(CERTIFICATE_REFUSAL));
+    let address = ips(&["127.0.0.1"]);
+    assert_eq!(
+        handshake("forged", "ca", &address).err(),
+        Some(CERTIFICATE_REFUSAL)
+    );
     // And the forged chain's own root does not vouch for the real leaf.
-    assert_eq!(handshake("leaf", "rogue").err(), Some(CERTIFICATE_REFUSAL));
+    assert_eq!(
+        handshake("leaf", "rogue", &address).err(),
+        Some(CERTIFICATE_REFUSAL)
+    );
 }
 
 #[test]

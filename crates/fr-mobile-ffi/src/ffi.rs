@@ -317,6 +317,7 @@ pub unsafe extern "C" fn fr_session_start(config: *const FrConfig, out: *mut FrH
             false,
             None,
             false,
+            false,
             out,
         )
     }
@@ -341,7 +342,31 @@ pub unsafe extern "C" fn fr_session_start_with_display(
         _ => return FR_INVALID,
     };
     // SAFETY: forwarded contract.
-    unsafe { start(config, choice, false, None, false, out) }
+    unsafe { start(config, choice, false, None, false, false, out) }
+}
+
+/// View a Mac from the two tailnet routes offered by its setup code.
+/// Only the route that proves the configured TLS identity becomes a pin.
+///
+/// # Safety
+/// As `fr_session_start`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fr_session_start_setup(
+    config: *const FrConfig,
+    out: *mut FrHandle,
+) -> i32 {
+    // SAFETY: forwarded contract.
+    unsafe {
+        start(
+            config,
+            crate::session::DisplayChoice::ChooseIfMultiple,
+            false,
+            None,
+            false,
+            true,
+            out,
+        )
+    }
 }
 
 /// # Safety
@@ -352,6 +377,7 @@ unsafe fn start(
     upload: bool,
     download: Option<Arc<crate::session::Download>>,
     clipboard: bool,
+    setup: bool,
     out: *mut FrHandle,
 ) -> i32 {
     // SAFETY: NULL or valid per contract.
@@ -361,11 +387,20 @@ unsafe fn start(
     if (upload || download.is_some() || clipboard) && !config.control {
         return FR_INVALID;
     }
+    if setup && (config.control || !config.direct) {
+        return FR_INVALID;
+    }
     // SAFETY: forwarded contract.
     let Some((host, pin)) = (unsafe { destination(config) }) else {
         return FR_INVALID;
     };
-    let Ok(target) = Target::named(host, pin, config.direct) else {
+    let target = if setup {
+        pin.ok_or(fr_tailnet::Error::InvalidEndpoint)
+            .and_then(Target::setup)
+    } else {
+        Target::named(host, pin, config.direct)
+    };
+    let Ok(target) = target else {
         return FR_INVALID;
     };
     let picture = match (config.picture_width, config.picture_height) {

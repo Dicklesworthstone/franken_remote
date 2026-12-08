@@ -109,7 +109,7 @@ pub unsafe extern "C" fn fr_session_start_with_files(
         _ => return FR_INVALID,
     };
     // SAFETY: forwarded configuration/string/output contract.
-    unsafe { start(config, display, upload, Some(owner), false, out) }
+    unsafe { start(config, display, upload, Some(owner), false, false, out) }
 }
 
 pub(super) fn take_destination(destination: u64) -> Result<Arc<crate::session::Download>, i32> {

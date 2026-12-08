@@ -66,6 +66,9 @@ struct MachineLink: Equatable {
     let name: String
     let port: UInt16
     let address: String?
+    let alternateAddress: String?
+
+    var routes: [String] { [address, alternateAddress].compactMap { $0 } }
 
     init?(_ url: URL) {
         self.init(text: url.absoluteString)
@@ -78,10 +81,20 @@ struct MachineLink: Equatable {
         let parts = raw.components(separatedBy: "?")
         guard parts.count <= 2 else { return nil }
         if parts.count == 2 {
-            guard parts[1].hasPrefix("via="),
-                  let route = MachineRoute.address(String(parts[1].dropFirst(4))) else { return nil }
+            let query = parts[1].split(separator: "&", omittingEmptySubsequences: false)
+            guard (1...2).contains(query.count), query[0].hasPrefix("via="),
+                  let route = MachineRoute.address(String(query[0].dropFirst(4))) else { return nil }
             address = route
-        } else { address = nil }
+            if query.count == 2 {
+                guard query[1].hasPrefix("alternate="),
+                      let alternate = MachineRoute.address(String(query[1].dropFirst(10))),
+                      route.contains(":") != alternate.contains(":") else { return nil }
+                alternateAddress = alternate
+            } else { alternateAddress = nil }
+        } else {
+            address = nil
+            alternateAddress = nil
+        }
         var buffer = [CChar](repeating: 0, count: 254)
         var servicePort: UInt16 = 0
         let valid = buffer.withUnsafeMutableBufferPointer { output in
@@ -98,6 +111,24 @@ struct MachineLink: Equatable {
 struct MachineSetup: Equatable {
     let host: SavedHost
     let original: SavedHost?
+    let alternateAddress: String?
+
+    var alternateRoutePin: String? {
+        guard let address = host.linkAddress, let alternateAddress else { return nil }
+        // Wire pins order IPv4 before IPv6.
+        let ipv4 = address.contains(":") ? alternateAddress : address
+        let ipv6 = address.contains(":") ? address : alternateAddress
+        return "fr-pin-v1 \(host.name) \(ipv4) \(ipv6)"
+    }
+
+    func verifiedHost(addresses: Set<String>) -> SavedHost? {
+        guard let address = host.linkAddress else { return host }
+        guard addresses.count == 1, let reached = addresses.first,
+              reached == address || reached == alternateAddress else { return nil }
+        var verified = host
+        verified.linkAddress = reached
+        return verified
+    }
 }
 
 /// An explicit port in the link or pasted hostname takes precedence over the form default.
@@ -198,8 +229,9 @@ final class HostStore: ObservableObject {
     func prepareSetup(_ link: MachineLink, refreshRoute: Bool = false) -> MachineSetup? {
         let original = savedHost(for: link)
         var offered = original ?? SavedHost(id: UUID(), name: link.name, port: link.port)
-        if let address = link.address {
-            guard offered.permitsRoute(address) else { return nil }
+        let permitted = link.routes.filter { offered.permitsRoute($0) }
+        if link.address != nil {
+            guard let address = permitted.first else { return nil }
             offered.linkAddress = address
         } else if refreshRoute {
             // The Mac emitted its current listener, so an old direct route
@@ -208,7 +240,7 @@ final class HostStore: ObservableObject {
             offered.direct = nil
         }
         offered.port = link.port
-        return MachineSetup(host: offered, original: original)
+        return MachineSetup(host: offered, original: original, alternateAddress: permitted.dropFirst().first)
     }
 
     /// Publish a setup only after the original connection verifies the selected
@@ -217,9 +249,8 @@ final class HostStore: ObservableObject {
     func finishSetup(_ setup: MachineSetup, verifiedPin: String) -> Bool {
         let offered = setup.host
         guard let observed = Self.pinAddresses(verifiedPin, name: offered.name),
-              offered.linkAddress.map({ observed == [$0] }) ?? true else { return false }
+              var saved = setup.verifiedHost(addresses: observed) else { return false }
         let index = hosts.firstIndex { $0.name == offered.name }
-        var saved = offered
         if let original = setup.original {
             guard let index else { return false }
             let current = hosts[index]

@@ -206,6 +206,10 @@ bool fr_host_link_parse(const char *_Nullable raw, char *_Nullable buffer,
 int32_t fr_session_start(const FrConfig *_Nullable config, FrHandle *_Nullable out);
 int32_t fr_session_start_with_display(const FrConfig *_Nullable config,
                                       uint32_t mode, FrHandle *_Nullable out);
+/* View from a setup code. Requires direct=true, control=false and a pin
+ * containing one address per family. Only the TLS-authenticated route is
+ * published by fr_session_copy_pin. Waits for an approved display choice. */
+int32_t fr_session_start_setup(const FrConfig *_Nullable config, FrHandle *_Nullable out);
 /* Optional, empty upload negotiation on a control-capable session. No file
  * is selected or sent, and no control is requested by this call. Existing
  * start entry points and FrConfig retain their original ABI/behavior. */

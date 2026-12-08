@@ -62,12 +62,12 @@ The app is built on exactly those two, plus checks of its own:
 choose **Share machine link**. A link such as `fr://studio.tail1234.ts.net:9443`
 contains the full MagicDNS name and service port. The iPhone and iPad app accepts
 `fr://` and `frs://` and uses the same certificate-checked connection for both.
-Omitting the port selects 8443. A Mac serving a single address family can add
-`?via=` followed by its listening Tailscale address. The receiving app displays
+Omitting the port selects 8443. A Mac can add `?via=` followed by a listening
+Tailscale address. The receiving app displays
 the address and uses it to reach the named machine after the user accepts.
 TLS still verifies the full machine name, and the host checks the peer through
 Tailscale. A link cannot replace a previously pinned address. Credentials, IP
-literals as hostnames, paths, other query parameters and fragments are refused.
+literals as hostnames, paths, unrecognized query parameters and fragments are refused.
 The recipient reviews the machine and can open its **Connection details**, then chooses
 **Save and view only** for a new machine or **View only** for a saved one.
 FrankenRemote tries the link’s port and address and saves them when viewing
@@ -81,8 +81,13 @@ the link and **Save** adds it to Machines for later use.
 is ready. On the phone, tap **Scan setup code**, allow camera access and point
 the camera at the Mac. The scanner verifies that the frames match, then
 FrankenRemote opens a view-only connection and saves the machine when viewing
-begins. The camera runs locally while the scanner is open and the app is in the
-foreground. Sending a machine link provides an alternative to scanning.
+begins. If the Mac can listen over both Tailscale address families, the code
+includes both routes. FrankenRemote prefers IPv6 and tries IPv4 after a
+transport failure. It saves the address that answered with the named TLS
+certificate. The camera runs locally while the scanner is open and the app is
+in the foreground. After an unreachable connection, **Scan setup code** opens
+the scanner again from the error screen. Sending a machine link provides an
+alternative to scanning, including for older Mac host builds.
 
 **Manual setup.** In **Add a machine**, enter the full `.ts.net` name. Use
 the host’s actual listening port, either in the Port field or as `name:port`.

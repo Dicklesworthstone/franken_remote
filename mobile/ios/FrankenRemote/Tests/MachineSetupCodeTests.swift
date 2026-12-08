@@ -48,6 +48,21 @@ final class MachineSetupCodeTests: XCTestCase {
         XCTAssertEqual(scan.ingest(try readSymbol(frames[1])), largest)
     }
 
+    func testStalePartialCodeExpiresEvenIfOldFramesRepeat() throws {
+        let old = try XCTUnwrap(MachineSetupCode.frames(for: link))
+        let newLink = "fr://mac.tailtest.ts.net:8452?via=fd7a:115c:a1e0::cafe&alternate=100.64.0.4"
+        let new = try XCTUnwrap(MachineSetupCode.frames(for: newLink))
+        let started = ContinuousClock.now
+        var scan = MachineSetupCode.Collector()
+        XCTAssertNil(scan.ingest(old[0], now: started))
+        XCTAssertNil(scan.ingest(new[1], now: started + .seconds(1)))
+        XCTAssertNil(scan.ingest(old[0], now: started + .seconds(2)))
+        XCTAssertNil(scan.ingest(new[1], now: started + .seconds(3)))
+        XCTAssertNil(scan.ingest(old[0], now: started + .seconds(3)))
+        XCTAssertEqual(scan.ingest(new[0], now: started + .seconds(4)), newLink)
+        XCTAssertEqual(scan.receivedCount, 0)
+    }
+
     private func readSymbol(_ frame: String) throws -> String {
         let image = try XCTUnwrap(MachineSetupCodeImage.render(frame))
         // Give the decoder the same whole-pixel enlargement as the Mac view.

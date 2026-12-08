@@ -47,6 +47,7 @@ enum Route {
         pin: Option<HostPin>,
         direct: bool,
     },
+    Setup(HostPin),
     Installed {
         peer: Candidate,
         addresses: Box<[IpAddr]>,
@@ -73,6 +74,14 @@ impl Target {
             return Err(Error::InvalidEndpoint);
         }
         Ok(Self(Route::Named { host, pin, direct }))
+    }
+
+    /// One offered IPv4 endpoint and one offered IPv6 endpoint for this name.
+    pub(crate) fn setup(routes: HostPin) -> Result<Self, Error> {
+        match routes.addresses() {
+            [ipv4, ipv6] if ipv4.is_ipv4() && ipv6.is_ipv6() => Ok(Self(Route::Setup(routes))),
+            _ => Err(Error::InvalidEndpoint),
+        }
     }
 
     /// Select exactly one stable ID or canonical name from one bounded local
@@ -161,13 +170,14 @@ impl Target {
     pub fn certificate_name(&self) -> &str {
         match &self.0 {
             Route::Named { host, .. } => host.as_str(),
+            Route::Setup(routes) => routes.name().as_str(),
             Route::Installed { peer, .. } => peer.certificate_name(),
         }
     }
 
     pub(crate) fn selector(&self) -> Option<PeerSelector<'_>> {
         match &self.0 {
-            Route::Named { .. } => None,
+            Route::Named { .. } | Route::Setup(_) => None,
             Route::Installed {
                 peer, addresses, ..
             } if !addresses.is_empty() => Some(PeerSelector::PinnedAddresses {
@@ -184,7 +194,7 @@ impl Target {
 
     pub(crate) fn family(&self) -> AddressFamily {
         match &self.0 {
-            Route::Named { .. } => AddressFamily::Automatic,
+            Route::Named { .. } | Route::Setup(_) => AddressFamily::Automatic,
             Route::Installed { family, .. } => *family,
         }
     }
@@ -204,6 +214,7 @@ impl Target {
                 ..
             } => Client::named_at(pin.clone(), roots, timeout),
             Route::Named { .. } => Err(ConnectionError::InvalidConfiguration),
+            Route::Setup(routes) => Client::named_setup(routes.clone(), roots, timeout),
             Route::Installed { .. } => {
                 #[cfg(any(target_os = "macos", windows))]
                 {
