@@ -68,10 +68,10 @@ private final class HostModel: ObservableObject {
     @Published var running = false
     @Published var stopping = false
     @Published var listeningPort: UInt16?
-    @Published private var listeningAddresses: Set<String> = []
+    @Published private(set) var listeningAddresses: Set<String> = []
 
     var machineLink: URL? {
-        guard let port = listeningPort, !machineName.isEmpty else { return nil }
+        guard let port = listeningPort, !machineName.isEmpty, !listeningAddresses.isEmpty else { return nil }
         let route = listeningAddresses.count == 1 ? listeningAddresses.first : nil
         return URL(string: "fr://"+machineName+":"+String(port)+(route.map { "?via="+$0 } ?? ""))
     }
@@ -80,7 +80,7 @@ private final class HostModel: ObservableObject {
     private var child: Process?
     private var lifeline: Pipe?
 
-    func refreshName() async {
+    func refreshName(for original: Process? = nil) async {
         let result = await Task.detached { () -> String in
             let proc = Process(), output = Pipe()
             proc.executableURL = helper("fr")
@@ -99,6 +99,7 @@ private final class HostModel: ObservableObject {
                   name.range(of: #"^[a-z0-9-]+(\.[a-z0-9-]+)*\.ts\.net$"#, options: .regularExpression) != nil else { return "" }
             return name
         }.value
+        if let original, child !== original || stopping { return }
         machineName = result
     }
 
@@ -141,12 +142,20 @@ private final class HostModel: ObservableObject {
         guard child === proc, !stopping else { return }
         if event == "listening", let address, address.hasSuffix(":"+String(port)) {
             let ip = String(address.dropLast(String(port).count + 1)).trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
-            if let route = MachineRoute.address(ip) { listeningAddresses.insert(route) }
+            guard let route = MachineRoute.address(ip) else { return }
+            if listeningPort == nil, machineName.isEmpty {
+                Task { await refreshName(for: proc) }
+            }
+            listeningAddresses.insert(route)
             listeningPort = port
             detail = port == 8443 ? "" : "Port 8443 was in use. Send the link below to connect on port "+String(port)+"."
         } else if let refusal {
             listeningPort = nil
             detail = refusalMessage(refusal, port: port)
+        } else if event == "share_ended" {
+            listeningPort = nil
+            listeningAddresses.removeAll()
+            detail = "Waiting for the host listener…"
         } else if event == "obtaining_certificate" {
             listeningPort = nil
             listeningAddresses.removeAll()
@@ -178,6 +187,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
 
 private struct HostWindow: View {
     @StateObject private var host = HostModel()
+    @State private var showSetupCode = false
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 14) {
@@ -196,7 +206,6 @@ private struct HostWindow: View {
             }
             if !host.machineName.isEmpty {
                 LabeledContent("Machine name") { Text(host.machineName).textSelection(.enabled) }
-
             } else {
                 Text("In the iOS app, add the full .ts.net name shown in Tailscale for this Mac.").foregroundStyle(.secondary)
             }
@@ -217,11 +226,22 @@ private struct HostWindow: View {
             }
             if !host.detail.isEmpty { Text(host.detail).font(.caption).textSelection(.enabled).lineLimit(4) }
             if let url = host.machineLink {
-                ShareLink(item: url) { Label("Send machine link to iPhone or iPad", systemImage: "square.and.arrow.up") }
+                ForEach(host.listeningAddresses.sorted(), id: \.self) { address in
+                    LabeledContent("Tailscale address") { Text(address).textSelection(.enabled) }
+                }
+                HStack {
+                    Button { showSetupCode = true } label: { Label("Show setup code", systemImage: "qrcode") }
+                        .buttonStyle(.borderedProminent)
+                    ShareLink(item: url) { Label("Send machine link", systemImage: "square.and.arrow.up") }
+                }
             }
         }
         .padding(24).frame(width: 490).fixedSize(horizontal: false, vertical: true)
         .task { await host.refreshName() }
+        .sheet(isPresented: $showSetupCode) {
+            if let link = host.machineLink { HostSetupCodeView(link: link) }
+        }
+        .onChange(of: host.machineLink) { _, _ in showSetupCode = false }
     }
 }
 

@@ -4,6 +4,8 @@ import Network
 /// An optional network destination. The TLS server name and the host's
 /// independent Tailscale identity checks are the same as for a DNS lookup.
 enum MachineRoute {
+    static let maximumLinkBytes = 309
+
     static func address(_ text: String) -> String? {
         guard !text.isEmpty, text.utf8.count <= 39,
               text.utf8.allSatisfy({ "0123456789abcdefABCDEF:.".utf8.contains($0) }) else { return nil }

@@ -17,12 +17,12 @@ struct SavedHost: Codable, Identifiable, Equatable, Hashable {
     /// directory existed).
     var direct: Bool?
 
-    /// User-reviewed route for a single-family host. A saved identity pin has priority.
+    /// User-reviewed route from a setup code, machine link or manual entry.
     var linkAddress: String?
 
     var connectionPin: String? {
-        if let pin { return pin }
-        return linkAddress.flatMap(MachineRoute.address).map { "fr-pin-v1 "+name+" "+$0 }
+        if let address = usableLinkAddress { return "fr-pin-v1 \(name) \(address)" }
+        return pin
     }
 
     /// Forward only the route originally supplied for this host.
@@ -31,11 +31,21 @@ struct SavedHost: Codable, Identifiable, Equatable, Hashable {
         return URL(string: "fr://\(name):\(port)" + (usableLinkAddress.map { "?via="+$0 } ?? ""))
     }
 
-    /// A direct dial needs the pin it dials.
     private var usableLinkAddress: String? {
-        guard let address = linkAddress.flatMap(MachineRoute.address) else { return nil }
-        if let pin, HostStore.pinAddresses(pin, name: name)?.contains(address) != true { return nil }
+        guard let address = linkAddress.flatMap(MachineRoute.address), permitsRoute(address) else { return nil }
         return address
+    }
+
+    /// Match an existing address in this family. A different family can be
+    /// tried against the same TLS name and kept only after an authenticated dial.
+    func permitsRoute(_ address: String) -> Bool {
+        guard MachineRoute.address(address) == address else { return false }
+        guard let pin else { return true }
+        guard let saved = HostStore.pinAddresses(pin, name: name) else { return false }
+        if saved.contains(address) { return true }
+        return saved.count < 4 && saved.allSatisfy {
+            MachineRoute.address($0) == $0 && $0.contains(":") != address.contains(":")
+        }
     }
 
     var dialsDirectly: Bool { (direct == true && pin != nil) || usableLinkAddress != nil }
@@ -62,7 +72,7 @@ struct MachineLink: Equatable {
     }
 
     init?(text raw: String) {
-        guard raw.utf8.count <= 309,
+        guard raw.utf8.count <= MachineRoute.maximumLinkBytes,
               raw.hasPrefix("fr://") || raw.hasPrefix("frs://"),
               !raw.utf8.contains(0) else { return nil }
         let parts = raw.components(separatedBy: "?")
@@ -83,21 +93,33 @@ struct MachineLink: Equatable {
     }
 }
 
-/// A pasted host link supplies its own port. A manually entered name uses
-/// the port field from the form, including the user's configured default.
+/// An explicit port in the link or pasted hostname takes precedence over the form default.
 struct MachineAddressInput {
     let name: String
     let port: UInt16?
     let portFromLink: Bool
+    let portFromName: Bool
     let linkAddress: String?
+    let addressFromLink: Bool
+    let invalidAddress: Bool
 
-    init(_ text: String, portField: String) {
+    init(_ text: String, portField: String, addressField: String = "") {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let link = MachineLink(text: trimmed)
         name = link?.name ?? HostStore.normalize(trimmed)
-        port = link?.port ?? UInt16(portField).flatMap { $0 == 0 ? nil : $0 }
         portFromLink = link != nil
-        linkAddress = link?.address
+        var authority = trimmed.lowercased()[...]
+        if authority.hasPrefix("https://") { authority = authority.dropFirst(8) }
+        else if authority.hasPrefix("http://") { authority = authority.dropFirst(7) }
+        authority = authority.prefix { $0 != "/" && $0 != "?" && $0 != "#" }
+        let embeddedPort = authority.firstIndex(of: ":").map { String(authority.suffix(from: authority.index(after: $0))) }
+        portFromName = link == nil && embeddedPort != nil
+        port = link?.port ?? UInt16(embeddedPort ?? portField).flatMap { $0 == 0 ? nil : $0 }
+
+        let typedAddress = addressField.trimmingCharacters(in: .whitespacesAndNewlines)
+        addressFromLink = link?.address != nil
+        linkAddress = link?.address ?? MachineRoute.address(typedAddress)
+        invalidAddress = !typedAddress.isEmpty && linkAddress == nil
     }
 }
 
@@ -153,8 +175,10 @@ final class HostStore: ObservableObject {
     @discardableResult
     func add(_ typed: String, port: UInt16, nickname: String? = nil, linkAddress: String? = nil) -> SavedHost? {
         guard problem(with: typed) == nil, port != 0 else { return nil }
+        let route = linkAddress.flatMap(MachineRoute.address)
+        guard linkAddress == nil || route != nil else { return nil }
         let host = SavedHost(id: UUID(), name: Self.normalize(typed), port: port,
-                             nickname: nickname?.isEmpty == true ? nil : nickname, linkAddress: linkAddress.flatMap(MachineRoute.address))
+                             nickname: nickname?.isEmpty == true ? nil : nickname, linkAddress: route)
         hosts.append(host)
         save()
         return host
@@ -164,22 +188,25 @@ final class HostStore: ObservableObject {
         hosts.first { $0.name.caseInsensitiveCompare(link.name) == .orderedSame }
     }
 
-    /// Resolve again when the user accepts. An existing name keeps its port,
-    /// address pin and dialing policy even if the store changed during review.
-    func accept(_ link: MachineLink) -> SavedHost? {
+    /// Resolve again on acceptance. Changing a saved port takes its own
+    /// confirmation against the row the user reviewed.
+    func accept(_ link: MachineLink, updatingPortOf reviewed: SavedHost? = nil) -> SavedHost? {
         if var saved = savedHost(for: link) {
-            guard saved.port == link.port else { return nil }
+            guard saved.port == link.port || (saved.id == reviewed?.id && saved.port == reviewed?.port) else { return nil }
+            let original = saved
+            saved.port = link.port
             if let address = link.address {
-                if let pin = saved.pin, Self.pinAddresses(pin, name: saved.name)?.contains(address) != true { return nil }
+                guard saved.permitsRoute(address) else { return nil }
                 saved.linkAddress = address
-                update(saved)
             }
+            if saved != original { update(saved) }
             return saved
         }
+        guard reviewed == nil else { return nil }
         return add(link.name, port: link.port, linkAddress: link.address)
     }
 
-    func update(_ host: SavedHost) {
+    func update(_ host: SavedHost, reviewedRoute: Bool = false) {
         guard let index = hosts.firstIndex(where: { $0.id == host.id }),
               isValidName(host.name), host.port != 0 else { return }
         var updated = host
@@ -187,8 +214,9 @@ final class HostStore: ObservableObject {
         if hosts[index].name != host.name {
             updated.pin = nil
             updated.direct = nil
-            updated.linkAddress = nil
+            if !reviewedRoute { updated.linkAddress = nil }
         }
+        if let address = updated.linkAddress, !updated.permitsRoute(address) { return }
         hosts[index] = updated
         save()
     }
@@ -210,6 +238,17 @@ final class HostStore: ObservableObject {
             if let kept = Self.pinAddresses(saved, name: hosts[index].name),
                kept.isSubset(of: observed), kept != observed {
                 hosts[index].pin = pin
+            } else if let route = hosts[index].linkAddress, observed == [route],
+                      let kept = Self.pinAddresses(saved, name: hosts[index].name),
+                      !kept.contains(route), hosts[index].permitsRoute(route) {
+                // A direct dial reports only the exact address it reached.
+                // Rust's canonical pin orders IPv4 before IPv6.
+                if route.contains(":") {
+                    hosts[index].pin = saved + " " + route
+                } else {
+                    let prefix = "fr-pin-v1 \(hosts[index].name) "
+                    hosts[index].pin = prefix + route + " " + saved.dropFirst(prefix.count)
+                }
             }
         } else {
             hosts[index].pin = pin

@@ -75,7 +75,12 @@ for points in 16 32 128 256 512; do
   sips -z "$pixels" "$pixels" "$icon" --out "$icons/icon_${points}x${points}@2x.png" >/dev/null
 done
 iconutil -c icns "$icons" -o "$resources/AppIcon.icns"
-xcrun swiftc -parse-as-library -target arm64-apple-macos14.0 -module-cache-path "$out/modules" -O "$root/mobile/ios/FrankenRemote/Core/MachineRoute.swift" "$root/mobile/macos-host/Host.swift" -o "$app/Contents/MacOS/FrankenRemoteHost"
+xcrun swiftc -parse-as-library -target arm64-apple-macos14.0 -module-cache-path "$out/modules" -O \
+  "$root/mobile/ios/FrankenRemote/Core/MachineRoute.swift" \
+  "$root/mobile/ios/FrankenRemote/Core/MachineSetupCode.swift" \
+  "$root/mobile/ios/FrankenRemote/Core/MachineSetupCodeImage.swift" \
+  "$root/mobile/macos-host/Host.swift" "$root/mobile/macos-host/HostSetupCodeView.swift" \
+  -o "$app/Contents/MacOS/FrankenRemoteHost"
 codesign --force --options runtime --timestamp --sign "$identity" "$app"
 codesign --verify --strict --deep "$app"
 mkdir "$out/installer"

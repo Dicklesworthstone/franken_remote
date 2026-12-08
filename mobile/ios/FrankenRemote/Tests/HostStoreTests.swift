@@ -72,7 +72,7 @@ final class HostStoreTests: XCTestCase {
         XCTAssertEqual(host.connectionPin, "fr-pin-v1 mac.tailtest.ts.net "+route)
         XCTAssertEqual(host.shareURL.flatMap(MachineLink.init), link)
         s.recordPin(try XCTUnwrap(host.connectionPin), for: host.id)
-        let other = try XCTUnwrap(MachineLink(text: "fr://mac.tailtest.ts.net:8444?via=100.65.1.2"))
+        let other = try XCTUnwrap(MachineLink(text: "fr://mac.tailtest.ts.net:8444?via=fd7a:115c:a1e0::abcd"))
         XCTAssertNil(s.accept(other))
         XCTAssertEqual(store().host(host.id)?.pin, host.connectionPin)
         s.forgetPin(host.id)
@@ -107,6 +107,63 @@ final class HostStoreTests: XCTestCase {
         XCTAssertNil(MachineAddressInput(manual.name, portField: "0").port)
         let malformed = MachineAddressInput("fr://mac.tailtest.ts.net?token=abc", portField: "8443")
         XCTAssertEqual(s.problem(with: malformed.name), .notTailnetName)
+    }
+
+    func testManualEntryKeepsThePortAndSeparateListeningAddress() {
+        let input = MachineAddressInput("HTTPS://Mac.tailtest.ts.net.:8444/", portField: "8443",
+                                        addressField: " FD7A:115C:A1E0::CAFE ")
+        XCTAssertEqual(input.name, "mac.tailtest.ts.net")
+        XCTAssertEqual(input.port, 8444)
+        XCTAssertTrue(input.portFromName)
+        XCTAssertEqual(input.linkAddress, "fd7a:115c:a1e0::cafe")
+        for suffix in ["", "0", "65536", "wrong"] {
+            XCTAssertNil(MachineAddressInput("mac.tailtest.ts.net:\(suffix)", portField: "8443").port)
+        }
+        let invalid = MachineAddressInput(input.name, portField: "8443", addressField: "::1")
+        XCTAssertTrue(invalid.invalidAddress)
+        let link = MachineAddressInput("fr://mac.tailtest.ts.net?via=100.65.1.2", portField: "8443",
+                                       addressField: "invalid hidden field")
+        XCTAssertTrue(link.addressFromLink)
+        XCTAssertFalse(link.invalidAddress)
+        XCTAssertEqual(link.linkAddress, "100.65.1.2")
+    }
+
+    func testAReviewedNewAddressFamilyKeepsTheOriginalPinUntilTheSessionVerifiesIt() throws {
+        let s = store()
+        let previous = try XCTUnwrap(s.add("mac.tailtest.ts.net", port: 8443))
+        let oldPin = "fr-pin-v1 mac.tailtest.ts.net 100.64.0.1"
+        s.recordPin(oldPin, for: previous.id)
+        let link = try XCTUnwrap(MachineLink(text: "fr://mac.tailtest.ts.net:8443?via=fd7a:115c:a1e0::cafe"))
+        let reviewed = try XCTUnwrap(s.accept(link))
+        XCTAssertEqual(reviewed.id, previous.id)
+        XCTAssertTrue(reviewed.dialsDirectly)
+        XCTAssertEqual(reviewed.pin, oldPin)
+        let dial = try XCTUnwrap(reviewed.connectionPin)
+        XCTAssertEqual(dial, "fr-pin-v1 mac.tailtest.ts.net fd7a:115c:a1e0::cafe")
+        s.recordPin(dial, for: previous.id)
+        XCTAssertEqual(store().host(previous.id)?.pin, oldPin + " fd7a:115c:a1e0::cafe")
+        let different = try XCTUnwrap(MachineLink(text: "fr://mac.tailtest.ts.net:8443?via=fd7a:115c:a1e0::abcd"))
+        XCTAssertNil(s.accept(different))
+    }
+
+    func testUpdatingThePortRequiresTheReviewedRowAndKeepsItsPin() throws {
+        let s = store()
+        let host = try XCTUnwrap(s.add("mac.tailtest.ts.net", port: 8443, nickname: "Studio"))
+        let pin = "fr-pin-v1 mac.tailtest.ts.net 100.65.1.2"
+        s.recordPin(pin, for: host.id)
+        var reviewed = try XCTUnwrap(s.host(host.id))
+        let link = try XCTUnwrap(MachineLink(text: "fr://mac.tailtest.ts.net:8444?via=100.65.1.2"))
+        XCTAssertNil(s.accept(link))
+        reviewed.port = 8445
+        s.update(reviewed)
+        XCTAssertNil(s.accept(link, updatingPortOf: host))
+        let accepted = try XCTUnwrap(s.accept(link, updatingPortOf: reviewed))
+        XCTAssertEqual(accepted.id, host.id)
+        XCTAssertEqual(accepted.port, 8444)
+        XCTAssertEqual(accepted.nickname, "Studio")
+        XCTAssertEqual(accepted.pin, pin)
+        XCTAssertEqual(accepted.linkAddress, "100.65.1.2")
+        XCTAssertEqual(s.host(host.id), accepted)
     }
 
     func testMachineLinkRejectsCredentialsAmbiguousTargetsAndUnusablePorts() {

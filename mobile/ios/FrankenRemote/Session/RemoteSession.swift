@@ -82,7 +82,7 @@ enum SessionEnd: Equatable {
         case .tlsRefused:
             return "The host's certificate was not valid for this name. The host must serve its Tailscale HTTPS certificate."
         case .unreachable:
-            return "Open Tailscale on this device. If it says Needs Authentication, sign in again. Once Tailscale says Connected, check that the computer is sharing, then return here and choose Retry viewing."
+            return "Check that Tailscale is connected on both devices and that the computer is sharing on the saved port. If you added the Mac by name, scan its setup code or enter the Tailscale address shown in FrankenRemote Host."
         case .hostRefused:
             return "The host's policy refused this session, or the host declined approval."
         case .hostBusy:

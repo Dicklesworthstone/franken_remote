@@ -23,8 +23,8 @@ struct HostSetupView: View {
                 Link("Windows and Linux host downloads", destination: releases)
             }
             Section("Open your desktop") {
-                Text("In FrankenRemote Host on the Mac, choose Send machine link to iPhone or iPad. Open the link on this device and choose Save and view only.")
-                Text("You can also choose Add a machine and enter the computer’s full Tailscale name, ending in .ts.net. Keep port 8443 unless you changed the host’s port.")
+                Text("If the Mac offers Show setup code, choose it, then tap Scan setup code here. Point the camera at the animation and review the machine before opening it.")
+                Text("You can also choose Send machine link on the Mac and open it on this device. For manual setup, enter the full .ts.net name, listening port, and an optional Tailscale address in Add a machine.")
                 Text("Tap the saved machine to view the screen. Choose Control when you want to interact and your host allows it.")
             }
         }

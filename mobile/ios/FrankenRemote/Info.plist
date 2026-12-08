@@ -20,5 +20,7 @@
 	</array>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>Scan the FrankenRemote setup code shown on your Mac.</string>
 </dict>
 </plist>

@@ -32,7 +32,7 @@ The app is built on exactly those two, plus checks of its own:
    digits and inner hyphens; stored lowercase). An IP literal, a short name, any
    other suffix, a trailing dot or a wildcard is refused before anything
    resolves.
-2. The session resolves the name on a bounded resolver thread (at most two at
+2. Without an explicit listening address, the session resolves the name on a bounded resolver thread (at most two at
    once, five seconds). Every address must be a tailnet address; a name that
    resolves anywhere else ends the session (`FR_END_OUTSIDE_TAILNET`), so
    MagicDNS being off can never send the app to a public address with that
@@ -47,11 +47,12 @@ The app is built on exactly those two, plus checks of its own:
    fingerprints, and the tests check the embedded bytes again.
    A certificate for another name, or one chaining to any other root, is
    refused (`FR_END_TLS_REFUSED`).
-4. The first successful connection records a pin: the name and its sorted
-   tailnet addresses (`fr-pin-v1 <name> <address>...`). Later connections must
-   resolve to a subset of the pinned addresses, or the session ends
-   (`FR_END_IDENTITY_CHANGED`). Only the user replaces a pin ("Forget the saved
-   address pin"): a machine re-created in Tailscale gets new addresses.
+4. The first successful connection records a pin for the name and its sorted
+   tailnet addresses (`fr-pin-v1 <name> <address>...`). A connection can use a
+   previously pinned address or add an address from a family the pin does not
+   yet contain, after authentication. A different address in a pinned family
+   is an identity conflict. A machine re-created in Tailscale can get new
+   addresses. Use **Forget the saved address pin** to replace its old pin.
 5. The host authorizes the phone. frd reads its own LocalAPI: it resolves the
    phone's tailnet address to a node and user (whois) and applies its host
    policy (own-user sharing, approval, capability limits). Tailscale is the
@@ -65,15 +66,31 @@ Omitting the port selects 8443. A Mac serving a single address family can add
 `?via=` followed by its listening Tailscale address. The receiving app displays
 the address and uses it to reach the named machine after the user accepts.
 TLS still verifies the full machine name, and the host checks the peer through
-Tailscale. A link cannot replace an existing pin. Credentials, IP literals
-as hostnames, paths, other query parameters and fragments are refused. The recipient reviews the name and port, then chooses
+Tailscale. A link cannot replace a previously pinned address. Credentials, IP
+literals as hostnames, paths, other query parameters and fragments are refused.
+The recipient reviews the name, port and any supplied address, then chooses
 **Save and view only** for a new machine or **View only** for a saved one.
-An existing machine keeps its address pin and dialing policy. A link naming a
-different port requires the user to edit that saved machine separately.
+If the port differs from a saved machine’s, choose **Update port and view only**
+to accept the new port and open a view. The saved address pin is checked on
+that connection.
 Opening a link during a connection leaves the current session in place.
 If a terminal or messaging app displays the link as plain text, copy the output
 of `fr hosts link ALIAS` into **Add a machine**. The form shows the port from
 the link and **Save** adds it to Machines for later use.
+
+**Scanning a Mac’s setup code.** In FrankenRemote Host, select **Start host**
+and **Show setup code**. On the phone, tap **Scan setup code**, allow camera
+access and point the camera at the animation. The scanner collects two frames
+for the same link and verifies that they match before opening the same machine
+review. It uses the camera locally and closes it when the scanner is dismissed
+or the app leaves the foreground. Sending a machine link uses the same
+review without needing the camera.
+
+**Manual setup.** In **Add a machine**, enter the full `.ts.net` name. Use
+the host’s actual listening port, either in the Port field or as `name:port`.
+If the name alone cannot reach the host, fill in **Tailscale address** with
+the exact listening address displayed by the Mac. The address selects the
+route, and the named TLS certificate still identifies the machine.
 
 **The machine list.** Tailscale offers no way for another iOS app to list the
 tailnet's machines, so a FrankenRemote host lists them instead. A host started
@@ -100,8 +117,8 @@ with IPv4 forwarding serves only IPv6); the listing has both. TLS still
 verifies the certificate for exactly the listed name, and that machine's own
 frd still admits the phone by WhoIs and policy. The machine's port is the
 app's default port (frd's 8443 unless changed in Settings). A listed machine
-the user already saved (the answering host always is) opens exactly as saved
-instead: its port, its pin, its name resolved by MagicDNS. The core pins only
+the user already saved (the answering host always is) opens with its saved
+port, pin and addressing mode. The core pins only
 names in the answering host's own tailnet, and marks only that host as
 serving; a pin a session observes that keeps every saved address and adds a
 new address family replaces the saved one, any other change does not.
@@ -795,7 +812,8 @@ own screen.
 
 - Control from the app in a live session (touch to pointer, keys) and a
   60 fps host; the live session above is view-only, in the simulator.
-- Reaching an IPv6-only host saved by name only, without a listing.
+- Reaching an IPv6-only host by name alone when MagicDNS provides only IPv4.
+  Use its setup code, machine link or explicit listening address.
 - Device qualification of negotiated precise scrolling, a full native
   text-composition interface, and live device qualification of the
   committed-Unicode callback path. The callback and
