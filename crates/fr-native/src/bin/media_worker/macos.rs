@@ -18,7 +18,10 @@ use std::{fs::File, io, io::Write as _, os::fd::AsFd};
 fn native(e: NativeError) -> Error {
     match e {
         NativeError::GeometryChanged => Error::GeometryChanged,
-        NativeError::Unavailable | NativeError::DisplayUnavailable => Error::Unsupported,
+        NativeError::Unavailable
+        | NativeError::DisplayUnavailable
+        | NativeError::PermissionDenied
+        | NativeError::Timeout => Error::Unsupported,
         NativeError::Allocation => Error::Allocation,
         _ => Error::NativeFailure,
     }
@@ -254,13 +257,44 @@ fn refuse(
     .write(output, limits)
 }
 
+enum ProbeFailure {
+    Worker(Error),
+    Capture(&'static str, NativeError),
+}
+
+impl From<Error> for ProbeFailure {
+    fn from(error: Error) -> Self {
+        Self::Worker(error)
+    }
+}
+
+impl ProbeFailure {
+    fn report(self) -> Error {
+        let (reason, error) = match self {
+            Self::Worker(error) => (error.to_string(), error),
+            Self::Capture(_, NativeError::PermissionDenied) => {
+                ("screen_recording_not_granted".into(), Error::Unsupported)
+            }
+            Self::Capture(stage, NativeError::Timeout) => {
+                (format!("{stage}_timeout"), Error::Unsupported)
+            }
+            Self::Capture(stage, error) => {
+                let error = native(error);
+                (format!("{stage}_{error}"), error)
+            }
+        };
+        println!("encoder_probe=refused reason={reason}");
+        error
+    }
+}
+
 /// `--probe-encoder videotoolbox`: one forced IDR of the main display at the
 /// size a share would use, through SEI stripping and admission.
 fn probe_encoder(
     backend: &str,
-) -> Result<(u32, u32, usize, macos_capture::CaptureStatistics), Error> {
+) -> Result<(u32, u32, usize, macos_capture::CaptureStatistics), ProbeFailure> {
     if backend != "videotoolbox" {
-        return Err(Error::Malformed);
+        return Err(Error::Malformed.into());
     }
     let limits = ProtocolLimits::ABSOLUTE;
     let (displays, catalog) = inventory(&limits)?;
@@ -284,17 +318,17 @@ fn probe_encoder(
         max_access_unit_bytes: limits.max_encoded_access_unit_bytes(),
         generation: fr_core::ids::CodecConfigurationGeneration::INITIAL,
     };
-    let mut capture = MacCapture::open(
+    let mut capture = MacCapture::open_startup_probe(
         main,
         configuration.codec()?,
         configuration.limits()?,
         60,
         20_000_000,
     )
-    .map_err(native)?;
+    .map_err(|error| ProbeFailure::Capture("capture_open", error))?;
     match capture
         .capture(fr_media::access_unit::FrameId::from_raw(1), 1, true, false)
-        .map_err(native)?
+        .map_err(|error| ProbeFailure::Capture("capture_first_frame", error))?
     {
         Captured::Unit(unit) => Ok((
             entry.pixel_width,
@@ -302,7 +336,7 @@ fn probe_encoder(
             unit.bytes().len(),
             capture.statistics().map_err(native)?,
         )),
-        Captured::Unchanged(_) | Captured::RateLimited { .. } => Err(Error::WrongState),
+        Captured::Unchanged(_) | Captured::RateLimited { .. } => Err(Error::WrongState.into()),
     }
 }
 
@@ -344,10 +378,7 @@ pub fn run() -> Result<(), Error> {
                     );
                     Ok(())
                 }
-                Err(error) => {
-                    println!("encoder_probe=refused reason={error}");
-                    Err(error)
-                }
+                Err(error) => Err(error.report()),
             };
         }
         Some("--capture") => Role::Capture,

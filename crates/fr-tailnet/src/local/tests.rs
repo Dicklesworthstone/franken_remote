@@ -15,7 +15,7 @@ use asupersync::{
 use serde_json::{Value, json};
 use std::sync::atomic::AtomicUsize;
 
-fn endpoints() -> ConnectionAddresses {
+pub(super) fn endpoints() -> ConnectionAddresses {
     ConnectionAddresses {
         local: "100.64.0.1:4710".parse().unwrap(),
         peer: "100.64.0.2:30001".parse().unwrap(),

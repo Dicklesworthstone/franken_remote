@@ -44,6 +44,7 @@ unsafe extern "C" {
         height: u32,
         fps: u32,
         bitrate: u32,
+        startup_probe: bool,
         out: *mut *mut c_void,
     ) -> c_int;
     fn fr_cap_encode(
@@ -77,9 +78,11 @@ fn status(code: c_int) -> Result<(), NativeError> {
     match code {
         0 => Ok(()),
         -1 => Err(NativeError::InvalidConfiguration),
-        -2 | -3 | -6 => Err(NativeError::Unavailable),
+        -2 => Err(NativeError::Unavailable),
+        -3 => Err(NativeError::PermissionDenied),
         -4 | -9 => Err(NativeError::Allocation),
         -5 => Err(NativeError::GeometryChanged),
+        -6 => Err(NativeError::Timeout),
         -7 => Err(NativeError::Closed),
         _ => Err(NativeError::Codec),
     }
@@ -201,6 +204,29 @@ impl MacCapture {
         fps: u32,
         bitrate: u32,
     ) -> Result<Self, NativeError> {
+        Self::open_capture(display, config, limits, fps, bitrate, false)
+    }
+
+    /// Open a cold encoder for the supervised pre-listen hardware probe.
+    /// An admitted viewer's capture always uses `open` and its shorter bound.
+    pub fn open_startup_probe(
+        display: &MacDisplay,
+        config: CodecConfiguration,
+        limits: ProtocolLimits,
+        fps: u32,
+        bitrate: u32,
+    ) -> Result<Self, NativeError> {
+        Self::open_capture(display, config, limits, fps, bitrate, true)
+    }
+
+    fn open_capture(
+        display: &MacDisplay,
+        config: CodecConfiguration,
+        limits: ProtocolLimits,
+        fps: u32,
+        bitrate: u32,
+        startup_probe: bool,
+    ) -> Result<Self, NativeError> {
         let g = config.geometry();
         if config.color() != ColorInfo::sdr_bt709()
             || !(1..=240).contains(&fps)
@@ -229,6 +255,7 @@ impl MacCapture {
                 g.crop_height(),
                 fps,
                 bitrate,
+                startup_probe,
                 &raw mut raw,
             )
         })?;

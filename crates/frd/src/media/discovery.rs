@@ -4,7 +4,7 @@
 use super::{CaptureSource, Error, FrameId, MediaOperation, ObservationControl};
 use crate::{
     display_selection::SelectedDisplay,
-    worker::{Launch, MonitorDiscovery},
+    worker::{Deadline, Launch, MonitorDiscovery},
 };
 use fr_media::worker::{Configuration, Kind};
 use fr_transport::quic::QuicRecords;
@@ -83,7 +83,7 @@ impl DiscoveredSource {
             .catalog()
             .selection(display.handle)
             .map_err(|_| Error::InvalidFrame)?;
-        self.configure_choice(choice, configuration)
+        self.configure_choice(choice, configuration, None)
     }
     /// Configure a display chosen by the LOCAL share-session owner, before any
     /// viewer subscribes. `choice` must come from this original native catalog;
@@ -116,7 +116,7 @@ impl DiscoveredSource {
         {
             return Err(Error::NotIndependentSource);
         }
-        let future = self.configure_choice(choice, configuration)?;
+        let future = self.configure_choice(choice, configuration, None)?;
         guard.complete = true;
         Ok(future)
     }
@@ -128,6 +128,7 @@ impl DiscoveredSource {
         original: &ObservationControl,
         choice: Select,
         configuration: Configuration,
+        deadline: Deadline,
     ) -> Result<impl Future<Output = Result<CaptureSource, Error>> + use<>, Error> {
         if !self.control.same_owner(original)
             || !original
@@ -136,7 +137,7 @@ impl DiscoveredSource {
         {
             return Err(Error::NotIndependentSource);
         }
-        self.configure_choice(choice, configuration)
+        self.configure_choice(choice, configuration, Some(deadline))
     }
     /// Configure this original peer-bound browser source from its exact catalog
     /// choice. The WSS service owns the admitted Observe session and validates
@@ -166,12 +167,13 @@ impl DiscoveredSource {
             return Err(Error::InvalidFrame);
         }
         original.check()?;
-        self.configure_choice(choice, configuration)
+        self.configure_choice(choice, configuration, None)
     }
     fn configure_choice(
         self,
         choice: Select,
         configuration: Configuration,
+        deadline: Option<Deadline>,
     ) -> Result<impl Future<Output = Result<CaptureSource, Error>> + use<>, Error> {
         let guard = SelectionGuard::new(&self.control);
         let catalog = self.discovery.catalog();
@@ -186,8 +188,10 @@ impl DiscoveredSource {
         // Capture the native budget at CALL time, not the first future poll,
         // and refuse an already elapsed authority here, synchronously.
         self.control.live_deadline()?;
-        let deadline =
-            crate::worker::Deadline::after(&self.control.context(), Duration::from_secs(2))?;
+        let deadline = match deadline {
+            Some(deadline) => deadline,
+            None => Deadline::after(&self.control.context(), Duration::from_secs(2))?,
+        };
         Ok(async move {
             let mut guard = guard;
             let mut discovery = self.discovery;

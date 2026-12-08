@@ -62,6 +62,12 @@ pub enum LocalQuery {
     Status { peers: bool },
 }
 
+enum AuthorizationLookup<'a> {
+    New,
+    Native(&'a NodeIdentity),
+    Renewal,
+}
+
 #[derive(Clone)]
 pub struct LocalApi {
     /// The Unix socket (on macOS `installed()`, read only while the app has
@@ -168,8 +174,42 @@ impl LocalApi {
         addresses: ConnectionAddresses,
         policy: GrantPolicy,
     ) -> Result<Authorization, Error> {
-        self.authorize(cx, addresses, policy, AdmissionProfile::Membership, false)
-            .await
+        self.authorize(
+            cx,
+            addresses,
+            policy,
+            AdmissionProfile::Membership,
+            AuthorizationLookup::New,
+        )
+        .await
+    }
+
+    /// Admit a native connection using its original TLS node snapshot. The
+    /// membership lookup already brackets `WhoIs` with two daemon statuses, so
+    /// those same replies can confirm the self identity and daemon instance.
+    /// The original snapshot must stay valid through the entire lookup.
+    pub async fn authorize_membership_for_node(
+        &self,
+        cx: &Cx,
+        node: &NodeIdentity,
+        addresses: ConnectionAddresses,
+        policy: GrantPolicy,
+    ) -> Result<Authorization, Error> {
+        self.check_node(cx, node)?;
+        if !node.addresses().contains(&addresses.local.ip()) {
+            return Err(Error::AddressMismatch);
+        }
+        let result = self
+            .authorize(
+                cx,
+                addresses,
+                policy,
+                AdmissionProfile::Membership,
+                AuthorizationLookup::Native(node),
+            )
+            .await;
+        self.check_node(cx, node)?;
+        result
     }
 
     /// Explicit administrator-selected app-capability profile. This is not the
@@ -185,7 +225,7 @@ impl LocalApi {
             addresses,
             policy,
             AdmissionProfile::AppCapability,
-            false,
+            AuthorizationLookup::New,
         )
         .await
     }
@@ -202,18 +242,21 @@ impl LocalApi {
         addresses: ConnectionAddresses,
         policy: GrantPolicy,
         profile: AdmissionProfile,
-        renewal: bool,
+        lookup: AuthorizationLookup<'_>,
     ) -> Result<Authorization, Error> {
         policy.validate()?;
         addresses.validate()?;
         let started_us = now(cx)?;
         let budget =
             u64::try_from(policy.lookup_timeout.as_micros()).map_err(|_| Error::InvalidPolicy)?;
-        let end_us = started_us.checked_add(budget).ok_or(Error::Clock)?;
-        let _lookup = if renewal {
-            self.claim_for_renewal(cx, end_us).await?
-        } else {
-            self.claim()?
+        let mut end_us = started_us.checked_add(budget).ok_or(Error::Clock)?;
+        let _lookup = match lookup {
+            AuthorizationLookup::Renewal => self.claim_for_renewal(cx, end_us).await?,
+            AuthorizationLookup::Native(node) => {
+                end_us = end_us.min(node.expires_us());
+                self.claim()?
+            }
+            AuthorizationLookup::New => self.claim()?,
         };
         let issued_us = now(cx)?;
         let lookup_timeout = Duration::from_micros(end_us.saturating_sub(issued_us));
@@ -233,6 +276,9 @@ impl LocalApi {
                     let (last, last_process) = self.status(cx).await?;
                     if first != last || process != who_process || process != last_process {
                         continue;
+                    }
+                    if let AuthorizationLookup::Native(node) = lookup {
+                        node.confirm_status(&last, last_process)?;
                     }
                     let (identity, permissions, expiries) = match profile {
                         AdmissionProfile::Membership => {
@@ -319,7 +365,13 @@ impl LocalApi {
     ) -> Result<Authorization, Error> {
         self.check(cx, old, addresses)?;
         let new = self
-            .authorize(cx, addresses, old.policy, old.profile, true)
+            .authorize(
+                cx,
+                addresses,
+                old.policy,
+                old.profile,
+                AuthorizationLookup::Renewal,
+            )
             .await?;
         // Original authority must still be live after awaiting the local daemon.
         self.check(cx, old, addresses)?;

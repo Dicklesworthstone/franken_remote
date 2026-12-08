@@ -169,10 +169,8 @@ final class AppModel: ObservableObject {
     /// frd serves one connection at a time and rebinds its socket between
     /// them, so a session dialed while this app's directory fetch to the
     /// same machine is still open loses its first handshake packets and
-    /// stalls about five seconds (seen live: two flows at launch, the
-    /// session's handshake timed out on the host). Such a start waits for
-    /// the fetch (one short exchange, at most three seconds) and the host's
-    /// cooldown first.
+    /// can time out. Give the original fetch and the listener's cooldown
+    /// time to finish before dialing that same machine.
     func connect(_ host: SavedHost, control: Bool, receiveFiles: Bool = false) {
         connect(host, control: control, receiveFiles: receiveFiles, after: nil)
     }
@@ -209,7 +207,8 @@ final class AppModel: ObservableObject {
             return
         }
         let retirement = offer?.retirement ?? retiringSession
-        guard listingFrom == host.name || receiveFiles || retiredReceiver != nil || offer != nil || retirement != nil else {
+        let directoryQuery = listingFrom == host.name ? listingTask : nil
+        guard directoryQuery != nil || receiveFiles || retiredReceiver != nil || offer != nil || retirement != nil else {
             start(host, control: control, requestControl: observeFirst ? false : nil, clipboard: !observeFirst, setup: setup)
             return
         }
@@ -249,15 +248,8 @@ final class AppModel: ObservableObject {
                 }
                 self.retiredReceiver = nil
             }
-            if self?.listingFrom == host.name {
-                let deadline = ContinuousClock.now + .seconds(3)
-                while self?.listingFrom == host.name, ContinuousClock.now < deadline {
-                    try? await Task.sleep(for: .milliseconds(50))
-                    if Task.isCancelled { return }
-                }
-                // frd's cooldown before it listens again (250 ms).
-                try? await Task.sleep(for: .milliseconds(400))
-            }
+            await directoryQuery?.value
+            guard !Task.isCancelled else { return }
             var download: FileDownloadResource?
             if receiveFiles {
                 let prepared = await Task.detached(priority: .userInitiated) {
@@ -445,9 +437,18 @@ final class AppModel: ObservableObject {
     /// then, and a fetch would compete with the session for its host.
     func refreshDirectory() async {
         if sessionBusy { return }
-        listingTask?.cancel()
+        // Cancelling the Swift task cannot cancel the original native fetch.
+        // Join it so a second refresh cannot hide which host is still occupied.
+        if let listingTask {
+            await listingTask.value
+            return
+        }
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
+            defer {
+                self.listingFrom = nil
+                self.listingTask = nil
+            }
             let retirement = self.retiringSession
             if let retirement {
                 // Returning to the picker must leave the host's original
@@ -460,28 +461,25 @@ final class AppModel: ObservableObject {
             let candidates = Self.directoryCandidates(self.store.hosts)
             guard !candidates.isEmpty else {
                 self.listing = nil
-                self.listingFrom = nil
                 return
             }
             var first: DirectoryResult?
             for host in candidates {
                 // A session that started meanwhile has its host to itself.
-                if Task.isCancelled || self.sessionBusy {
-                    self.listingFrom = nil
-                    return
-                }
+                if Task.isCancelled || self.sessionBusy { return }
                 self.listingFrom = host.name
                 let result = await self.directory.fetch(from: host)
+                // Keep this query's ownership visible until frd's 250 ms
+                // connection cooldown has passed.
+                try? await Task.sleep(for: .milliseconds(400))
                 if Task.isCancelled { return }
                 if case .listed = result {
                     self.listing = result
-                    self.listingFrom = nil
                     return
                 }
                 first = first ?? result
             }
             self.listing = first
-            self.listingFrom = nil
         }
         listingTask = task
         await task.value

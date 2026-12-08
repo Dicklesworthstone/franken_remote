@@ -76,6 +76,37 @@ final class DirectoryTests: XCTestCase {
         XCTAssertEqual(AppModel.directoryCandidates([]), [])
     }
 
+    @MainActor
+    func testAConnectionWaitsForTheExistingDirectoryRequest() async throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+        let store = HostStore(defaults: defaults, isValidName: { _ in true })
+        let host = try XCTUnwrap(store.add("studio.fixture.ts.net", port: 8443))
+        let began = expectation(description: "The original directory request is in flight")
+        let directory = HeldDirectory(began: began)
+        let model = AppModel(store: store, settings: AppSettings(defaults: defaults),
+                             directory: directory, monitor: nil)
+        model.scenePhaseChanged(.active)
+        let original = Task { await model.refreshDirectory() }
+        await fulfillment(of: [began], timeout: 2)
+        XCTAssertEqual(model.listingFrom, host.name)
+
+        let repeated = Task { await model.refreshDirectory() }
+        await Task.yield()
+        model.connect(host, control: false)
+        XCTAssertEqual(model.starting?.host, host)
+        XCTAssertNil(model.session)
+        // Cancel the user action without opening a real connection. The
+        // original lookup still owns the slot until its native reply.
+        model.disconnect()
+        XCTAssertEqual(model.listingFrom, host.name)
+        directory.finish()
+        await original.value
+        await repeated.value
+        XCTAssertEqual(directory.requests, 1)
+        XCTAssertNil(model.listingFrom)
+        XCTAssertNil(model.session)
+    }
+
     func testAListedMachineTheUserSavedOpensAsSaved() throws {
         guard case .listed(_, let machines, _)? = DirectoryResult.parse(listed) else {
             return XCTFail("not a listing")
@@ -126,5 +157,29 @@ final class DirectoryTests: XCTestCase {
             return fr_directory_fetch(&config, nil, { _, _ in fatalError("called back") })
         }
         XCTAssertEqual(status, FR_INVALID)
+    }
+}
+
+@MainActor
+private final class HeldDirectory: HostDirectory {
+    private let began: XCTestExpectation
+    private var pending: [CheckedContinuation<DirectoryResult, Never>] = []
+    private(set) var requests = 0
+    private var finished = false
+
+    init(began: XCTestExpectation) { self.began = began }
+
+    func fetch(from host: SavedHost) async -> DirectoryResult {
+        requests += 1
+        if requests == 1 { began.fulfill() }
+        let result = DirectoryResult.refused(via: host.name, .disabled)
+        if finished { return result }
+        return await withCheckedContinuation { pending.append($0) }
+    }
+
+    func finish() {
+        finished = true
+        for query in pending { query.resume(returning: .refused(via: "studio.fixture.ts.net", .disabled)) }
+        pending.removeAll()
     }
 }

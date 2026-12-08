@@ -325,26 +325,16 @@ impl Server {
                     .node
                     .take()
                     .ok_or(Error::Tailnet(fr_tailnet::Error::IdentityMismatch))?;
-                let current = run_api
-                    .revalidate_node(cx, &original)
-                    .await
-                    .map_err(Error::Tailnet)?;
                 let addresses = ConnectionAddresses {
                     local: native.local_addr(),
                     peer: native.peer_addr(),
                 };
-                if !bound_addresses.contains(&addresses.local)
-                    || !current.addresses().contains(&addresses.local.ip())
-                {
+                if !bound_addresses.contains(&addresses.local) {
                     return Err(Error::Tailnet(fr_tailnet::Error::AddressMismatch));
                 }
                 // No source-prefix, name-based, cached or capability fallback.
                 let proof = run_api
-                    .authorize_membership(cx, addresses, request.admission)
-                    .await
-                    .map_err(Error::Tailnet)?;
-                run_api
-                    .revalidate_node(cx, &current)
+                    .authorize_membership_for_node(cx, &original, addresses, request.admission)
                     .await
                     .map_err(Error::Tailnet)?;
                 inside()?;

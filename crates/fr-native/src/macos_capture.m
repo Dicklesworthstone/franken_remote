@@ -49,7 +49,11 @@ static dispatch_time_t after_ms(uint32_t ms) {
 // call. The broker's earlier preparation deadline remains the outer bound.
 // Native synchronous calls cannot be preempted here; late returns are refused
 // and the original worker process remains the hard hang-containment boundary.
-#define FR_CAP_OPEN_MS 2000
+#define FR_CAP_OPEN_MS 3000
+// The pre-listen worker can encounter a cold WindowServer and encoder. It
+// owns no viewer or lease, and the broker still reaps it within the probe
+// deadline. The same native deadline fences every step of this opening.
+#define FR_CAP_PROBE_OPEN_MS 5000
 typedef struct {
     FrCapDeadline clock;
     dispatch_time_t wait;
@@ -909,16 +913,17 @@ static int open_capture(const FrCapDisplay *expected, uint32_t width, uint32_t h
 }
 
 int fr_cap_open(const FrCapDisplay *expected, uint32_t width, uint32_t height, uint32_t fps,
-                uint32_t bitrate, void **out) {
+                uint32_t bitrate, bool startup_probe, void **out) {
     if (!out || !expected || width < 16 || height < 16 || (width | height) & 1 || fps < 1 || fps > 240 ||
         bitrate == 0)
         return FR_CAP_INVALID;
     *out = NULL;
+    uint32_t timeout_ms = startup_probe ? FR_CAP_PROBE_OPEN_MS : FR_CAP_OPEN_MS;
     FrCapOpenDeadline deadline;
     if (!fr_cap_deadline_init(&deadline.clock, clock_gettime_nsec_np(CLOCK_UPTIME_RAW),
-                              (uint64_t)FR_CAP_OPEN_MS * NSEC_PER_MSEC))
+                              (uint64_t)timeout_ms * NSEC_PER_MSEC))
         return FR_CAP_TIMEOUT;
-    deadline.wait = after_ms(FR_CAP_OPEN_MS);
+    deadline.wait = after_ms(timeout_ms);
     // A live static source needs the bounded verification path. Never claim
     // that an older runtime can prove freshness by retaining the last pixels.
     if (@available(macOS 14.0, *)) {

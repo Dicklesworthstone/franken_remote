@@ -1,7 +1,8 @@
 //! Real credential-checked Unix/HTTP lookups with explicit authority-clock schedules.
 //! These fixtures do not qualify an installed Tailscale daemon or kernel ingress.
 use super::*;
-use crate::local::tests::{Server, fixtures, response};
+use crate::GrantPolicy;
+use crate::local::tests::{Server, endpoints, fixtures, response};
 use asupersync::{
     runtime::{Runtime, RuntimeBuilder},
     time::{TimerDriverHandle, VirtualClock},
@@ -27,6 +28,84 @@ fn runtime(clock: Arc<VirtualClock>) -> Runtime {
 
 fn clock() -> Arc<VirtualClock> {
     Arc::new(VirtualClock::starting_at(Time::from_millis(100)))
+}
+
+#[test]
+fn native_membership_confirms_the_tls_node_in_the_same_three_reads() {
+    let current = status();
+    let (_, who) = fixtures();
+    let clock = clock();
+    let response_clock = clock.clone();
+    let server = Server::with_reply_hook(
+        [&current, &current, &current, &who, &current]
+            .into_iter()
+            .map(|entry| response(entry, false))
+            .collect(),
+        move |index| {
+            if index >= 2 {
+                response_clock.advance(200_000_000);
+            }
+        },
+    );
+    runtime(clock.clone()).block_on(async {
+        let cx = Cx::current().unwrap();
+        let tls = server.client.node_identity(&cx).await.unwrap();
+        // Less than a second remains on the TLS snapshot. Native admission can
+        // complete without an extra status pair before or after its WhoIs.
+        clock.advance(2_200_000_000);
+        let tuple = endpoints();
+        let proof = server
+            .client
+            .authorize_membership_for_node(&cx, &tls, tuple, GrantPolicy::default())
+            .await
+            .unwrap();
+        assert!(server.client.check(&cx, &proof, tuple).is_ok());
+        assert_eq!(now(&cx).unwrap(), 2_900_000);
+        assert_eq!(tls.expires_us(), 3_100_000);
+        assert_eq!(server.calls.load(Ordering::SeqCst), 5);
+    });
+}
+
+#[test]
+fn native_membership_refuses_a_changed_or_expired_tls_node() {
+    let original = status();
+    let (_, who) = fixtures();
+    for expire in [false, true] {
+        let clock = clock();
+        let response_clock = clock.clone();
+        let mut current = original.clone();
+        if !expire {
+            current["Self"]["DNSName"] = json!("other.fixture.ts.net.");
+        }
+        let server = Server::with_reply_hook(
+            [&original, &original, &current, &who, &current]
+                .into_iter()
+                .map(|entry| response(entry, false))
+                .collect(),
+            move |index| {
+                if expire && index == 4 {
+                    response_clock.advance_to(Time::from_millis(3_100));
+                }
+            },
+        );
+        runtime(clock.clone()).block_on(async {
+            let cx = Cx::current().unwrap();
+            let tls = server.client.node_identity(&cx).await.unwrap();
+            clock.advance(2_200_000_000);
+            let result = server
+                .client
+                .authorize_membership_for_node(&cx, &tls, endpoints(), GrantPolicy::default())
+                .await;
+            let expected = if expire {
+                Error::Expired
+            } else {
+                Error::IdentityChanged
+            };
+            assert_eq!(result.unwrap_err(), expected);
+            assert_eq!(server.calls.load(Ordering::SeqCst), 5);
+            assert!(!server.client.busy.load(Ordering::Acquire));
+        });
+    }
 }
 
 #[test]

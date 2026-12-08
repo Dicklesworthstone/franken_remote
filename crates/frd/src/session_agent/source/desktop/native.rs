@@ -515,8 +515,15 @@ where
             let setup = candidate.0.take().ok_or(Error::Closed)?;
             let control = setup.control.clone();
             // Do not take ownership before canonical reservation succeeds.
+            // On macOS, allow slow VideoToolbox and ScreenCaptureKit startup to
+            // spend the original three-second source grant without renewing it.
+            let timeout = if cfg!(all(target_os = "macos", feature = "macos-host")) {
+                Duration::from_secs(3)
+            } else {
+                Duration::from_secs(2)
+            };
             let preparing = agent
-                .prepare_native_shared_source(setup, select, &mut *local)
+                .prepare_native_shared_source_with_timeout(setup, select, &mut *local, timeout)
                 .map_err(Error::Preparation)?;
             *owned.lock().map_err(|_| Error::Closed)? = Some(control);
             preparing.await.map_err(Error::Preparation)

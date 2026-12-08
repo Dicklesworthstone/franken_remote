@@ -60,6 +60,16 @@ impl NodeIdentity {
     pub(super) fn matches_process(&self, pid: Option<i32>) -> bool {
         pid == Some(self.daemon_pid)
     }
+    pub(super) fn confirm_status(
+        &self,
+        status: &metadata::Status,
+        daemon_pid: i32,
+    ) -> Result<(), Error> {
+        if daemon_pid != self.daemon_pid || status.host_identity()? != self.identity {
+            return Err(Error::IdentityChanged);
+        }
+        Ok(())
+    }
     pub(crate) fn same_node(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.origin, &other.origin)
             && self.daemon_pid == other.daemon_pid

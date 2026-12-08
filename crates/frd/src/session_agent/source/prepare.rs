@@ -128,8 +128,8 @@ impl Drop for Reservation {
 impl SessionAgent {
     /// Discover actual displays, make one LOCAL selection, configure the same
     /// supervised child and capture its first shared IDR. No caller-built frame,
-    /// substitute codec or viewer-owned source is accepted. A single two-second
-    /// budget (or earlier source expiry) starts NOW, not at first polling.
+    /// substitute codec or viewer-owned source is accepted. One fixed budget
+    /// capped at the original source expiry starts now, before the first poll.
     ///
     /// Local events run before each native poll, independently of stalled IPC.
     /// Callbacks are bounded/nonblocking and outside all registry/policy locks;
@@ -147,18 +147,26 @@ impl SessionAgent {
         S: FnOnce(&Catalog) -> Result<(Select, Configuration), ()> + Send + 'a,
         L: FnMut(&mut SessionAgent, &mut Context<'_>) -> Result<LocalAction, ()> + Send + 'a,
     {
+        self.prepare_native_shared_source_with_timeout(setup, select, local, Duration::from_secs(2))
+    }
+
+    pub(super) fn prepare_native_shared_source_with_timeout<'a, S, L>(
+        &'a mut self,
+        setup: Setup,
+        select: S,
+        local: L,
+        timeout: Duration,
+    ) -> Result<impl Future<Output = Result<Prepared, Error>> + Send + use<'a, S, L>, Error>
+    where
+        S: FnOnce(&Catalog) -> Result<(Select, Configuration), ()> + Send + 'a,
+        L: FnMut(&mut SessionAgent, &mut Context<'_>) -> Result<LocalAction, ()> + Send + 'a,
+    {
         let os_session = self.permissions().os_session_id();
         Renewal::permission(self, os_session).map_err(Error::Consent)?;
         let control = &setup.control;
         control.check().map_err(Error::Media)?;
-        let until = HostInstant::from_micros(
-            control
-                .deadline(Duration::from_secs(2))
-                .map_err(Error::Media)?
-                .time()
-                .as_nanos()
-                / 1000,
-        );
+        let deadline = control.deadline(timeout).map_err(Error::Media)?;
+        let until = HostInstant::from_micros(deadline.time().as_nanos() / 1000);
         let driver = control.context().timer_driver().ok_or(Error::Closed)?;
         let mut sources = self
             .sources
@@ -189,7 +197,7 @@ impl SessionAgent {
             // A callback may revoke the original source reentrantly.
             setup.control.check().map_err(Error::Media)?;
             let mut source = discovery
-                .configure_prepared(&setup.control, choice, config)
+                .configure_prepared(&setup.control, choice, config, deadline)
                 .map_err(Error::Media)?
                 .await
                 .map_err(Error::Media)?;

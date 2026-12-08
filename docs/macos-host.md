@@ -87,6 +87,12 @@ start the probes ask once, and macOS shows its prompts naming `frd`:
 1. **Accessibility** (only with `--input-agent`): the input agent's probe.
 2. **Screen Recording**: the capture worker's encoder probe.
 
+The hardware probe allows up to five seconds to open the cold capture and
+encoder before a listener exists. The host supervises the probe process and
+waits for a real HEVC keyframe. For the first viewer, monitor discovery,
+encoder configuration, and the first frame share the original three-second
+local capture authorization. Local revocation ends preparation immediately.
+
 Allow both, at the Mac itself (macOS never lets these be granted remotely).
 Until then `frd` binds nothing and waits, saying so once in its log:
 

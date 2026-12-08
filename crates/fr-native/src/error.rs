@@ -3,6 +3,8 @@
 pub enum NativeError {
     InvalidConfiguration,
     Unavailable,
+    PermissionDenied,
+    Timeout,
     Allocation,
     Codec,
     GeometryChanged,
