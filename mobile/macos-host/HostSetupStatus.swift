@@ -100,7 +100,8 @@ enum BackgroundHost: Equatable {
         if first.status == 113 { return .absent }
         guard first.status == 0, let job = Job(first.output) else { return .unavailable }
         guard let identity, let pid = job.pid,
-              let sockets = HostSetupStatus.run("/usr/sbin/lsof", ["-a", "-p", String(pid), "-iUDP", "-nP", "-Fpcfn"]),
+              // Socket fields come from the kernel and do not need blocking filesystem lookups.
+              let sockets = HostSetupStatus.run("/usr/sbin/lsof", ["-b", "-w", "-a", "-p", String(pid), "-iUDP", "-nP", "-Fpcfn"]),
               sockets.status == 0,
               let endpoint = endpoint(sockets.output, pid: pid, addresses: identity.addresses),
               let second = HostSetupStatus.run("/bin/launchctl", ["list", label]), second.status == 0,
