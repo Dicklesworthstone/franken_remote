@@ -101,16 +101,17 @@ with `frd run --directory` answers an admitted viewer with itself and that
 viewer's own untagged machines, from its own Tailscale LocalAPI
 (PROTOCOL_DIRECTORY.md). The app asks its most recently used saved machines in
 turn (at most three, `TailnetDirectory` behind the `HostDirectory` seam in
-`Core/HostStore.swift`) and shows the first listing under "Machines on your
-tailnet (via <machine>)", or that machine's typed refusal ("doesn't list
-machines", "couldn't read its Tailscale status", "can't list machines yet")
-or why it was unreachable. It never shows an entry the host did not send.
+`Core/HostStore.swift`) and shows the first successful listing under
+"Machines on your tailnet". The last verified list stays visible if you
+delete a saved machine, relaunch the app, or temporarily lose the directory
+source. The app shows when it last received the list and only shows online
+indicators with a current answer. A new refusal or connection failure appears
+alongside the last listing.
 The app never fetches while a session is starting or open. frd serves one
 connection at a time and listens again only after a short cooldown, so a
-session to the machine being asked waits ("Connecting to…", at most three
-seconds) for that fetch to end, then 400 ms more, before it dials; dialing
-alongside the fetch lost the session's first handshake packets and stalled
-it about five seconds (bead fr-w4yu).
+session to the machine being asked waits for that fetch and its 400 ms
+cooldown before it dials. This avoids the handshake stalls seen when the two
+connections overlapped (bead fr-w4yu).
 
 A listed machine opens directly: its entry carries a pin of exactly the
 addresses the host listed (`fr-pin-v1 <name> <addresses>`), and the session
@@ -120,7 +121,7 @@ with IPv4 forwarding serves only IPv6); the listing has both. TLS still
 verifies the certificate for exactly the listed name, and that machine's own
 frd still admits the phone by WhoIs and policy. The machine's port is the
 app's default port (frd's 8443 unless changed in Settings). A listed machine
-the user already saved (the answering host always is) opens with its saved
+the user already saved opens with its saved
 port, pin and addressing mode. The core pins only
 names in the answering host's own tailnet, and marks only that host as
 serving; a pin a session observes that keeps every saved address and adds a

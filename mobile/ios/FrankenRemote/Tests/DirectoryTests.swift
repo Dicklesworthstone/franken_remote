@@ -107,6 +107,61 @@ final class DirectoryTests: XCTestCase {
         XCTAssertNil(model.session)
     }
 
+    @MainActor
+    func testRemovingTheOnlySavedHostKeepsDiscoveredMachinesAcrossRelaunch() async throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+        let store = HostStore(defaults: defaults, isValidName: { _ in true })
+        let result = try XCTUnwrap(DirectoryResult.parse(listed))
+        let host = try XCTUnwrap(store.add(result.via, port: 8443))
+        let directory = RecordedDirectory(result: result)
+        let model = AppModel(store: store, settings: AppSettings(defaults: defaults),
+                             directory: directory, monitor: nil)
+        await model.refreshDirectory()
+        let snapshot = try XCTUnwrap(model.directorySnapshot)
+        XCTAssertTrue(model.directoryIsCurrent)
+        XCTAssertEqual(snapshot.machines.map(\.machine), ["mac-mini-old", "mac-studio", "odd"])
+
+        store.remove(host.id)
+        XCTAssertTrue(store.hosts.isEmpty)
+        XCTAssertFalse(model.directoryIsCurrent)
+        await model.refreshDirectory()
+        XCTAssertNil(model.listing)
+        XCTAssertEqual(model.directorySnapshot, snapshot)
+        XCTAssertTrue(model.hasDirectoryMachines)
+        XCTAssertEqual(directory.asked, [host.name])
+
+        let relaunchedStore = HostStore(defaults: defaults, isValidName: { _ in true })
+        let relaunched = AppModel(store: relaunchedStore, settings: AppSettings(defaults: defaults),
+                                  directory: directory, monitor: nil)
+        XCTAssertTrue(relaunchedStore.hosts.isEmpty)
+        XCTAssertTrue(relaunched.hasDirectoryMachines)
+        XCTAssertFalse(relaunched.directoryIsCurrent)
+        XCTAssertEqual(relaunched.directorySnapshot, snapshot)
+        XCTAssertTrue(relaunched.directorySnapshot?.machines[1].host(port: 8443)?.dialsDirectly == true)
+    }
+
+    @MainActor
+    func testRefreshFailureKeepsTheLastListingAsHistorical() async throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+        let store = HostStore(defaults: defaults, isValidName: { _ in true })
+        let answer = try XCTUnwrap(DirectoryResult.parse(listed))
+        let host = try XCTUnwrap(store.add(answer.via, port: 8443))
+        let directory = RecordedDirectory(result: answer)
+        let model = AppModel(store: store, settings: AppSettings(defaults: defaults),
+                             directory: directory, monitor: nil)
+        await model.refreshDirectory()
+        let snapshot = try XCTUnwrap(model.directorySnapshot)
+
+        for refusal in [DirectoryRefusal.unavailable, .denied] {
+            directory.result = .refused(via: host.name, refusal)
+            await model.refreshDirectory()
+            XCTAssertEqual(model.listing, directory.result)
+            XCTAssertEqual(model.directorySnapshot, snapshot)
+            XCTAssertEqual(store.cachedDirectory, snapshot)
+            XCTAssertFalse(model.directoryIsCurrent)
+        }
+    }
+
     func testAListedMachineTheUserSavedOpensAsSaved() throws {
         guard case .listed(_, let machines, _)? = DirectoryResult.parse(listed) else {
             return XCTFail("not a listing")
@@ -157,6 +212,19 @@ final class DirectoryTests: XCTestCase {
             return fr_directory_fetch(&config, nil, { _, _ in fatalError("called back") })
         }
         XCTAssertEqual(status, FR_INVALID)
+    }
+}
+
+@MainActor
+private final class RecordedDirectory: HostDirectory {
+    var result: DirectoryResult
+    private(set) var asked: [String] = []
+
+    init(result: DirectoryResult) { self.result = result }
+
+    func fetch(from host: SavedHost) async -> DirectoryResult {
+        asked.append(host.name)
+        return result
     }
 }
 

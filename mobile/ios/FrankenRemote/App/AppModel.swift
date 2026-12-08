@@ -52,6 +52,12 @@ final class AppModel: ObservableObject {
     /// The newest directory answer (nil before the first, or with no saved
     /// machine to ask).
     @Published private(set) var listing: DirectoryResult?
+    @Published private(set) var directorySnapshot: DirectorySnapshot?
+    var hasDirectoryMachines: Bool { directorySnapshot?.machines.isEmpty == false }
+    var directoryIsCurrent: Bool {
+        guard online, case .listed(let via, _, _) = listing else { return false }
+        return store.hosts.contains { $0.name == via }
+    }
     /// The saved machine being asked right now.
     @Published private(set) var listingFrom: String?
     private var listingTask: Task<Void, Never>?
@@ -138,6 +144,7 @@ final class AppModel: ObservableObject {
         self.store = store
         self.settings = settings
         self.directory = directory
+        self.directorySnapshot = store.cachedDirectory
         monitor?.pathUpdateHandler = { [weak self] path in
             // The monitor's serial main queue preserves the order of a rapid
             // offline/online pair relative to cancellation and a new start.
@@ -467,13 +474,18 @@ final class AppModel: ObservableObject {
             for host in candidates {
                 // A session that started meanwhile has its host to itself.
                 if Task.isCancelled || self.sessionBusy { return }
+                guard self.store.host(host.id) == host else { continue }
                 self.listingFrom = host.name
                 let result = await self.directory.fetch(from: host)
                 // Keep this query's ownership visible until frd's 250 ms
                 // connection cooldown has passed.
                 try? await Task.sleep(for: .milliseconds(400))
                 if Task.isCancelled { return }
-                if case .listed = result {
+                if case .listed(let via, let machines, let truncated) = result {
+                    let snapshot = DirectorySnapshot(via: via, machines: machines,
+                                                     truncated: truncated, receivedAt: Date())
+                    self.directorySnapshot = snapshot
+                    self.store.rememberDirectory(snapshot)
                     self.listing = result
                     return
                 }

@@ -175,6 +175,7 @@ final class HostStore: ObservableObject {
     @Published private(set) var hosts: [SavedHost] = []
     private let defaults: UserDefaults
     private let key: String
+    private var directoryKey: String { key + ".directory.v1" }
     /// The name check (the Rust core's in the app; injectable for tests).
     private let isValidName: (String) -> Bool
 
@@ -287,6 +288,16 @@ final class HostStore: ObservableObject {
         save()
     }
 
+    var cachedDirectory: DirectorySnapshot? {
+        guard let data = defaults.data(forKey: directoryKey) else { return nil }
+        return try? JSONDecoder().decode(DirectorySnapshot.self, from: data)
+    }
+
+    func rememberDirectory(_ snapshot: DirectorySnapshot) {
+        guard let data = try? JSONEncoder().encode(snapshot) else { return }
+        defaults.set(data, forKey: directoryKey)
+    }
+
     /// Record the pin a session observed. Only a pin for this host's own
     /// name is stored: when none is stored yet, or when it keeps every saved
     /// address and adds a family the saved pin never held (the core admits a
@@ -366,7 +377,7 @@ protocol HostDirectory {
 }
 
 /// One machine a host listed.
-struct DirectoryMachine: Identifiable, Equatable, Hashable, Decodable {
+struct DirectoryMachine: Identifiable, Equatable, Hashable, Codable {
     var id: String { nodeID }
     /// `<machine>.<tailnet>.ts.net`.
     var name: String
@@ -399,6 +410,15 @@ struct DirectoryMachine: Identifiable, Equatable, Hashable, Decodable {
         return SavedHost(id: UUID(), name: name, port: port, nickname: nil, pin: pin,
                          lastConnected: nil, direct: true)
     }
+}
+
+/// The last complete directory received from an authenticated host.
+/// It can be shown after the source is removed or a new fetch fails.
+struct DirectorySnapshot: Codable, Equatable {
+    let via: String
+    let machines: [DirectoryMachine]
+    let truncated: Bool
+    let receivedAt: Date
 }
 
 /// Why a host did not list its machines.

@@ -59,7 +59,7 @@ struct MachinePickerView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                if !store.hosts.isEmpty || model.startError != nil || model.reconnectOffer != nil {
+                if !store.hosts.isEmpty || model.hasDirectoryMachines || model.startError != nil || model.reconnectOffer != nil {
                     Section {
                         ForEach(sortedHosts) { host in
                             HostRow(host: host) { control in
@@ -88,8 +88,9 @@ struct MachinePickerView: View {
                         Text("Machines")
                     }
                 }
-                if !store.hosts.isEmpty {
-                    DirectorySection(listing: model.listing, asking: model.listingFrom) { machine, control in
+                if !store.hosts.isEmpty || model.hasDirectoryMachines {
+                    DirectorySection(listing: model.listing, snapshot: model.directorySnapshot,
+                                     current: model.directoryIsCurrent, asking: model.listingFrom) { machine, control in
                         model.connect(machine, control: control)
                     } receiveFiles: { machine in
                         receiveHost = nil
@@ -168,7 +169,7 @@ struct MachinePickerView: View {
                 Text("Once you take control, this host can send selected files into FrankenRemote on this device: up to 256 MiB per file and 1 GiB for this session. Existing files are kept. Nothing opens automatically. This permission ends with the original connection; a reconnect needs a new choice.")
             }
             .overlay {
-                if store.hosts.isEmpty && pendingLink == nil && linkError == nil &&
+                if store.hosts.isEmpty && !model.hasDirectoryMachines && pendingLink == nil && linkError == nil &&
                     model.startError == nil && model.reconnectOffer == nil && model.starting == nil {
                     ContentUnavailableView {
                         Label("No machines yet", systemImage: "desktopcomputer")
@@ -267,24 +268,27 @@ struct MachinePickerView: View {
 /// --directory`): only what it sent, its refusal, or why it was unreachable.
 private struct DirectorySection: View {
     let listing: DirectoryResult?
+    let snapshot: DirectorySnapshot?
+    let current: Bool
     let asking: String?
     let connect: (DirectoryMachine, Bool) -> Void
     let receiveFiles: (DirectoryMachine) -> Void
 
     var body: some View {
         Section {
-            if let asking, listing == nil {
+            if let asking, listing == nil, snapshot == nil {
                 HStack(spacing: 10) {
                     ProgressView()
                     Text("Asking \(label(asking)) for your machines…")
                         .foregroundStyle(.secondary)
                 }
             }
-            switch listing {
-            case .listed(_, let machines, _):
-                ForEach(machines) { machine in
-                    DirectoryRow(machine: machine, connect: connect, receiveFiles: receiveFiles)
+            if let snapshot {
+                ForEach(snapshot.machines) { machine in
+                    DirectoryRow(machine: machine, current: current, connect: connect, receiveFiles: receiveFiles)
                 }
+            }
+            switch listing {
             case .refused(let via, let refusal):
                 Label(refusal.message(via: label(via)), systemImage: "list.bullet.rectangle")
                     .font(.footnote)
@@ -294,20 +298,20 @@ private struct DirectorySection: View {
                       systemImage: "exclamationmark.triangle")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
-            case nil:
+            case .listed, nil:
                 EmptyView()
             }
         } header: {
-            if case .listed(let via, _, _) = listing {
-                Text("Machines on your tailnet (via \(label(via)))")
-            } else {
-                Text("Machines on your tailnet")
-            }
+            Text("Machines on your tailnet")
         } footer: {
-            if case .listed(_, _, let truncated) = listing {
-                Text(truncated
-                     ? "Listed by that machine from its Tailscale: your own machines only. Some could not be listed."
-                     : "Listed by that machine from its Tailscale: your own machines only.")
+            if let snapshot {
+                if current {
+                    Text(snapshot.truncated
+                         ? "Listed by \(label(snapshot.via)). The list is incomplete."
+                         : "Listed by \(label(snapshot.via)).")
+                } else {
+                    Text("Last listed by \(label(snapshot.via)) on \(snapshot.receivedAt.formatted(date: .abbreviated, time: .shortened)).")
+                }
             } else if asking == nil, listing == nil {
                 Text("A saved machine running FrankenRemote with --directory lists the rest of your machines here.")
             }
@@ -321,6 +325,7 @@ private struct DirectorySection: View {
 
 private struct DirectoryRow: View {
     let machine: DirectoryMachine
+    let current: Bool
     let connect: (DirectoryMachine, Bool) -> Void
     let receiveFiles: (DirectoryMachine) -> Void
 
@@ -331,12 +336,12 @@ private struct DirectoryRow: View {
             HStack(spacing: 12) {
                 Image(systemName: symbol)
                     .font(.title2)
-                    .foregroundStyle(machine.online ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                    .foregroundStyle(current && machine.online ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
                     .frame(width: 32)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Text(machine.machine).font(.headline)
-                        if machine.serving {
+                        if current && machine.serving {
                             Text("this host")
                                 .font(.caption2)
                                 .padding(.horizontal, 5)
@@ -352,10 +357,12 @@ private struct DirectoryRow: View {
                     }
                 }
                 Spacer()
-                Circle()
-                    .fill(machine.online ? Color.green : Color.secondary.opacity(0.4))
-                    .frame(width: 8, height: 8)
-                    .accessibilityLabel(machine.online ? "Online" : "Offline")
+                if current {
+                    Circle()
+                        .fill(machine.online ? Color.green : Color.secondary.opacity(0.4))
+                        .frame(width: 8, height: 8)
+                        .accessibilityLabel(machine.online ? "Online" : "Offline")
+                }
             }
             .contentShape(Rectangle())
         }
@@ -379,6 +386,7 @@ private struct DirectoryRow: View {
     }
 
     private var details: String {
+        if !current { return machine.os.isEmpty ? machine.name : machine.os }
         let state = machine.online ? "online" : "offline"
         return machine.os.isEmpty ? "\(machine.name) · \(state)" : "\(machine.os) · \(state)"
     }
