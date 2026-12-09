@@ -273,6 +273,8 @@ commands remain available, and `directory` still requires a destination:
 fr-windows hosts
 fr-windows view <stable_id-or-full-name>
 fr-windows directory <stable_id-or-full-name>
+fr-windows view "fr://remote.example.ts.net:47819?via=100.64.1.23"
+fr-windows directory "fr://remote.example.ts.net:47819"
 ```
 
 `hosts` reads one bounded snapshot from the installed service's authenticated
@@ -288,9 +290,16 @@ LocalAPI. Its JSON document contains:
 - `excluded`: counts of shared, expired and otherwise unusable peers.
 
 No remote probes run during this command. An empty list is a valid result.
-Select one exact stable ID or a full name from the listing. Full names accept
-ASCII case differences and a trailing DNS dot; short hostnames, URLs and
-ambiguous choices are refused.
+Select one exact stable ID, a full name from the listing, or a FrankenRemote
+machine link. Full names accept ASCII case differences and a trailing DNS dot.
+A machine link supplies the service port. Windows matches its canonical host
+name and every offered route against the same installed Tailscale peer. With
+route hints, the viewer and directory client retain that peer's complete address
+set for revalidation when dialing. A single offered address family selects
+that family. With both families or a name-only link, `--ipv4` or `--ipv6`
+can select the family. Supplying `--port`, `--address`, or a conflicting
+family with a link is refused. Quote links in PowerShell so a dual-route
+link's `&` travels as part of the argument.
 
 Each `view` or `directory` command reads its own current snapshot and retains
 the selected stable ID and certificate name. The connection then resolves both

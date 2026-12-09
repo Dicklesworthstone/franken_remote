@@ -61,7 +61,9 @@ pub fn run(args: &[String]) -> ExitCode {
             Ok(snapshot) => snapshot,
             Err(error) => return discovery_failed(error),
         };
-        Target::installed(&snapshot, selection, options.addresses, family)
+        selection
+            .installed(&snapshot, options.addresses)
+            .and_then(|(peer, addresses)| Target::installed(&snapshot, peer, addresses, family))
     } else {
         let request = hosts::Request {
             mode: hosts::Mode::Command,
@@ -84,7 +86,7 @@ pub fn run(args: &[String]) -> ExitCode {
         Ok(target) => target,
         Err(error) => {
             let guidance = if error == Error::AddressMismatch {
-                "Use the complete address set from 'fr-windows hosts', or omit --address and use --ipv4 or --ipv6."
+                "Check the machine link against 'fr-windows hosts', or supply the complete current --address set with a stable ID or full name."
             } else {
                 "Run 'fr-windows hosts' and choose one stable_id or full name from that listing."
             };

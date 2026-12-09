@@ -209,13 +209,21 @@ pub(crate) struct Options {
 
 /// A missing viewing destination requests one local native machine choice.
 /// Directory queries retain their explicit destination and never open a UI.
+#[cfg(any(windows, test))]
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct ConnectionCommand<'a> {
     pub view: bool,
-    pub selection: Option<&'a str>,
+    pub selection: Option<Destination<'a>>,
     pub options: Options,
 }
 
+#[cfg(any(windows, test))]
+#[path = "options/destination.rs"]
+mod destination;
+#[cfg(any(windows, test))]
+pub(crate) use destination::Destination;
+
+#[cfg(any(windows, test))]
 impl<'a> ConnectionCommand<'a> {
     pub(crate) fn parse(args: &'a [String], default_port: u16) -> Option<Self> {
         let (view, rest) = match args {
@@ -226,22 +234,41 @@ impl<'a> ConnectionCommand<'a> {
         };
         let (selection, rest) = match rest {
             [selection, rest @ ..] if !selection.is_empty() && !selection.starts_with('-') => {
-                (Some(selection.as_str()), rest)
+                (Some(Destination::parse(selection)?), rest)
             }
             _ if view => (None, rest),
             _ => return None,
         };
+        let link = match &selection {
+            Some(Destination::Link(link)) => Some(link),
+            _ => None,
+        };
+        let port = link.map_or(default_port, fr_tailnet::MachineLink::port);
+        let mut options = Options::parse_flags(rest, view, port, link.is_some())?;
+        if let Some(link) = link {
+            options.family = destination::family(link, options.family)?;
+        }
         Some(Self {
             view,
             selection,
-            options: Options::parse(rest, view, default_port)?,
+            options,
         })
     }
 }
 
 impl Options {
+    #[cfg(test)]
+    fn parse(rest: &[String], view: bool, default_port: u16) -> Option<Self> {
+        Self::parse_flags(rest, view, default_port, false)
+    }
+
     #[allow(clippy::too_many_lines, reason = "one bounded command parser")]
-    pub(crate) fn parse(mut rest: &[String], view: bool, default_port: u16) -> Option<Self> {
+    fn parse_flags(
+        mut rest: &[String],
+        view: bool,
+        default_port: u16,
+        fixed_endpoint: bool,
+    ) -> Option<Self> {
         let mut options = Self {
             port: default_port,
             addresses: Vec::new(),
@@ -345,11 +372,11 @@ impl Options {
                         "--audio-volume" if view && audio_volume.is_none() => {
                             audio_volume = Some(value.parse::<u8>().ok().filter(|v| *v <= 100)?);
                         }
-                        "--port" if !port_set => {
+                        "--port" if !fixed_endpoint && !port_set => {
                             options.port = parse_port(value)?.get();
                             port_set = true;
                         }
-                        "--address" if options.addresses.len() < 8 => {
+                        "--address" if !fixed_endpoint && options.addresses.len() < 8 => {
                             let address: IpAddr = value.parse().ok()?;
                             if address.is_unspecified()
                                 || address.is_loopback()
@@ -486,7 +513,10 @@ mod tests {
             let args = [verb, "host.tail.ts.net", "--port", "9443", "--ipv4"].map(str::to_owned);
             let command = ConnectionCommand::parse(&args, 8443).unwrap();
             assert_eq!(command.view, view);
-            assert_eq!(command.selection, Some("host.tail.ts.net"));
+            assert_eq!(
+                command.selection,
+                Some(Destination::Peer("host.tail.ts.net"))
+            );
             assert_eq!(command.options.port, 9443);
             assert_eq!(command.options.family, Family::Ipv4);
         }
@@ -542,7 +572,7 @@ mod tests {
             args.extend(selection.map(str::to_owned));
             args.extend(["--actual-pixels", "--fullscreen", "--control"].map(str::to_owned));
             let parsed = ConnectionCommand::parse(&args, 8443).unwrap();
-            assert_eq!(parsed.selection, selection);
+            assert_eq!(parsed.selection, selection.map(Destination::Peer));
             assert!(
                 parsed.options.actual_pixels && parsed.options.fullscreen && parsed.options.control
             );

@@ -18,7 +18,7 @@
 //!       choose a machine from the installed Tailscale snapshot, then view it.
 //!   fr-windows hosts
 //!       a local machine-choice snapshot (JSON), without remote probes.
-//!   fr-windows view [stable-id-or-name] [--port N] [--ipv4|--ipv6]
+//!   fr-windows view [stable-id-or-name-or-link] [--port N] [--ipv4|--ipv6]
 //!       [--address IP]... [--control] [--no-clipboard] [--seconds N]
 //!       [--fullscreen] [--actual-pixels] [--no-shortcuts]
 //!       [--audio] [--audio-volume 0..100] [--audio-muted]
@@ -34,7 +34,7 @@
 //!       or pans that same retained texture without reconnecting on resize.
 //!       Full screen keeps this local menu visible. A shared host's smaller
 //!       picture remains fitted and cannot enable Actual pixels.
-//!   fr-windows directory <stable-id-or-name> [--port N] [--ipv4|--ipv6]
+//!   fr-windows directory <stable-id-or-name-or-link> [--port N] [--ipv4|--ipv6]
 //!       [--address IP]...
 //!       the host's tailnet directory (JSON).
 //!   fr-windows capture-probe [--seconds N] [--fps N] [--bitrate N] [--display N]
@@ -127,12 +127,12 @@ mod upload_selection_budget;
 
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: fr-windows\n       fr-windows app [--port N] [--actual-pixels]\n       fr-windows hosts\n       fr-windows view [stable-id-or-full-name] \
+const USAGE: &str = "usage: fr-windows\n       fr-windows app [--port N] [--actual-pixels]\n       fr-windows hosts\n       fr-windows view [stable-id-or-full-name-or-link] \
      [--port N] [--ipv4|--ipv6] [--address IP]... [--control] [--no-clipboard] [--seconds N] \
      [--fullscreen] [--actual-pixels] [--no-shortcuts] [--audio] [--audio-volume 0..100] [--audio-muted] [--display primary|only|choose|HANDLE] [--decoder auto|hardware|software] [--send FILE]... [--receive DIR] \
      [--receive-max-file-bytes N] [--receive-max-session-bytes N] \
      [--receive-conflict reject|keep-both]\n       \
-     fr-windows directory <stable-id-or-full-name> [--port N] [--ipv4|--ipv6] \
+     fr-windows directory <stable-id-or-full-name-or-link> [--port N] [--ipv4|--ipv6] \
      [--address IP]...\n       fr-windows capture-probe [--seconds N] [--fps N] [--bitrate N] \
      [--display N] [--picture-width N] [--all]\n";
 

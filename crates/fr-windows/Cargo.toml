@@ -35,6 +35,8 @@ fr-client.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+# Exercise machine links against real installed-discovery records on portable test hosts.
+fr-tailnet.workspace = true
 # Run the actual shared approved-catalog selection on portable CI hosts.
 fr-wire.workspace = true
 

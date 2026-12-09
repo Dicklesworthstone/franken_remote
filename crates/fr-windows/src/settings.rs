@@ -177,7 +177,10 @@ mod tests {
             let args = settings.viewer_args("nSTABLE1CNTRL", port(), false, None);
             let command = ConnectionCommand::parse(&args, 8443).expect("viewer arguments parse");
             assert!(command.view);
-            assert_eq!(command.selection, Some("nSTABLE1CNTRL"));
+            assert_eq!(
+                command.selection,
+                Some(crate::options::Destination::Peer("nSTABLE1CNTRL"))
+            );
             command.options
         };
         let view_only = Settings {
@@ -306,7 +309,10 @@ mod tests {
                     for selected in ["nFIRST1", "nSECOND2"] {
                         let arguments = settings.viewer_args(selected, port, actual_pixels, None);
                         let command = ConnectionCommand::parse(&arguments, 443).unwrap();
-                        assert_eq!(command.selection, Some(selected));
+                        assert_eq!(
+                            command.selection,
+                            Some(crate::options::Destination::Peer(selected))
+                        );
                         assert_eq!(command.options.port, value);
                         assert_eq!(command.options.control, control);
                         assert_eq!(
@@ -374,7 +380,10 @@ mod tests {
             for selected in ["nFIRST1", "nSECOND2"] {
                 let args = settings.viewer_args(selected, port, actual_pixels, None);
                 let command = ConnectionCommand::parse(&args, 443).unwrap();
-                assert_eq!(command.selection, Some(selected));
+                assert_eq!(
+                    command.selection,
+                    Some(crate::options::Destination::Peer(selected))
+                );
                 assert_eq!(command.options.port, 47819);
                 assert_eq!(command.options.control, control);
                 assert!(command.options.actual_pixels);
