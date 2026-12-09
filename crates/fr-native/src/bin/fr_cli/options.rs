@@ -135,6 +135,7 @@ pub struct SavedSelection {
     pub file: Option<PathBuf>,
 }
 pub struct Target {
+    pub machine_link: Option<fr_tailnet::MachineLink>,
     /// Exact certificate name shown with the positional stable ID by the app picker.
     pub expected_name: Option<String>,
     pub saved: Option<SavedSelection>,
@@ -778,7 +779,14 @@ fn parse_robot(args: &[String]) -> Result<Options, Failure> {
     }
 }
 
-/// Bounded argument grammar, no shell, URL, credential, arbitrary-command or
+/// Robot adapters translate their explicit node argument into a connect command.
+/// Preserve that grammar when the human-facing CLI gains shareable destinations.
+pub(super) fn parse_robot_connect(args: &[String]) -> Result<Options, Failure> {
+    validate_node(args.get(1).ok_or_else(usage)?)?;
+    parse(args)
+}
+
+/// Bounded argument grammar, no shell, credential, arbitrary-command or
 /// remote-policy option. `connect` requires exactly one explicit role,
 /// `--view-only` or `--control`; control is requested once per invocation.
 pub fn parse(args: &[String]) -> Result<Options, Failure> {
@@ -813,9 +821,6 @@ pub fn parse(args: &[String]) -> Result<Options, Failure> {
         "connect" | "displays" => {
             let node = args.get(1).ok_or_else(usage)?;
             let choose_host = args[0] == "connect" && node == "--choose-host";
-            if !choose_host {
-                validate_node(node)?;
-            }
             parse_command(
                 args,
                 2,
@@ -1077,7 +1082,28 @@ fn parse_command(
         return Err(usage());
     }
     let command = if remote {
-        let node = node.unwrap_or_default();
+        let mut node = node.unwrap_or_default();
+        let machine_link = if node.contains("://") {
+            let link = fr_tailnet::MachineLink::parse(&node).map_err(|_| usage())?;
+            if saved
+                || by_name
+                || expected_name.is_some()
+                || seen.contains("--port")
+                || (ipv6
+                    && link.primary().is_some_and(|ip| ip.is_ipv4())
+                    && link.alternate().is_none())
+            {
+                return Err(usage());
+            }
+            port = link.port();
+            node = link.name().as_str().to_owned();
+            Some(link)
+        } else {
+            if !choose_host {
+                validate_node(&node)?;
+            }
+            None
+        };
         if let Some(name) = expected_name.as_deref()
             && (saved
                 || by_name
@@ -1209,10 +1235,14 @@ fn parse_command(
                 2,
             ));
         }
-        if (!by_name && node.len() > 128) || port == 0 || !(1..=32).contains(&attempts) {
+        if (!by_name && machine_link.is_none() && node.len() > 128)
+            || port == 0
+            || !(1..=32).contains(&attempts)
+        {
             return Err(usage());
         }
         let target = Target {
+            machine_link,
             expected_name,
             saved: saved.then_some(SavedSelection { file: hosts_file }),
             node,

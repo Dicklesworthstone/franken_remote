@@ -54,7 +54,7 @@ commands, use that ID from `fr hosts saved --json` with
 `fr robot session close NODE_ID`. Robot commands do not silently adopt saved
 alias mode.
 
-## Share a saved host with an iOS viewer
+## Share a machine link
 
 Run `fr hosts link workstation` to print a destination such as
 `fr://desk.example.ts.net:9443`. The link contains the saved machine's full
@@ -62,7 +62,21 @@ MagicDNS certificate name and service port. It omits the local alias, stable
 node ID, identity pins and session permissions. A recipient reviews the
 destination and verifies the host through their own connection.
 
-Use `--json` to read the URL from the `link` field. A profile whose certificate
+On a running host, `frd run` prints a link with the actual listener port and
+one or two bound Tailscale addresses. For JSON output, read `url` from the
+`machine_link` event. On macOS or Linux, quote the complete link when passing
+it to the client so the shell preserves both route parameters.
+
+```sh
+fr connect 'fr://desk.example.ts.net:9443?via=fd7a:115c:a1e0::7&alternate=100.64.0.7' --experimental-native --view-only --display choose
+```
+
+`fr displays` accepts the same link. Both commands match the name and routes
+against the installed Tailscale peer list before opening a connection. Reconnect
+checks the original peer's identity again. For a saved host link with no route
+hints, the client selects an address from fresh peer discovery.
+
+Use `fr hosts link workstation --json` to read the URL from the `link` field. A profile whose certificate
 name does not match `machine.tailnet.ts.net` returns
 `saved_host_link_unavailable`. The command reads the profile without contacting
 the host or Tailscale.

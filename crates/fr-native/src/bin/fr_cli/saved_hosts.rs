@@ -208,8 +208,27 @@ pub(super) struct Selection {
     pub port: u16,
     by_name: bool,
     name: Option<String>,
+    addresses: Vec<std::net::IpAddr>,
 }
 impl Selection {
+    pub(super) fn from_link(
+        link: &fr_tailnet::MachineLink,
+        snapshot: &fr_tailnet::Discovery,
+    ) -> Result<Self, fr_tailnet::Error> {
+        let peer = link.select(snapshot)?;
+        Ok(Self {
+            node: peer.stable_id().to_owned(),
+            port: link.port(),
+            name: Some(peer.certificate_name().to_owned()),
+            by_name: false,
+            addresses: if link.primary().is_some() {
+                peer.addresses().to_vec()
+            } else {
+                Vec::new()
+            },
+        })
+    }
+
     /// The saved certificate name, when this selection pins one.
     pub(super) fn pinned_name(&self) -> Option<&str> {
         self.name.as_deref()
@@ -226,18 +245,23 @@ impl Selection {
             port,
             by_name: false,
             name: Some(candidate.certificate_name().to_owned()),
+            addresses: Vec::new(),
         }
     }
     pub(super) fn selector(&self) -> fr_tailnet::PeerSelector<'_> {
-        if let Some(name) = &self.name {
-            fr_tailnet::PeerSelector::Pinned {
+        use fr_tailnet::PeerSelector;
+        match self.name.as_deref() {
+            Some(name) if !self.addresses.is_empty() => PeerSelector::PinnedAddresses {
                 stable_id: &self.node,
                 certificate_name: name,
-            }
-        } else if self.by_name {
-            fr_tailnet::PeerSelector::Name(&self.node)
-        } else {
-            fr_tailnet::PeerSelector::StableId(&self.node)
+                addresses: &self.addresses,
+            },
+            Some(name) => PeerSelector::Pinned {
+                stable_id: &self.node,
+                certificate_name: name,
+            },
+            None if self.by_name => PeerSelector::Name(&self.node),
+            None => PeerSelector::StableId(&self.node),
         }
     }
 }
@@ -254,6 +278,7 @@ pub(super) fn select_alias(saved: &SavedSelection, alias: &str) -> Result<Select
         port: peer.port(),
         by_name: false,
         name: Some(peer.certificate_name().to_owned()),
+        addresses: Vec::new(),
     })
 }
 pub(super) fn select(target: &Target) -> Result<Selection, Failure> {
@@ -265,6 +290,7 @@ pub(super) fn select(target: &Target) -> Result<Selection, Failure> {
             port: target.port,
             by_name: target.by_name,
             name: target.expected_name.clone(),
+            addresses: Vec::new(),
         })
     }
 }

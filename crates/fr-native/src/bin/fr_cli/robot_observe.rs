@@ -148,7 +148,7 @@ fn parse(args: &[String]) -> Result<Request, Failure> {
             _ => return Err(usage()),
         }
     }
-    let options = options::parse(&connect)?;
+    let options = options::parse_robot_connect(&connect)?;
     let options::Command::Connect(connection) = options.command else {
         return Err(usage());
     };

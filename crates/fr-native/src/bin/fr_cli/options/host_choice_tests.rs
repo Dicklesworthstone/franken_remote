@@ -111,3 +111,40 @@ fn ambiguous_host_choices_and_nonconnection_commands_refuse_before_io() {
         assert!(parsed(args).is_err(), "{args}");
     }
 }
+
+#[test]
+fn a_machine_link_supplies_only_a_destination_and_port() {
+    let raw = "fr://desk.fixture.ts.net:9443?via=100.64.0.7";
+    let base = format!("connect {raw} --view-only --experimental-native --display only");
+    let Command::Connect(connection) = parsed(&base).unwrap().command else {
+        panic!("connect")
+    };
+    assert_eq!(connection.target.node, "desk.fixture.ts.net");
+    assert_eq!(connection.target.port, 9443);
+    assert!(connection.target.machine_link.is_some());
+    assert!(!connection.control && !connection.clipboard);
+    for flags in [
+        "--port 9443",
+        "--by-name",
+        "--saved",
+        "--ipv6",
+        "--expect-certificate-name desk.fixture.ts.net",
+    ] {
+        assert!(parsed(&format!("{base} {flags}")).is_err());
+    }
+    assert!(
+        parsed(&format!(
+            "connect {raw} --experimental-native --display only"
+        ))
+        .is_err()
+    );
+    let Command::Displays(target) = parsed(&format!("displays {raw} --experimental-native"))
+        .unwrap()
+        .command
+    else {
+        panic!("displays")
+    };
+    assert_eq!(target.port, 9443);
+    let translated: Vec<String> = base.split_ascii_whitespace().map(str::to_owned).collect();
+    assert!(parse_robot_connect(&translated).is_err());
+}

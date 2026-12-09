@@ -37,7 +37,7 @@ use fr_native::{
     macos_live_observation::Event,
 };
 use frd::{
-    native_connection::{AddressFamily, Client, Configuration, LocalApi, reconnect},
+    native_connection::{Client, Configuration, LocalApi, reconnect},
     session_startup::ObserverPolicy,
 };
 use std::{cell::Cell, fmt::Write as _, path::Path, rc::Rc, time::Duration};
@@ -406,10 +406,11 @@ fn connect_selected(
             2,
         ));
     }
+    let family = super::target_family(&connection.target)?;
     let selected = if connection.choose_host {
         host_choice::select(runtime, cx, shutdown, stopped, &api, connection, json)?
     } else {
-        crate::saved_hosts::select(&connection.target)?
+        super::select_target(runtime, cx, shutdown, stopped, &api, &connection.target)?
     };
     // `--pick-only` (fr app): the selection report is the whole result; the
     // application starts the connection as a separate command.
@@ -480,11 +481,7 @@ fn connect_selected(
     }
     let cfg = Configuration {
         port: selected.port,
-        family: if connection.target.ipv6 {
-            AddressFamily::Ipv6
-        } else {
-            AddressFamily::Automatic
-        },
+        family,
         // Pixels beyond what the window shows would be captured, encoded,
         // sent and decoded only to be scaled away; a host that can scale
         // sends the largest picture that fits, drawn 1:1. A resized window

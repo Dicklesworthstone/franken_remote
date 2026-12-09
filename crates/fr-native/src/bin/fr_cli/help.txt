@@ -19,9 +19,9 @@ fr doctor --replay-diagnostics /absolute/bundle.json [--json]
 fr inspect NODE_ID [--by-name] [--probe --experimental-native] [--port 8443]
     [--trust-roots /absolute/ca-roots.pem] [--ipv6] [--socket PATH] [--json]
 fr disconnect NODE_ID [--socket PATH] [--json]
-fr displays NODE_ID --experimental-native [--trust-roots /absolute/ca-roots.pem]
+fr displays NODE_ID|MACHINE_LINK --experimental-native [--trust-roots /absolute/ca-roots.pem]
     [--by-name] [--socket PATH] [--port 8443] [--ipv6] [--json]
-fr connect NODE_ID --view-only|--control --experimental-native
+fr connect NODE_ID|MACHINE_LINK --view-only|--control --experimental-native
     --display HANDLE|only|choose [--worker /absolute/fr-media-worker]
     [--trust-roots /absolute/ca-roots.pem] [--by-name] [--x-display :0]
     [--socket PATH] [--port 8443] [--ipv6]
@@ -71,6 +71,10 @@ Doctor checks Tailscale status/port collisions/certificate lifecycle.
 installed worker required; no fallback/decoder/presentation/performance proof.
 Never prints worker/cookie paths/content. Exit 1: failed/blocked; others
 not_tested. No tailnet options.
+Quote the entire fr:// machine link from the host. Connect and displays use its
+port and verify its routes against installed Tailscale discovery. Choose the
+role and display on this client. A link excludes --saved, --by-name and --port.
+
 Discovery/inspect uses installed Tailscale metadata. --by-name requires an exact
 canonical tailnet FQDN, never arbitrary DNS/a URL. --probe reads authenticated frd
 capabilities without approval, observation, input or access grants.

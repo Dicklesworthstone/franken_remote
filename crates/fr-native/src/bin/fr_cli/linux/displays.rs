@@ -17,7 +17,8 @@ pub(super) fn run(
     target: &Target,
     json: bool,
 ) -> Result<String, Failure> {
-    let selected = crate::saved_hosts::select(target)?;
+    let family = super::target_family(target)?;
+    let selected = super::select_target(runtime, cx, shutdown, stopped, &api, target)?;
     let mut client =
         Client::new(api, read_roots(&target.roots)?, Duration::from_secs(5)).map_err(|_| {
             failure(
@@ -28,11 +29,7 @@ pub(super) fn run(
     let selector = selected.selector();
     let cfg = Configuration {
         port: selected.port,
-        family: if target.ipv6 {
-            super::AddressFamily::Ipv6
-        } else {
-            super::AddressFamily::Automatic
-        },
+        family,
         ..Default::default()
     };
     let operation = client.run(cx.clone(), selector, cfg, offer(), |viewer| {

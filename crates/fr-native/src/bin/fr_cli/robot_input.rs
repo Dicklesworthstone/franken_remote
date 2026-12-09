@@ -755,7 +755,7 @@ fn opening(args: &[String]) -> Result<options::Options, Failure> {
             _ => return Err(usage()),
         }
     }
-    let parsed = options::parse(&translated)?;
+    let parsed = options::parse_robot_connect(&translated)?;
     let options::Command::Connect(connection) = &parsed.command else {
         return Err(usage());
     };

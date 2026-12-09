@@ -62,7 +62,7 @@ pub(super) fn parse(args: &[String]) -> Result<options::Options, Failure> {
     // display policy, transport opt-in, limits and duplicate flags. It also
     // preserves --socket rather than quietly using the installed default.
     // The resulting Connect command takes the ordinary live platform path.
-    options::parse(&connect)
+    options::parse_robot_connect(&connect)
 }
 
 #[cfg(test)]

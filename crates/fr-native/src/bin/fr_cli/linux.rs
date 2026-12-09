@@ -119,6 +119,44 @@ use std::{
     task::Poll,
 };
 
+fn select_target(
+    runtime: &Runtime,
+    cx: &Cx,
+    shutdown: &mut Shutdown,
+    stopped: &Cell<bool>,
+    api: &LocalApi,
+    target: &Target,
+) -> Result<super::saved_hosts::Selection, Failure> {
+    let Some(link) = &target.machine_link else {
+        return super::saved_hosts::select(target);
+    };
+    let snapshot = runtime
+        .block_on(shutdown.run(cx, stopped, api.discover(cx)))
+        .map_err(tailnet)?;
+    if stopped.get() || cx.is_cancel_requested() {
+        return Err(tailnet(TailnetError::Cancelled));
+    }
+    super::saved_hosts::Selection::from_link(link, &snapshot).map_err(tailnet)
+}
+
+fn target_family(target: &Target) -> Result<AddressFamily, Failure> {
+    let requested = if target.ipv6 {
+        AddressFamily::Ipv6
+    } else {
+        AddressFamily::Automatic
+    };
+    match &target.machine_link {
+        Some(link) => requested.for_machine_link(link).map_err(|_| {
+            Failure::new(
+                "machine_link_route_conflict",
+                "Choose an address family offered by this machine link.",
+                2,
+            )
+        }),
+        None => Ok(requested),
+    }
+}
+
 fn failure(code: &'static str, next: &'static str) -> Failure {
     Failure::new(code, next, 1)
 }
@@ -486,6 +524,7 @@ fn connect(
 ) -> Result<String, Failure> {
     let before_start = |error| receive_connection_before_start(connection, error);
     connection.validate_folder_source().map_err(before_start)?;
+    let family = target_family(&connection.target).map_err(before_start)?;
     let selected = if connection.choose_host {
         if automation {
             return Err(before_start(Failure::new(
@@ -497,7 +536,8 @@ fn connect(
         host_choice::select(runtime, cx, shutdown, stopped, &api, connection, json)
             .map_err(before_start)?
     } else {
-        super::saved_hosts::select(&connection.target).map_err(before_start)?
+        select_target(runtime, cx, shutdown, stopped, &api, &connection.target)
+            .map_err(before_start)?
     };
     // `--pick-only` (fr app): the selection report is the whole result; the
     // application starts the connection as a separate command.
@@ -622,11 +662,7 @@ fn connect(
     let selector = selected.selector();
     let cfg = Configuration {
         port: selected.port,
-        family: if connection.target.ipv6 {
-            AddressFamily::Ipv6
-        } else {
-            AddressFamily::Automatic
-        },
+        family,
         ..Default::default()
     };
     let policy = reconnect::Policy {
@@ -2985,6 +3021,7 @@ mod tests {
         let options = crate::options::Connection {
             choose_host: false,
             target: crate::options::Target {
+                machine_link: None,
                 expected_name: None,
                 saved: None,
                 node: "node-1".into(),

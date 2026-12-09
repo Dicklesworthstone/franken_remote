@@ -16,6 +16,7 @@ fn file() -> PathBuf {
 }
 fn target(file: &std::path::Path, saved: bool) -> Target {
     Target {
+        machine_link: None,
         expected_name: None,
         saved: saved.then(|| SavedSelection {
             file: Some(file.to_owned()),
@@ -161,4 +162,39 @@ fn a_native_host_choice_keeps_the_exact_identity_pair_for_fresh_lookup() {
             certificate_name: "selected.fixture.ts.net"
         }
     ));
+}
+
+#[test]
+fn linked_selection_retains_original_daemon_identity_and_all_addresses() {
+    use fr_tailnet::{
+        DiscoveredPeer, Discovery, DiscoveryExclusions, MachineLink, PeerSelector,
+        PeerTransportPath,
+    };
+    let link = MachineLink::parse("fr://desk.fixture.ts.net:9443?via=100.64.0.7").unwrap();
+    let addresses = vec![
+        "fd7a:115c:a1e0::7".parse().unwrap(),
+        "100.64.0.7".parse().unwrap(),
+    ];
+    let peer = DiscoveredPeer::from_parts(
+        "n-original".into(),
+        "desk.fixture.ts.net".into(),
+        addresses.clone(),
+        PeerTransportPath::Unknown,
+    );
+    let snapshot = Discovery::from_parts(vec![peer], DiscoveryExclusions::default(), 1, 2);
+    let selected = Selection::from_link(&link, &snapshot).unwrap();
+    assert_eq!(selected.port, 9443);
+    let PeerSelector::PinnedAddresses {
+        stable_id,
+        certificate_name,
+        addresses: pinned,
+    } = selected.selector()
+    else {
+        panic!("linked route was not pinned")
+    };
+    assert_eq!(
+        (stable_id, certificate_name),
+        ("n-original", "desk.fixture.ts.net")
+    );
+    assert_eq!(pinned, addresses);
 }
