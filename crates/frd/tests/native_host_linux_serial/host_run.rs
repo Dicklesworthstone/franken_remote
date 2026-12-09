@@ -83,6 +83,14 @@ fn frd_run_serves_a_real_viewer_and_stops_in_cleanup_order() {
             .any(|e| matches!(e, Event::CleanupFailed { .. })),
         "{events:?}"
     );
+    let links: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            Event::MachineLink { url } => Some(url.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(links, ["fr://host.fixture.ts.net:4791?via=100.64.0.1"]);
     assert!(matches!(events.last(), Some(Event::Stopped)), "{events:?}");
     assert_eq!(tools.state()["created"], 1);
     assert_eq!(tools.state()["deleted"], 1);

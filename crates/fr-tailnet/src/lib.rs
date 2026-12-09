@@ -54,6 +54,10 @@ pub use local::ingress;
 mod profile;
 // A LocalAPI-less client's dialer: an exact MagicDNS name under strict WebPKI.
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "ios", windows))]
+mod machine_link;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "ios", windows))]
+pub use machine_link::MachineLink;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "ios", windows))]
 mod named;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "ios", windows))]
 pub use local::{ConnectedPeer, DialRoute, LocalApi, NativeClient, PeerTarget};

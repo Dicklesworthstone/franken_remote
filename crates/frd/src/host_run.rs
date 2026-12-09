@@ -22,6 +22,7 @@ pub mod audio;
 #[cfg(target_os = "linux")]
 pub mod browser;
 pub mod encoder;
+mod machine_link;
 pub mod microphone;
 pub use encoder::{Encoder, Selection as EncoderSelection};
 pub mod policy;
@@ -326,6 +327,10 @@ pub enum Event {
     },
     Listening {
         address: SocketAddr,
+    },
+    /// A copyable destination from this host's certified identity and protected native listeners.
+    MachineLink {
+        url: String,
     },
     /// An explicitly selected view-only browser listener, with its certified URL.
     BrowserListening {
@@ -2006,6 +2011,7 @@ impl Share<'_> {
             }
             Err(error) => return Err(error),
         };
+        let certificate_name = node.certificate_name().to_owned();
         let mut linux = self.bind_prepared(broker, node, configurations).await?;
         // Binding itself awaits native ingress work. Retire it before reporting
         // Listening if the original login or local run ended during that wait.
@@ -2019,8 +2025,12 @@ impl Share<'_> {
             }
             return Ok(ended);
         }
-        for address in linux.addresses() {
+        let addresses = linux.addresses();
+        for &address in &addresses {
             (self.report)(Event::Listening { address });
+        }
+        if let Some(url) = machine_link::for_listeners(&certificate_name, &addresses) {
+            (self.report)(Event::MachineLink { url });
         }
         let source = self.cx()?;
         let supervisor = self.cx()?;

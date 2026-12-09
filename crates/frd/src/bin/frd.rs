@@ -53,6 +53,8 @@ COMMANDS:
 
 OPTIONS:
     --port PORT     Ingress port for the native QUIC listener (default: 8443)
+                    A live listener on a supported tailnet route reports a
+                    copyable fr:// machine link (JSON event: machine_link).
     --browser-port PORT  Select HTTPS/WSS browser hosting for run or install
                     (Linux user service). Requires --logind-session, --observation-indicator,
                     and a build containing the Rust/WASM browser bundle. Local
@@ -543,6 +545,7 @@ fn print_event(json: bool, profile: Profile, event: &frd::host_run::Event) {
                     "monitored"
                 },
             }),
+            Event::MachineLink { url } => serde_json::json!({"event": "machine_link", "url": url}),
             Event::BrowserListening { address, url } => serde_json::json!({
                 "event": "browser_listening", "address": address.to_string(),
                 "url": url, "transport": "wss", "role": "observe",
@@ -587,6 +590,7 @@ fn print_event(json: bool, profile: Profile, event: &frd::host_run::Event) {
             Event::ObtainingCertificate => println!(
                 "frd: fetching this host's Tailscale HTTPS certificate (a first issuance can take a minute)"
             ),
+            Event::MachineLink { url } => println!("frd: machine link: {url}"),
             Event::BrowserListening { address, url } => {
                 println!(
                     "frd: view-only browser desktop at {url} (bound {address}); use this certified hostname"
