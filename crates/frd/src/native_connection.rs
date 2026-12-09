@@ -50,7 +50,54 @@ pub enum AddressFamily {
     Automatic,
     Ipv4,
     Ipv6,
+    /// Only the exact routes from a validated machine link may be attempted.
+    MachineLink(MachineLinkRoutes),
 }
+
+/// One or two opposite-family addresses in the order offered by a machine link.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct MachineLinkRoutes {
+    primary: IpAddr,
+    alternate: Option<IpAddr>,
+}
+
+impl fmt::Debug for MachineLinkRoutes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("MachineLinkRoutes([redacted])")
+    }
+}
+
+impl AddressFamily {
+    /// Restrict the original link's ordered routes to the requested family.
+    /// The installed connector checks peer ownership again before every dial.
+    pub fn for_machine_link(self, link: &fr_tailnet::MachineLink) -> Result<Self, Error> {
+        let wanted_ipv4 = match self {
+            Self::Automatic => None,
+            Self::Ipv4 => Some(true),
+            Self::Ipv6 => Some(false),
+            Self::MachineLink(_) => return Err(Error::InvalidConfiguration),
+        };
+        let Some(primary) = link.primary() else {
+            return Ok(self);
+        };
+        let alternate = link.alternate();
+        let routes = if let Some(ipv4) = wanted_ipv4 {
+            let selected = [Some(primary), alternate]
+                .into_iter()
+                .flatten()
+                .find(|ip| ip.is_ipv4() == ipv4)
+                .ok_or(Error::AddressFamilyUnavailable)?;
+            MachineLinkRoutes {
+                primary: selected,
+                alternate: None,
+            }
+        } else {
+            MachineLinkRoutes { primary, alternate }
+        };
+        Ok(Self::MachineLink(routes))
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Configuration {
     pub port: u16,
@@ -97,7 +144,7 @@ impl Configuration {
 fn select_route(local: &[IpAddr], peer: &[IpAddr], cfg: Configuration) -> Result<DialRoute, Error> {
     cfg.validate()?;
     let matches = |ip: &&IpAddr| match cfg.family {
-        AddressFamily::Automatic => false,
+        AddressFamily::Automatic | AddressFamily::MachineLink(_) => false,
         AddressFamily::Ipv4 => ip.is_ipv4(),
         AddressFamily::Ipv6 => ip.is_ipv6(),
     };
@@ -122,6 +169,20 @@ fn select_routes(
     cfg: Configuration,
 ) -> Result<(DialRoute, Option<DialRoute>), Error> {
     cfg.validate()?;
+    if let AddressFamily::MachineLink(routes) = cfg.family {
+        if !peer.contains(&routes.primary) || routes.alternate.is_some_and(|ip| !peer.contains(&ip))
+        {
+            return Err(Error::Tailnet(fr_tailnet::Error::AddressMismatch));
+        }
+        let pair = |ip: IpAddr| {
+            let local = local.iter().find(|local| local.is_ipv4() == ip.is_ipv4())?;
+            Some(DialRoute {
+                local: *local,
+                remote: SocketAddr::new(ip, cfg.port),
+            })
+        };
+        return ordered_pair(pair(routes.primary), routes.alternate.and_then(pair));
+    }
     if cfg.family != AddressFamily::Automatic {
         return select_route(local, peer, cfg).map(|route| (route, None));
     }
@@ -143,7 +204,14 @@ fn select_routes(
         },
     )
     .ok();
-    match (ipv6, ipv4) {
+    ordered_pair(ipv6, ipv4)
+}
+
+fn ordered_pair(
+    primary: Option<DialRoute>,
+    alternate: Option<DialRoute>,
+) -> Result<(DialRoute, Option<DialRoute>), Error> {
+    match (primary, alternate) {
         (Some(primary), alternate) => Ok((primary, alternate)),
         (None, Some(primary)) => Ok((primary, None)),
         (None, None) => Err(Error::AddressFamilyUnavailable),

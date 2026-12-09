@@ -8,7 +8,7 @@ mod viewer;
 
 use crate::{
     USAGE,
-    options::{ConnectionCommand, Decoder, DisplayChoice, Family, ReceiveConflict},
+    options::{ConnectionCommand, Decoder, Destination, DisplayChoice, Family, ReceiveConflict},
 };
 use fr_mobile_ffi::directory::{Request, fetch};
 use fr_mobile_ffi::session::{
@@ -55,6 +55,14 @@ pub fn run(args: &[String]) -> ExitCode {
         Family::Automatic => AddressFamily::Automatic,
         Family::Ipv4 => AddressFamily::Ipv4,
         Family::Ipv6 => AddressFamily::Ipv6,
+    };
+    let family = if let Some(Destination::Link(link)) = &selection {
+        let Ok(linked) = family.for_machine_link(link) else {
+            return usage();
+        };
+        linked
+    } else {
+        family
     };
     let selected = if let Some(selection) = selection {
         let snapshot = match connection::discover() {

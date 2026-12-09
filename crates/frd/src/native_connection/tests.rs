@@ -10,6 +10,7 @@ use std::{
     task::Waker,
 };
 mod client_abort;
+mod machine_link_routes;
 mod namespace;
 pub(super) fn roots() -> Vec<Certificate> {
     vec![Certificate::from_der(
