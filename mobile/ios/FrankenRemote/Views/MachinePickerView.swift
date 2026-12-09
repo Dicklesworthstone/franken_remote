@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// The home screen: the user's saved machines, add-by-name, and the
 /// reconnect offer after the app comes back to the foreground.
@@ -7,6 +8,7 @@ struct MachinePickerView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var store: HostStore
     @EnvironmentObject private var settings: AppSettings
+    @StateObject private var pictureWindow = PickerWindow()
     @State private var editing: HostEditor.Target?
     @State private var showSettings = false
     @State private var showSetup = false
@@ -63,7 +65,7 @@ struct MachinePickerView: View {
                     Section {
                         ForEach(sortedHosts) { host in
                             HostRow(host: host) { control in
-                                model.connect(host, control: control)
+                                model.connect(host, control: control, windowPixels: pictureWindow.pixels)
                             } edit: {
                                 editing = .edit(host)
                             } receiveFiles: {
@@ -91,7 +93,7 @@ struct MachinePickerView: View {
                 if !store.hosts.isEmpty || model.hasDirectoryMachines {
                     DirectorySection(listing: model.listing, snapshot: model.directorySnapshot,
                                      current: model.directoryIsCurrent, asking: model.listingFrom) { machine, control in
-                        model.connect(machine, control: control)
+                        model.connect(machine, control: control, windowPixels: pictureWindow.pixels)
                     } receiveFiles: { machine in
                         receiveHost = nil
                         receiveMachine = machine
@@ -156,8 +158,8 @@ struct MachinePickerView: View {
             .confirmationDialog("Allow files from \(receiveHost?.title ?? receiveMachine?.machine ?? "this host")?", isPresented: $confirmReceiving,
                                 titleVisibility: .visible) {
                 Button("Connect and allow receiving") {
-                    if let host = receiveHost { model.connect(host, control: true, receiveFiles: true) }
-                    else if let machine = receiveMachine { model.connect(machine, control: true, receiveFiles: true) }
+                    if let host = receiveHost { model.connect(host, control: true, receiveFiles: true, windowPixels: pictureWindow.pixels) }
+                    else if let machine = receiveMachine { model.connect(machine, control: true, receiveFiles: true, windowPixels: pictureWindow.pixels) }
                     receiveHost = nil
                     receiveMachine = nil
                 }
@@ -184,6 +186,7 @@ struct MachinePickerView: View {
                 }
             }
         }
+        .background(PickerWindowMarker(owner: pictureWindow))
         .onOpenURL { review(MachineLink($0)) }
         .onChange(of: model.session != nil || model.starting != nil) { _, busy in
             if busy {
@@ -211,7 +214,7 @@ struct MachinePickerView: View {
                     Button(saved == nil ? "Save and view only" : "View only") {
                         let scanned = pendingLinkWasScanned
                         dismissLink()
-                        model.connectSetup(link, scanned: scanned)
+                        model.connectSetup(link, scanned: scanned, windowPixels: pictureWindow.pixels)
                     }
                     .disabled(!model.online)
                 }
@@ -233,7 +236,7 @@ struct MachinePickerView: View {
         guard let scannedLink else { return }
         self.scannedLink = nil
         guard model.session == nil, model.starting == nil else { return }
-        if scenePhase == .active && model.online { model.connectSetup(scannedLink, scanned: true) }
+        if scenePhase == .active && model.online { model.connectSetup(scannedLink, scanned: true, windowPixels: pictureWindow.pixels) }
         else { review(scannedLink, scanned: true) }
     }
 
@@ -262,6 +265,27 @@ struct MachinePickerView: View {
         guard model.session == nil, model.starting == nil else { return nil }
         return store.hosts.map(\.name)
     }
+}
+
+/// The picker can be in a split view or on an external display. Read its own
+/// window at the gesture, after any resize or rotation.
+@MainActor
+private final class PickerWindow: ObservableObject {
+    weak var marker: UIView?
+    var pixels: CGSize? { AppModel.windowPixels(marker?.window) }
+}
+
+private struct PickerWindowMarker: UIViewRepresentable {
+    let owner: PickerWindow
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        owner.marker = view
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {}
 }
 
 /// The machines a saved host listed from its Tailscale (`frd run

@@ -43,7 +43,16 @@ struct SettingsView: View {
                     Text("Control is always asked for only once the host's screen is visible here, and the host may still decline. Leaving the app ends control.")
                 }
                 Section {
+                    Picker("Preferred resolution", selection: $settings.videoResolution) {
+                        ForEach(VideoResolution.allCases) { resolution in
+                            Text(resolution.title).tag(resolution)
+                        }
+                    }
                     Toggle("Show session statistics", isOn: $settings.showStats)
+                } header: {
+                    Text("Remote video")
+                } footer: {
+                    Text("Choose a smaller picture to use less data on your next connection. The host may send a different size when sharing a stream.")
                 }
                 Section {
                     NavigationLink("Set up a computer") { HostSetupView() }

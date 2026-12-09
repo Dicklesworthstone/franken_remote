@@ -13,6 +13,7 @@ final class AppSettings: ObservableObject {
     /// Ask for control as soon as the first picture is on screen.
     @Published var controlOnConnect: Bool { didSet { defaults.set(controlOnConnect, forKey: Keys.controlOnConnect) } }
     @Published var haptics: Bool { didSet { defaults.set(haptics, forKey: Keys.haptics) } }
+    @Published var videoResolution: VideoResolution { didSet { defaults.set(videoResolution.rawValue, forKey: Keys.videoResolution) } }
     @Published var showStats: Bool { didSet { defaults.set(showStats, forKey: Keys.showStats) } }
     @Published var defaultPort: Int { didSet { defaults.set(defaultPort, forKey: Keys.defaultPort) } }
 
@@ -26,6 +27,7 @@ final class AppSettings: ObservableObject {
         static let natural = "naturalScrolling"
         static let controlOnConnect = "controlOnConnect"
         static let haptics = "haptics"
+        static let videoResolution = "videoResolution"
         static let showStats = "showStats"
         static let defaultPort = "defaultPort"
     }
@@ -38,6 +40,7 @@ final class AppSettings: ObservableObject {
         naturalScrolling = (defaults.object(forKey: Keys.natural) as? Bool) ?? true
         controlOnConnect = (defaults.object(forKey: Keys.controlOnConnect) as? Bool) ?? false
         haptics = (defaults.object(forKey: Keys.haptics) as? Bool) ?? true
+        videoResolution = VideoResolution(rawValue: defaults.string(forKey: Keys.videoResolution) ?? "") ?? .device
         showStats = (defaults.object(forKey: Keys.showStats) as? Bool) ?? false
         let port = (defaults.object(forKey: Keys.defaultPort) as? Int) ?? Self.frdDefaultPort
         defaultPort = (1...65535).contains(port) ? port : Self.frdDefaultPort

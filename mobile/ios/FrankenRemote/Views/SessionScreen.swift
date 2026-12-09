@@ -63,7 +63,7 @@ struct SessionScreen: View {
                     }
             }
             if settings.showStats, session.phase.isViewing {
-                StatsOverlay(stats: stats)
+                StatsOverlay(stats: stats, picture: session.picture, display: session.display)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
                     .padding(12)
                     .allowsHitTesting(false)
@@ -330,8 +330,16 @@ struct SessionStats: Equatable {
 
 private struct StatsOverlay: View {
     let stats: SessionStats
+    let picture: CGSize
+    let display: CGSize
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
+            if picture.width > 0, picture.height > 0 {
+                Text("Stream \(Int(picture.width)) × \(Int(picture.height)) px")
+            }
+            if display.width > 0, display.height > 0, display != picture {
+                Text("Display \(Int(display.width)) × \(Int(display.height)) px")
+            }
             Text(String(format: "%.0f fps", stats.fps))
             Text(String(format: "decode %.1f ms", stats.decodeMilliseconds))
             Text(String(format: "first picture %.0f ms", stats.firstViewMilliseconds))

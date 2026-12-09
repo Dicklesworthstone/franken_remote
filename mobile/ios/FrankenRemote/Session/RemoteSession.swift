@@ -118,6 +118,7 @@ final class RemoteSession: ObservableObject, InputSink {
     let handle: FrHandle
     let controlCapable: Bool
     let clipboardRequested: Bool
+    let requestedPicture: PictureRequest
 
     @Published private(set) var phase: SessionPhase = .connecting(attempt: 1)
     /// Encoded picture size (pixels); zero until the first configuration.
@@ -160,13 +161,12 @@ final class RemoteSession: ObservableObject, InputSink {
         case invalid, busy, other(Int32)
     }
 
-    /// `screen`: this device's pixels, longer side first (the largest picture
-    /// it shows 1:1), or 0, 0 for the host's native pixels.
     init(host: SavedHost, control: Bool, requestControl: Bool,
-         screen: (width: UInt32, height: UInt32) = (0, 0),
+         picture: PictureRequest = .hostDefault,
          download: FileDownloadResource? = nil, clipboard: Bool = true, setup: MachineSetup? = nil) throws {
         self.host = host
         self.setup = setup
+        self.requestedPicture = picture
         self.controlCapable = control
         self.clipboardRequested = control && clipboard
         self.clipboardStatus = ClipboardStatus(requested: control && clipboard)
@@ -178,8 +178,8 @@ final class RemoteSession: ObservableObject, InputSink {
             func start(_ pin: UnsafePointer<CChar>?) -> Int32 {
                 var config = FrConfig(host: name, port: host.port, control: control,
                                       direct: host.dialsDirectly, pin: pin,
-                                      picture_width: screen.width,
-                                      picture_height: screen.height)
+                                      picture_width: picture.width,
+                                      picture_height: picture.height)
                 if alternateRoutePin != nil {
                     return fr_session_start_setup(&config, &out)
                 }

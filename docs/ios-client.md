@@ -196,12 +196,21 @@ then reaches VideoToolbox (`src/vt_decode.c`, system frameworks only). A
 refused record never reaches VideoToolbox; a decode failure closes that
 decoder and recovery comes from a new IDR.
 
-The app states its screen's pixels when it starts a session
-(`FrConfig.picture_width`/`picture_height`, longer side first). A Mac host
-that can scale then sends the largest picture that fits instead of its native
-pixels (`scaled-picture`, PROTOCOL_NEGOTIATION.md): a 5120x2880 desktop
-arrives as 2350x1320 on a 2868x1320 iPhone. A Linux host still sends its
-native pixels.
+In **Settings → Remote video → Preferred resolution**, choose **Device size**
+(the default), **1080p**, or **720p**. The app measures the connecting window
+in physical pixels, including its current orientation and iPad split-view size.
+1080p limits the requested box to 1920 × 1080 in landscape or 1080 × 1920 in
+portrait. 720p uses 1280 × 720 or 720 × 1280. Both choices also fit the window.
+
+The app sends this box in `FrConfig.picture_width` and `picture_height`.
+A host with `scaled-picture` fits the selected display's aspect inside the box
+before encoding. For example, a 5120 × 2880 desktop can arrive as 1280 × 720
+on a landscape iPhone. A host serving an existing shared stream may keep that
+stream's size, and a host without scaling sends its native picture. **Show
+session statistics** displays the received stream size and the original display
+size when they differ. Rotation and local zoom update the presentation.
+Resuming or switching displays keeps the original request. A new connection
+from the picker uses the current window and preference.
 
 The app's Metal view requests the display's maximum refresh rate under nominal
 conditions (up to 120 Hz on ProMotion iPhones). Low Power Mode limits the

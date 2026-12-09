@@ -65,6 +65,7 @@ final class AppModel: ObservableObject {
     struct SessionStart: Equatable {
         var host: SavedHost
         var control: Bool
+        var picture: PictureRequest
         var receiveFiles = false
         var setup: MachineSetup? = nil
     }
@@ -117,12 +118,13 @@ final class AppModel: ObservableObject {
         let id = UUID()
         let host: SavedHost
         let controlCapable: Bool
+        let picture: PictureRequest
         let retirement: SessionRetirement?
         let reason: String
         var setup: MachineSetup? = nil
 
         func renewed(reason: String) -> Self {
-            Self(host: host, controlCapable: controlCapable, retirement: retirement, reason: reason, setup: setup)
+            Self(host: host, controlCapable: controlCapable, picture: picture, retirement: retirement, reason: reason, setup: setup)
         }
     }
 
@@ -178,20 +180,20 @@ final class AppModel: ObservableObject {
     /// same machine is still open loses its first handshake packets and
     /// can time out. Give the original fetch and the listener's cooldown
     /// time to finish before dialing that same machine.
-    func connect(_ host: SavedHost, control: Bool, receiveFiles: Bool = false) {
-        connect(host, control: control, receiveFiles: receiveFiles, after: nil)
+    func connect(_ host: SavedHost, control: Bool, receiveFiles: Bool = false, windowPixels: CGSize? = nil) {
+        connect(host, control: control, receiveFiles: receiveFiles, picture: requestedPicture(in: windowPixels), after: nil)
     }
 
-    func connectSetup(_ link: MachineLink, scanned: Bool) {
+    func connectSetup(_ link: MachineLink, scanned: Bool, windowPixels: CGSize? = nil) {
         guard sceneIsActive, session == nil, starting == nil else { return }
         guard let setup = store.prepareSetup(link, refreshRoute: scanned) else {
             startError = "This Mac’s Tailscale address differs from the saved machine. Check that it’s the Mac you meant to connect to."
             return
         }
-        connect(setup.host, control: false, receiveFiles: false, after: nil, setup: setup)
+        connect(setup.host, control: false, receiveFiles: false, picture: requestedPicture(in: windowPixels), after: nil, setup: setup)
     }
 
-    private func connect(_ host: SavedHost, control: Bool, receiveFiles: Bool, after offer: ReconnectOffer?,
+    private func connect(_ host: SavedHost, control: Bool, receiveFiles: Bool, picture: PictureRequest, after offer: ReconnectOffer?,
                          retryViewing: Bool = false, setup: MachineSetup? = nil) {
         // A delayed picker action cannot consume a handoff or open a service
         // while another scene owns the foreground.
@@ -216,10 +218,10 @@ final class AppModel: ObservableObject {
         let retirement = offer?.retirement ?? retiringSession
         let directoryQuery = listingFrom == host.name ? listingTask : nil
         guard directoryQuery != nil || receiveFiles || retiredReceiver != nil || offer != nil || retirement != nil else {
-            start(host, control: control, requestControl: observeFirst ? false : nil, clipboard: !observeFirst, setup: setup)
+            start(host, control: control, picture: picture, requestControl: observeFirst ? false : nil, clipboard: !observeFirst, setup: setup)
             return
         }
-        starting = SessionStart(host: host, control: control, receiveFiles: receiveFiles, setup: setup)
+        starting = SessionStart(host: host, control: control, picture: picture, receiveFiles: receiveFiles, setup: setup)
         resuming = offer
         connectTask = Task { @MainActor [weak self] in
             if let retirement {
@@ -278,7 +280,7 @@ final class AppModel: ObservableObject {
             self.starting = nil
             self.resuming = nil
             self.retiringSession = nil
-            self.start(host, control: control, requestControl: observeFirst ? false : nil,
+            self.start(host, control: control, picture: picture, requestControl: observeFirst ? false : nil,
                        download: download, clipboard: !observeFirst, setup: setup)
         }
     }
@@ -311,25 +313,30 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// This device's screen in its own pixels, longer side first (a desktop
-    /// is landscape): the largest picture it shows 1:1. A Mac host then
-    /// sends pictures that fit instead of its full 5K. 0, 0 when unknown.
-    private static func screenPixels() -> (width: UInt32, height: UInt32) {
-        let screen = UIApplication.shared.connectedScenes
-            .compactMap { ($0 as? UIWindowScene)?.screen }
-            .first
-        guard let bounds = screen?.nativeBounds,
-              min(bounds.width, bounds.height) >= 64 else { return (0, 0) }
-        return (UInt32(max(bounds.width, bounds.height)),
-                UInt32(min(bounds.width, bounds.height)))
+    private func requestedPicture(in pixels: CGSize?) -> PictureRequest {
+        if let pixels { return settings.videoResolution.request(in: pixels) }
+        // Debug launches may precede the picker's window marker. Use a fallback
+        // only when exactly one foreground scene has a key window.
+        let windows = UIApplication.shared.connectedScenes.compactMap { scene -> UIWindow? in
+            guard scene.activationState == .foregroundActive else { return nil }
+            return (scene as? UIWindowScene)?.keyWindow
+        }
+        let fallback = windows.count == 1 ? Self.windowPixels(windows[0]) : nil
+        return settings.videoResolution.request(in: fallback)
     }
 
-    private func start(_ host: SavedHost, control: Bool, requestControl: Bool? = nil,
+    static func windowPixels(_ window: UIWindow?) -> CGSize? {
+        guard let window, let screen = window.windowScene?.screen else { return nil }
+        return CGSize(width: window.bounds.width * screen.nativeScale,
+                      height: window.bounds.height * screen.nativeScale)
+    }
+
+    private func start(_ host: SavedHost, control: Bool, picture: PictureRequest, requestControl: Bool? = nil,
                        download: FileDownloadResource? = nil, clipboard: Bool = true, setup: MachineSetup? = nil) {
         do {
             let next = try RemoteSession(host: host, control: control,
                                          requestControl: control && (requestControl ?? settings.controlOnConnect),
-                                         screen: Self.screenPixels(), download: download, clipboard: clipboard, setup: setup)
+                                         picture: picture, download: download, clipboard: clipboard, setup: setup)
             if let setup {
                 next.$observedPin.combineLatest(next.$phase)
                     .compactMap { pin, phase in phase.isViewing ? pin : nil }
@@ -404,7 +411,7 @@ final class AppModel: ObservableObject {
             }
             self.subscriptions.removeAll()
             self.session = nil
-            self.start(host, control: original.controlCapable, requestControl: false, clipboard: false)
+            self.start(host, control: original.controlCapable, picture: original.requestedPicture, requestControl: false, clipboard: false)
         }
     }
 
@@ -501,7 +508,7 @@ final class AppModel: ObservableObject {
     /// interrupted control-capable session needs a new physical Control tap.
     func reconnect(_ offer: ReconnectOffer) {
         guard reconnectOffer?.id == offer.id, online, sceneIsActive else { return }
-        connect(offer.host, control: offer.controlCapable, receiveFiles: false, after: offer, setup: offer.setup)
+        connect(offer.host, control: offer.controlCapable, receiveFiles: false, picture: offer.picture, after: offer, setup: offer.setup)
     }
 
     @discardableResult
@@ -526,7 +533,7 @@ final class AppModel: ObservableObject {
         let host = original.displaySwitchHost() ?? original.host
         trackRetirement(original)
         connect(host, control: original.controlCapable && !viewOnly, receiveFiles: false,
-                after: nil, retryViewing: true, setup: original.everViewed ? nil : original.setup)
+                picture: original.requestedPicture, after: nil, retryViewing: true, setup: original.everViewed ? nil : original.setup)
     }
 
     private func interruptViewing(reason: String) {
@@ -536,7 +543,7 @@ final class AppModel: ObservableObject {
         } else if let starting {
             // The queued start has not opened a service. Drop all one-use choices.
             reconnectOffer = ReconnectOffer(host: starting.host, controlCapable: starting.control,
-                                            retirement: retiringSession, reason: reason, setup: starting.setup)
+                                            picture: starting.picture, retirement: retiringSession, reason: reason, setup: starting.setup)
         }
         cancelStart()
         guard let original = session else { return }
@@ -547,7 +554,7 @@ final class AppModel: ObservableObject {
             let retirement = trackRetirement(original)
             if let host {
                 reconnectOffer = ReconnectOffer(host: host, controlCapable: original.controlCapable,
-                                                retirement: retirement, reason: reason,
+                                                picture: original.requestedPicture, retirement: retirement, reason: reason,
                                                 setup: original.everViewed ? nil : original.setup)
             } else {
                 startError = reason + " Select the machine again to verify its identity."
@@ -561,9 +568,9 @@ final class AppModel: ObservableObject {
     /// Open a session to a machine a host listed. A machine the user saved
     /// opens exactly as saved (its port, its pin, resolved by name); any
     /// other at its listed addresses on the app's default frd port.
-    func connect(_ machine: DirectoryMachine, control: Bool, receiveFiles: Bool = false) {
+    func connect(_ machine: DirectoryMachine, control: Bool, receiveFiles: Bool = false, windowPixels: CGSize? = nil) {
         if let saved = Self.savedMatch(for: machine, in: store.hosts) {
-            connect(saved, control: control, receiveFiles: receiveFiles)
+            connect(saved, control: control, receiveFiles: receiveFiles, windowPixels: windowPixels)
             return
         }
         let port = UInt16(exactly: settings.defaultPort).flatMap { $0 == 0 ? nil : $0 }
@@ -572,7 +579,7 @@ final class AppModel: ObservableObject {
             startError = "FrankenRemote can't open \(machine.machine): its name isn't a MagicDNS machine name."
             return
         }
-        connect(host, control: control, receiveFiles: receiveFiles)
+        connect(host, control: control, receiveFiles: receiveFiles, windowPixels: windowPixels)
     }
 
     /// A session is starting or open.

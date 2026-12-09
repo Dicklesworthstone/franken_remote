@@ -119,6 +119,7 @@ final class SessionInterruptionTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
         let settings = AppSettings(defaults: defaults)
         settings.controlOnConnect = true
+        settings.videoResolution = .hd720
         let model = AppModel(store: HostStore(defaults: defaults, isValidName: { _ in true }),
                              settings: settings, monitor: nil)
         let name = "fr-ios-interruption.tail00000.ts.net"
@@ -126,7 +127,10 @@ final class SessionInterruptionTests: XCTestCase {
                              pin: "fr-pin-v1 \(name) 100.64.0.9")
         model.scenePhaseChanged(.active)
         model.pathChanged(wifi)
-        model.connect(host, control: true, receiveFiles: true)
+        model.connect(host, control: true, receiveFiles: true, windowPixels: CGSize(width: 2460, height: 1640))
+        let requested = PictureRequest(width: 1280, height: 720)
+        XCTAssertEqual(model.starting?.picture, requested)
+        settings.videoResolution = .device
         model.pathChanged(cellular)
         model.reconnect(try XCTUnwrap(model.reconnectOffer))
         let deadline = ContinuousClock.now + .seconds(2)
@@ -135,6 +139,7 @@ final class SessionInterruptionTests: XCTestCase {
         }
         let session = try XCTUnwrap(model.session, model.startError ?? "session did not start")
         defer { model.disconnect() }
+        XCTAssertEqual(session.requestedPicture, requested)
         XCTAssertTrue(session.controlCapable)
         XCTAssertFalse(session.wantsControl)
         XCTAssertFalse(session.receivesFiles)
@@ -145,6 +150,7 @@ final class SessionInterruptionTests: XCTestCase {
         let offer = try XCTUnwrap(model.reconnectOffer)
         XCTAssertTrue(offer.retirement?.original === session)
         XCTAssertEqual(offer.host, host)
+        XCTAssertEqual(offer.picture, requested)
         XCTAssertEqual(session.phase, .closing)
         model.pathChanged(wifi)
         XCTAssertNil(model.session, "route restoration cannot open a second handle")
@@ -161,7 +167,7 @@ final class SessionInterruptionTests: XCTestCase {
         // The picker remains usable after an unsuccessful dial terminates.
         // It still waits on the original service, then performs cold admission.
         XCTAssertNil(offer.retirement?.original, "the receipt must release the original resources")
-        model.connect(host, control: false)
+        model.connect(host, control: false, windowPixels: CGSize(width: 900, height: 1300))
         XCTAssertNil(model.session)
         XCTAssertNotNil(model.starting)
         let fresh = ContinuousClock.now + .seconds(2)
@@ -170,6 +176,7 @@ final class SessionInterruptionTests: XCTestCase {
         }
         let next = try XCTUnwrap(model.session)
         XCTAssertFalse(session === next)
+        XCTAssertEqual(next.requestedPicture, PictureRequest(width: 900, height: 1300))
         XCTAssertFalse(next.controlCapable)
         model.retryEndedSession(session)
         model.retryEndedSession(session, viewOnly: true)
