@@ -1,16 +1,16 @@
 #[cfg(any(
-    feature = "linux-desktop",
+    all(target_os = "linux", feature = "linux-desktop"),
     all(target_os = "macos", feature = "macos-desktop")
 ))]
 #[path = "linux/audio.rs"]
 mod audio;
-#[cfg(feature = "linux-desktop")]
+#[cfg(all(target_os = "linux", feature = "linux-desktop"))]
 #[path = "linux/control.rs"]
 mod control;
-#[cfg(feature = "linux-desktop")]
+#[cfg(all(target_os = "linux", feature = "linux-desktop"))]
 #[path = "linux/directory_choice.rs"]
 mod directory_choice;
-#[cfg(feature = "linux-desktop")]
+#[cfg(all(target_os = "linux", feature = "linux-desktop"))]
 #[path = "linux/display_change.rs"]
 mod display_change;
 #[path = "linux/displays.rs"]
@@ -22,17 +22,17 @@ mod doctor_native;
 #[cfg(all(target_os = "linux", feature = "linux-desktop"))]
 #[path = "linux/file_choice.rs"]
 mod file_choice;
-#[cfg(feature = "linux-desktop")]
+#[cfg(all(target_os = "linux", feature = "linux-desktop"))]
 #[path = "linux/files.rs"]
 mod files;
-#[cfg(feature = "linux-desktop")]
+#[cfg(all(target_os = "linux", feature = "linux-desktop"))]
 #[path = "linux/host_choice.rs"]
 mod host_choice;
 #[path = "linux/hosts_probe.rs"]
 mod hosts_probe;
 #[cfg(any(
     test,
-    feature = "linux-desktop",
+    all(target_os = "linux", feature = "linux-desktop"),
     all(target_os = "macos", feature = "macos-desktop")
 ))]
 #[path = "linux/lapse.rs"]
@@ -41,7 +41,7 @@ mod lapse;
 #[path = "linux/macos.rs"]
 mod macos;
 #[cfg(any(
-    all(test, feature = "linux-desktop"),
+    all(test, target_os = "linux", feature = "linux-desktop"),
     all(target_os = "macos", feature = "macos-desktop")
 ))]
 #[path = "linux/macos_audio.rs"]
@@ -49,11 +49,11 @@ mod macos_audio;
 #[cfg(any(test, all(target_os = "macos", feature = "macos-desktop")))]
 #[path = "linux/macos_completion.rs"]
 mod macos_completion;
-#[cfg(feature = "linux-desktop")]
+#[cfg(all(target_os = "linux", feature = "linux-desktop"))]
 #[path = "linux/microphone.rs"]
 mod microphone;
 #[cfg(any(
-    feature = "linux-desktop",
+    all(target_os = "linux", feature = "linux-desktop"),
     all(target_os = "macos", feature = "macos-desktop")
 ))]
 #[path = "linux/quality.rs"]
@@ -64,11 +64,11 @@ mod refusal;
 mod robot;
 #[path = "linux/session_control.rs"]
 mod session_control;
-#[cfg(feature = "linux-desktop")]
+#[cfg(all(target_os = "linux", feature = "linux-desktop"))]
 use super::options::DisplayChoice;
 #[cfg(any(
     test,
-    feature = "linux-desktop",
+    all(target_os = "linux", feature = "linux-desktop"),
     all(target_os = "macos", feature = "macos-desktop")
 ))]
 use super::runtime::await_shutdown;
@@ -81,10 +81,10 @@ use super::{
 };
 #[cfg(test)]
 use asupersync::runtime::RuntimeBuilder;
-#[cfg(any(test, feature = "linux-desktop"))]
+#[cfg(any(test, all(target_os = "linux", feature = "linux-desktop")))]
 use asupersync::types::Budget;
 use asupersync::{cx::Cx, runtime::Runtime, tls::Certificate};
-#[cfg(feature = "linux-desktop")]
+#[cfg(all(target_os = "linux", feature = "linux-desktop"))]
 use fr_native::{
     desktop::{
         Configuration as DesktopConfiguration, Desktop,
@@ -93,10 +93,10 @@ use fr_native::{
     viewer_window::{Status as WindowStatus, StopReason, WindowControl},
 };
 use fr_tailnet::Error as TailnetError;
-#[cfg(feature = "linux-desktop")]
+#[cfg(all(target_os = "linux", feature = "linux-desktop"))]
 use fr_wire::display::Catalog;
 use fr_wire::negotiation::Offer;
-#[cfg(feature = "linux-desktop")]
+#[cfg(all(target_os = "linux", feature = "linux-desktop"))]
 use frd::{
     native_connection::reconnect::{self, CallbackError, Status},
     session_startup::{InteractiveViewerState, Presentation, viewer_events::Layout},
@@ -106,11 +106,11 @@ use frd::{
     session_startup::ObserverPolicy,
 };
 use std::{cell::Cell, path::Path, time::Duration};
-#[cfg(feature = "linux-desktop")]
+#[cfg(all(target_os = "linux", feature = "linux-desktop"))]
 use std::{cell::RefCell, rc::Rc};
 #[cfg(any(
     test,
-    feature = "linux-desktop",
+    all(target_os = "linux", feature = "linux-desktop"),
     all(target_os = "macos", feature = "macos-desktop")
 ))]
 use std::{
@@ -124,7 +124,7 @@ fn failure(code: &'static str, next: &'static str) -> Failure {
 }
 /// Why local input capture ended control, as a stable code. `Local`/`Closed`
 /// are consequences of a stop that is reported elsewhere, never a cause.
-#[cfg(feature = "linux-desktop")]
+#[cfg(all(target_os = "linux", feature = "linux-desktop"))]
 fn input_stopped(reason: fr_native::viewer_input::StopReason) -> Option<Failure> {
     use fr_native::viewer_input::StopReason as R;
     let (code, next) = match reason {
@@ -176,7 +176,7 @@ fn input_stopped(reason: fr_native::viewer_input::StopReason) -> Option<Failure>
 }
 /// Automation retains its own window cause: it deliberately has no native
 /// event-capture owner from which `last_input_stop` could recover that reason.
-#[cfg(feature = "linux-desktop")]
+#[cfg(all(target_os = "linux", feature = "linux-desktop"))]
 fn automation_focus_stopped(reason: StopReason) -> Option<Failure> {
     let (code, next) = match reason {
         StopReason::FocusLost => (
@@ -193,7 +193,7 @@ fn automation_focus_stopped(reason: StopReason) -> Option<Failure> {
 }
 /// Native setup can stop the original viewer before attachment returns its
 /// status handle. Retain that exact typed cause through the attachment error.
-#[cfg(feature = "linux-desktop")]
+#[cfg(all(target_os = "linux", feature = "linux-desktop"))]
 fn input_attach_stopped(error: fr_native::desktop::Error) -> Option<Failure> {
     use frd::session_startup::viewer_events::CaptureStartError;
     let fr_native::desktop::Error::InputCapture(CaptureStartError::Native(
@@ -206,7 +206,7 @@ fn input_attach_stopped(error: fr_native::desktop::Error) -> Option<Failure> {
 }
 impl Shutdown {
     #[cfg(any(
-        feature = "linux-desktop",
+        all(target_os = "linux", feature = "linux-desktop"),
         all(target_os = "macos", feature = "macos-desktop")
     ))]
     async fn run_connection<T>(
@@ -230,7 +230,7 @@ impl Shutdown {
 /// signal handling alive, without polling a failed local service again.
 #[cfg(any(
     test,
-    feature = "linux-desktop",
+    all(target_os = "linux", feature = "linux-desktop"),
     all(target_os = "macos", feature = "macos-desktop")
 ))]
 async fn local_or_signal<E>(
@@ -773,7 +773,7 @@ fn connect(
     outcome
 }
 /// The existing local X11 session: `--x-display`, else DISPLAY.
-#[cfg(feature = "linux-desktop")]
+#[cfg(all(target_os = "linux", feature = "linux-desktop"))]
 fn x_display(connection: &Connection) -> Result<String, Failure> {
     connection
         .x_display
@@ -787,7 +787,7 @@ fn x_display(connection: &Connection) -> Result<String, Failure> {
         })
 }
 /// Local window/worker settings only; no network, peer or credential input.
-#[cfg(feature = "linux-desktop")]
+#[cfg(all(target_os = "linux", feature = "linux-desktop"))]
 fn desktop_configuration(
     cx: &Cx,
     connection: &Connection,
@@ -838,7 +838,7 @@ fn desktop_configuration(
         configuration
     })
 }
-#[cfg(feature = "linux-desktop")]
+#[cfg(all(target_os = "linux", feature = "linux-desktop"))]
 fn completed(
     application: &Session<Interface>,
     result: Result<(), reconnect::Failure>,
@@ -852,7 +852,7 @@ fn completed(
 
 /// The same original owners supply evidence for a viewer failure and a later
 /// diagnostics-write failure. Export cannot discard already completed effects.
-#[cfg(feature = "linux-desktop")]
+#[cfg(all(target_os = "linux", feature = "linux-desktop"))]
 fn preserve_completion<T>(
     result: Result<T, Failure>,
     application: &Session<Interface>,
@@ -877,7 +877,7 @@ fn preserve_completion<T>(
 }
 /// One attempt's typed end, for `attempts_ended`: the same host-report and
 /// lapse names the final end gets, else the generic code.
-#[cfg(feature = "linux-desktop")]
+#[cfg(all(target_os = "linux", feature = "linux-desktop"))]
 fn end_code(failure: reconnect::Failure) -> &'static str {
     if failure == reconnect::Failure::AttemptLimit {
         return "session_attempt_limit";
@@ -888,7 +888,7 @@ fn end_code(failure: reconnect::Failure) -> &'static str {
 }
 /// The original closing exchange: a viewer's, or a granted controller's
 /// session exchange (its separate lease report is not translated into it).
-#[cfg(feature = "linux-desktop")]
+#[cfg(all(target_os = "linux", feature = "linux-desktop"))]
 fn close_outcome(
     application: &Session<Interface>,
 ) -> Option<frd::session_startup::ViewerCloseOutcome> {
@@ -900,14 +900,14 @@ fn close_outcome(
 }
 /// The exact terminal evidence that can veto viewing after cleanup; partial
 /// acknowledgements without a report do not invent a host revocation.
-#[cfg(feature = "linux-desktop")]
+#[cfg(all(target_os = "linux", feature = "linux-desktop"))]
 fn control_retry_stop(summary: fr_native::desktop::reconnect::CleanupSummary) -> Option<Failure> {
     if let Some(named) = summary.input_stop.and_then(input_stopped) {
         return Some(named);
     }
     summary.retry_failure().and_then(refusal::observation)
 }
-#[cfg(feature = "linux-desktop")]
+#[cfg(all(target_os = "linux", feature = "linux-desktop"))]
 #[allow(clippy::too_many_lines)]
 fn completed_result(
     application: &Session<Interface>,
@@ -1033,7 +1033,7 @@ fn completed_result(
     ))
 }
 
-#[cfg(feature = "linux-desktop")]
+#[cfg(all(target_os = "linux", feature = "linux-desktop"))]
 fn native_cleanup_confirmed(
     application: &Session<Interface>,
     result: &Result<(), reconnect::Failure>,
@@ -1104,7 +1104,7 @@ fn offer() -> Offer {
     fr_client::native::observation_offer()
 }
 
-#[cfg(feature = "linux-desktop")]
+#[cfg(all(target_os = "linux", feature = "linux-desktop"))]
 #[derive(Default)]
 #[allow(clippy::struct_excessive_bools)]
 struct Progress {
@@ -1155,7 +1155,7 @@ struct Progress {
     /// Each failed attempt's typed end, recorded as it is cleaned up.
     ended: crate::output::Earlier,
 }
-#[cfg(feature = "linux-desktop")]
+#[cfg(all(target_os = "linux", feature = "linux-desktop"))]
 impl Progress {
     fn begin(&mut self, attempt: u8) {
         self.quality.set(None);
@@ -1272,7 +1272,7 @@ impl Progress {
         })
     }
 }
-#[cfg(feature = "linux-desktop")]
+#[cfg(all(target_os = "linux", feature = "linux-desktop"))]
 struct Interface {
     display: DisplayChoice,
     progress: Rc<RefCell<Progress>>,
@@ -1283,7 +1283,7 @@ struct Interface {
     /// `--audio`: the resolved local server and request for either role.
     audio: Option<(std::path::PathBuf, super::options::AudioRequest)>,
 }
-#[cfg(feature = "linux-desktop")]
+#[cfg(all(target_os = "linux", feature = "linux-desktop"))]
 impl Ui for Interface {
     fn offer(&mut self, _: u8, original: &Offer) -> Result<Offer, CallbackError> {
         let mut offer = original.clone();
@@ -1560,7 +1560,7 @@ impl Ui for Interface {
     }
 }
 /// Install this attempt's local output. Absence is typed, never fatal.
-#[cfg(feature = "linux-desktop")]
+#[cfg(all(target_os = "linux", feature = "linux-desktop"))]
 fn install_audio(
     desktop: &mut Desktop,
     server: &Path,
@@ -1599,14 +1599,14 @@ fn install_audio(
         report.borrow_mut().absent("audio_unavailable_in_build");
     }
 }
-#[cfg(feature = "linux-desktop")]
+#[cfg(all(target_os = "linux", feature = "linux-desktop"))]
 #[cfg(test)]
 fn completion(progress: &Progress, json: bool, closure: Option<crate::closure::Report>) -> String {
     completion_with_lease(progress, json, closure, None)
 }
 /// `lease` is a granted controller's own lease report from its closing
 /// exchange (control completions only).
-#[cfg(feature = "linux-desktop")]
+#[cfg(all(target_os = "linux", feature = "linux-desktop"))]
 fn completion_with_lease(
     progress: &Progress,
     json: bool,
@@ -1650,7 +1650,7 @@ fn completion_with_lease(
 /// 10 ms bucket edges (p50/p95). Counts and bounds only; not visibility,
 /// delivery or latency proof.
 #[cfg(any(
-    feature = "linux-desktop",
+    all(target_os = "linux", feature = "linux-desktop"),
     all(target_os = "macos", feature = "macos-desktop")
 ))]
 fn media_json(media: Option<&frd::session_startup::ViewerStatistics>) -> String {
@@ -1681,7 +1681,7 @@ fn media_json(media: Option<&frd::session_startup::ViewerStatistics>) -> String 
 }
 /// The controller uses the same content-free audio report as an observer.
 /// Configuration alone is not playback, and submitted PCM is not audibility.
-#[cfg(feature = "linux-desktop")]
+#[cfg(all(target_os = "linux", feature = "linux-desktop"))]
 fn audio_completion(progress: &Progress, json: bool) -> String {
     let audio = progress.audio.as_ref().map(|report| report.borrow());
     let (requested, active, played, resets, absence) =
@@ -1769,7 +1769,7 @@ fn audio_completion(progress: &Progress, json: bool) -> String {
 /// the X11 submission witness described in `control.rs`, never optical proof.
 /// Clipboard fields are content-free: requested, became active, host items
 /// committed to the local CLIPBOARD, or the typed reason it never became active.
-#[cfg(feature = "linux-desktop")]
+#[cfg(all(target_os = "linux", feature = "linux-desktop"))]
 fn control_completion(
     progress: &Progress,
     control: &control::Counters,
@@ -1824,7 +1824,7 @@ fn control_completion(
 }
 /// Historical effects are separate from the current attempt's role and closing
 /// exchange. Retain the same bounded projection when a later retry fails.
-#[cfg(feature = "linux-desktop")]
+#[cfg(all(target_os = "linux", feature = "linux-desktop"))]
 #[allow(clippy::too_many_lines)] // One bounded history projection keeps both output formats aligned.
 fn control_history(progress: &Progress, control: &control::Counters) -> crate::ControlHistory {
     let files = progress
@@ -2077,7 +2077,7 @@ mod tests {
         assert!(stopped.get() && cleaned.get());
     }
 
-    #[cfg(feature = "linux-desktop")]
+    #[cfg(all(target_os = "linux", feature = "linux-desktop"))]
     mod desktop_tests {
         use super::*;
 
@@ -3037,19 +3037,19 @@ mod tests {
     }
 }
 
-#[cfg(all(test, feature = "linux-desktop"))]
+#[cfg(all(test, target_os = "linux", feature = "linux-desktop"))]
 #[path = "linux/controlled_audio_tests.rs"]
 mod controlled_audio_tests;
 
-#[cfg(all(test, feature = "linux-desktop"))]
+#[cfg(all(test, target_os = "linux", feature = "linux-desktop"))]
 #[path = "linux/audio_overflow_tests.rs"]
 mod audio_overflow_tests;
 
-#[cfg(all(test, feature = "linux-desktop"))]
+#[cfg(all(test, target_os = "linux", feature = "linux-desktop"))]
 #[path = "linux/control_reconnect_tests.rs"]
 mod control_reconnect_tests;
 
-#[cfg(feature = "linux-desktop")]
+#[cfg(all(target_os = "linux", feature = "linux-desktop"))]
 fn snapshot_evidence(stage: frd::media::PresentationStage) -> fr_client::robot::live::Evidence {
     match stage {
         frd::media::PresentationStage::DecodedOnly => fr_client::robot::live::Evidence::Decoded,

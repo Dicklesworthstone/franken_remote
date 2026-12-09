@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 //! Private sibling-device executor; all standard descriptors are bounded IPC.
+#[cfg(target_os = "linux")]
 fn main() -> std::process::ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let parent = (args.len() == 2 && args[0] == "--parent-pid")
@@ -10,4 +11,10 @@ fn main() -> std::process::ExitCode {
     } else {
         std::process::ExitCode::from(70)
     }
+}
+
+// Cargo selects this binary with --all-features even on targets without PipeWire.
+#[cfg(not(target_os = "linux"))]
+fn main() -> std::process::ExitCode {
+    std::process::ExitCode::from(70)
 }

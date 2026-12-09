@@ -121,7 +121,7 @@ pub(super) fn observation(error: ObserverError) -> Option<Failure> {
         ObserverError::Streaming(StreamingViewerError::Control(
             ControlledViewerError::LeaseRevoked(report),
         )) => Some(crate::terminal::failure(report)),
-        #[cfg(feature = "linux-desktop")]
+        #[cfg(all(target_os = "linux", feature = "linux-desktop"))]
         ObserverError::Streaming(StreamingViewerError::Control(
             ControlledViewerError::Microphone(error),
         )) => Some(super::microphone::failure(error)),
@@ -130,7 +130,7 @@ pub(super) fn observation(error: ObserverError) -> Option<Failure> {
 }
 #[cfg(any(
     test,
-    feature = "linux-desktop",
+    all(target_os = "linux", feature = "linux-desktop"),
     all(target_os = "macos", feature = "macos-desktop")
 ))]
 pub(super) fn reconnect(error: native_connection::reconnect::Failure) -> Option<Failure> {
