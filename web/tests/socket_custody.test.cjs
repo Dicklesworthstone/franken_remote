@@ -70,9 +70,12 @@ test("an error is terminal authority loss but not a socket disposal receipt", as
     oldError();
     assert.equal(client.closed, true);
     assert.equal(f.cores[0].freed, 1);
-    await blocked(client);
+    assert.equal(client.cleanupPending, true);
+    assert.deepEqual(ended, []);
     oldError();
+    f.tick(1100);
     assert.deepEqual(ended, ["browser_transport_failed"]);
+    await blocked(client);
     original.peerClose();
     await start(client, f, 1);
     oldError();

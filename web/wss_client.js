@@ -6,6 +6,9 @@
     // Package I/O must also settle before a Rust adapter exists. This watchdog
     // never replaces or extends the Rust handshake deadline from startedMs.
     const CLIENT_LOAD_TIMEOUT_MS = 15000;
+    // WebSocket error carries no close code. Fence the session immediately,
+    // then allow its original native close event one second to identify loss.
+    const CLOSE_RECEIPT_TIMEOUT_MS = 1000;
 
     function failure(value, fallback) {
         const code = typeof value === "string" && /^[a-z][a-z0-9_]{1,79}$/.test(value)
@@ -19,6 +22,7 @@
             browser_client_load_timeout: "The browser client package did not finish loading. Reload to try again.",
             browser_client_version_mismatch: "The browser client files do not match. Reload after updating the host.",
             browser_connection_cancelled: "Connection attempt was cancelled.",
+            browser_transport_lost: "The network connection to the host was interrupted.",
             browser_transport_closed: "The host closed the browser connection.",
             browser_transport_cleanup_incomplete: "The previous browser connection is still closing. Wait for it to close before connecting again.",
             browser_transport_failed: "The browser transport could not connect.",
@@ -64,6 +68,7 @@
             this.videoSocket = null;
             this.audioSocket = null;
             this.retiredAttempt = null;
+            this.pendingClose = null;
             this.canvas = config.canvas || null;
             this.cursorAvailable = typeof config.createCursor === "function" || Boolean(global.FrankenCursor);
             this.createCursor = config.createCursor || ((canvas, changed) =>
@@ -117,6 +122,8 @@
                 // detached old picker must never target a replacement adapter.
                 this.callbacks.onState(snapshot, {
                     selectDisplay: (index) => this._selectDisplay(attempt, index),
+                    createReconnect: () => this._owns(attempt)
+                        ? attempt.binding?.createReconnect?.() ?? null : null,
                 });
             }
             // A terminal Rust snapshot still belongs in the page, but its
@@ -285,12 +292,21 @@
                 if (!response.ok) throw failure("browser_bootstrap_http_error");
                 const body = await this._bootstrapBody(response, attempt);
                 if (!this._owns(attempt)) throw cancelled();
-                binding.core.acceptBootstrap(attempt.token, body, this.nowMs());
+                try {
+                    binding.core.acceptBootstrap(attempt.token, body, this.nowMs());
+                } catch (reason) {
+                    if (reason !== "browser_session_busy") throw reason;
+                    const error = failure("browser_session_busy");
+                    error.bootstrapBusy = true;
+                    attempt.failure = error;
+                    throw error;
+                }
                 this._state(attempt);
                 await this._openControl(attempt);
             } catch (error) {
                 const current = this._owns(attempt);
                 if (current) this.disconnect();
+                if (current && error === attempt.failure) throw error;
                 throw current ? failure(error, "browser_bootstrap_unreadable") : attempt.failure || cancelled();
             }
         }
@@ -343,7 +359,7 @@
                     }
                 };
                 socket.onerror = () => {
-                    if (ownsSocket()) this._end(attempt, failure("browser_transport_failed"), false);
+                    if (ownsSocket()) this._socketError(attempt, socket);
                 };
             });
         }
@@ -352,18 +368,58 @@
             // One control, one video and an explicitly selected audio handle.
             // Retirement keeps their original, independent native custody.
             attempt.sockets.add(socket);
-            socket.onclose = () => this._socketClosed(attempt, socket);
+            socket.onclose = (event) => this._socketClosed(attempt, socket, event);
             return socket;
         }
 
-        _socketClosed(attempt, socket) {
+        _socketError(attempt, socket) {
+            if (!this._owns(attempt)) return;
+            const pending = {
+                attempt, socket, errorAtMs: this.nowMs(), timer: null, rejectOpen: attempt.rejectOpen,
+            };
+            attempt.rejectOpen = null;
+            this.pendingClose = pending;
+            pending.timer = global.setTimeout(() => {
+                this._finishClose(pending, "browser_transport_failed");
+            }, CLOSE_RECEIPT_TIMEOUT_MS);
+            this._retireAttempt();
+        }
+
+        _finishClose(pending, code, closedAtMs) {
+            if (this.pendingClose !== pending) return;
+            this.pendingClose = null;
+            global.clearTimeout(pending.timer);
+            const error = failure(code || "browser_connection_cancelled");
+            pending.attempt.failure = error;
+            pending.rejectOpen?.(error);
+            // A terminal close event may reenter through native cleanup. Only
+            // the first receipt is allowed to resolve this original cause.
+            try {
+                if (code) this.callbacks.onClosed?.(code, closedAtMs);
+            } finally {
+                this._cleanupAttempt(pending.attempt);
+            }
+        }
+
+        _socketClosed(attempt, socket, event) {
             // Neither onerror, close() returning, nor CLOSING proves disposal.
             // A duplicate old callback cannot affect a replacement's owner.
+            const pending = this.pendingClose;
+            const awaitingReceipt = pending?.attempt === attempt && pending.socket === socket;
+            if (awaitingReceipt && !event) return;
             if (socket.readyState !== 3 || !attempt.sockets.delete(socket)) return;
             socket.onopen = socket.onmessage = socket.onerror = socket.onclose = null;
-            if (this._owns(attempt)) {
+            const now = this.nowMs();
+            const abnormal = event?.code === 1006 && event.isTrusted === true
+                && Number.isFinite(now) && now >= attempt.startedMs;
+            if (awaitingReceipt) {
+                const elapsed = now - pending.errorAtMs;
+                const lost = abnormal && pending.errorAtMs >= attempt.startedMs
+                    && elapsed >= 0 && elapsed < CLOSE_RECEIPT_TIMEOUT_MS;
+                this._finishClose(pending, lost ? "browser_transport_lost" : "browser_transport_failed", lost ? now : undefined);
+            } else if (this._owns(attempt)) {
                 if (attempt.audioSocket === socket) this._stopAudio(attempt, "browser_audio_transport_closed");
-                else this._end(attempt, failure("browser_transport_closed"), false);
+                else this._end(attempt, failure(abnormal ? "browser_transport_lost" : "browser_transport_closed"), false, abnormal ? now : undefined);
             } else this._cleanupAttempt(attempt);
         }
 
@@ -619,7 +675,7 @@
                     this._state(attempt);
                 } catch (error) { this._end(attempt, failure(error, "browser_media_record_invalid"), true); }
             };
-            socket.onerror = () => { if (owns()) this._end(attempt, failure("browser_transport_failed"), false); };
+            socket.onerror = () => { if (owns()) this._socketError(attempt, socket); };
         }
 
         _configurePlayer(attempt) {
@@ -729,6 +785,7 @@
                     // Retire all data callbacks immediately; the sole remaining
                     // callback only acknowledges this exact native socket close.
                     socket.onopen = socket.onmessage = socket.onerror = null;
+                    if (this.pendingClose?.socket === socket) continue;
                     try {
                         if (socket.readyState === 0 || socket.readyState === 1) {
                             socket.close(1000, "connection_retired");
@@ -770,7 +827,7 @@
             }
         }
 
-        _end(attempt, error, refusal) {
+        _end(attempt, error, refusal, lostAtMs) {
             if (!this._owns(attempt)) return;
             attempt.failure = error;
             if (attempt.rejectOpen) attempt.rejectOpen(error);
@@ -778,7 +835,7 @@
             if (refusal && typeof this.callbacks.onRefused === "function") {
                 this.callbacks.onRefused(error);
             } else if (typeof this.callbacks.onClosed === "function") {
-                this.callbacks.onClosed(error.code);
+                this.callbacks.onClosed(error.code, lostAtMs);
             }
         }
 
@@ -790,6 +847,7 @@
             const attempt = this.connectionAttempt;
             if (attempt && attempt.player) attempt.player.setVisible(this.visible);
             const terminal = event === "hidden" || event === "pagehide" || event === "bfcache_restore";
+            if (terminal && this.pendingClose) this._finishClose(this.pendingClose, null);
             if (!this._owns(attempt)) return;
             if (!attempt.binding || attempt.token === null) {
                 if (terminal) this._end(attempt, cancelled(), false);
@@ -805,6 +863,11 @@
         }
 
         disconnect() {
+            if (this.pendingClose) this._finishClose(this.pendingClose, null);
+            this._retireAttempt();
+        }
+
+        _retireAttempt() {
             const attempt = this.connectionAttempt;
             this.connectionAttempt = null;
             this.controlSocket = null;
