@@ -257,12 +257,15 @@ impl ControlledHost {
             .as_ref()
             .map(fr_files::sync::HostJob::status)
     }
+    /// Current download outcome, or the standing job's last receipt between files.
     pub fn file_send_result(&self) -> Option<sender::Receipt> {
-        self.files
-            .download
-            .sender
-            .as_ref()
-            .and_then(|outgoing| outgoing.sender.result())
+        let outgoing = self.files.download.sender.as_ref()?;
+        if outgoing.sender.progress().is_none()
+            && let Some(job) = &outgoing.sync
+        {
+            return job.last_receipt();
+        }
+        outgoing.sender.result()
     }
     pub fn file_send_progress(&self) -> Option<sender::Progress> {
         self.files

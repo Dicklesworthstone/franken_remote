@@ -9,8 +9,8 @@ use fr_client::input::InputClient;
 use fr_core::{input_submission::InputSession, time::HostInstant};
 use fr_files::{
     quic::{Configuration, Receiver},
-    receive::{ConflictPolicy, DropDirectory, Limits},
-    sender::{Policy as SendPolicy, Sender, Stage},
+    receive::{ConflictPolicy, DropDirectory, Limits, Publication},
+    sender::{Outcome, Policy as SendPolicy, Receipt, Sender, Stage},
     session::{Authority, Permission, Policy},
     sync::{ControllerJob, HostConfig, HostJob, LiveError, ReceiverJob, SourceJob},
 };
@@ -977,8 +977,17 @@ fn idle_rounds_preserve_receipts_before_delivering_a_later_source_change() {
         fs::write(source.0.join("selected"), b"version one").unwrap();
         fs::write(source.0.join("unchanged"), b"stable source").unwrap();
         let mut running = Running::new(&cx, &source.0, &destination.0, 41).await;
+        assert_eq!(running.host.last_receipt(), None);
         running.settled(&cx, 1).await;
         assert_eq!(running.host.status().confirmed_publications, 2);
+        let original_receipt = Receipt {
+            id: 2,
+            outcome: Outcome::ControllerPublished {
+                bytes: 13,
+                publication: Publication::Durable,
+            },
+        };
+        assert_eq!(running.host.last_receipt(), Some(original_receipt));
         let original_files = destination.files();
 
         // Cross the cache's periodic full-scan boundary with no new versions.
@@ -990,6 +999,7 @@ fn idle_rounds_preserve_receipts_before_delivering_a_later_source_change() {
             assert_eq!((host.state.entries_total, host.state.bytes_total), (0, 0));
             assert_eq!(host.confirmed_publications, 2);
             assert_eq!(running.client.status().confirmed_publications, 2);
+            assert_eq!(running.host.last_receipt(), Some(original_receipt));
             assert_eq!(destination.files(), original_files);
             running.input_live(&cx);
         }
@@ -1007,6 +1017,14 @@ fn idle_rounds_preserve_receipts_before_delivering_a_later_source_change() {
             fs::read(destination.0.join("selected")).unwrap(),
             b"version one"
         );
+        let updated_receipt = Receipt {
+            id: 3,
+            outcome: Outcome::ControllerPublished {
+                bytes: 11,
+                publication: Publication::Durable,
+            },
+        };
+        assert_eq!(running.host.last_receipt(), Some(updated_receipt));
         let files = destination.files();
         assert_eq!(files.len(), 3);
         assert!(files.values().any(|bytes| bytes == b"version two"));
@@ -1016,7 +1034,41 @@ fn idle_rounds_preserve_receipts_before_delivering_a_later_source_change() {
         );
         running.input_live(&cx);
         running.retire();
+        assert_eq!(running.host.last_receipt(), Some(updated_receipt));
         assert!(running.host.status().cleanup_complete && running.client.status().cleanup_complete);
+    });
+}
+
+#[test]
+fn upload_job_retains_the_original_host_quota_refusal_after_cleanup() {
+    runtime().block_on(async {
+        let cx = Cx::current().unwrap();
+        let source = Directory::new();
+        let destination = Directory::new();
+        // This ordinary source fits the source job; the receiver allows only 8 MiB.
+        fs::File::create(source.0.join("over-limit"))
+            .unwrap()
+            .set_len(8 * 1024 * 1024 + 1)
+            .unwrap();
+        let mut running = Running::upload(&cx, &source.0, &destination.0, 41, true, true).await;
+        let until = clock(&cx) + 5_000_000;
+        while running.host.status().failure.is_none() {
+            assert!(
+                clock(&cx) < until,
+                "host quota refusal never reached the source"
+            );
+            let _ = running.step(&cx).await;
+        }
+        let refused = Receipt {
+            id: 1,
+            outcome: Outcome::HostRefused(fr_wire::files::Reason::Resource),
+        };
+        assert_eq!(running.host.last_receipt(), Some(refused));
+        assert_eq!(running.host.status().confirmed_publications, 0);
+        running.retire();
+        assert_eq!(running.host.last_receipt(), Some(refused));
+        assert!(destination.files().is_empty());
+        running.input_live(&cx);
     });
 }
 

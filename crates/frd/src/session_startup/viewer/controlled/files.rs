@@ -489,8 +489,16 @@ impl ControlledViewer {
     pub fn file_progress(&self) -> Option<Progress> {
         self.files.upload.sender.as_ref().and_then(Sender::progress)
     }
+    /// Current upload outcome, or the standing job's last receipt between files.
     pub fn file_result(&self) -> Option<Receipt> {
-        self.files.upload.sender.as_ref().and_then(Sender::result)
+        let upload = &self.files.upload;
+        let sender = upload.sender.as_ref()?;
+        if sender.progress().is_none()
+            && let Some(job) = &upload.sync_send
+        {
+            return job.last_receipt();
+        }
+        sender.result()
     }
     /// Compatibility summary: the upload failure, or a download-only failure.
     /// Native direction-specific status uses the corresponding accessor below.

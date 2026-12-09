@@ -116,6 +116,18 @@ async fn settled(
             statuses(state)
         );
         drive(state, c, h, n, t).await;
+        // A previous file's receipt must never describe an active successor.
+        for (current, result) in [
+            (state.viewer.file_progress(), state.viewer.file_result()),
+            (
+                state.host.file_send_progress(),
+                state.host.file_send_result(),
+            ),
+        ] {
+            if let (Some(current), Some(result)) = (current, result) {
+                assert_eq!(current.id, result.id);
+            }
+        }
         let mut ready = state.viewer.pending_actions() == 0;
         for (direction, pair) in statuses(state).into_iter().enumerate() {
             let (publications, rounds) = expected[direction];
@@ -231,6 +243,8 @@ fn opposite_standing_jobs_keep_receipts_and_never_replay_destination_edits() {
                         }
                     );
 
+                    let final_upload = state.viewer.file_result();
+                    let final_download = state.host.file_send_result();
                     // Two further source scans must retain the original version
                     // ledgers while both destination directories differ locally.
                     let rounds = statuses(&state).map(|pair| pair[0].unwrap().rounds_settled + 2);
@@ -276,6 +290,8 @@ fn opposite_standing_jobs_keep_receipts_and_never_replay_destination_edits() {
                     }
                     assert_eq!(receive.status().results, received);
                     assert_eq!(receive.status().cleanup, Some(Ok(())));
+                    assert_eq!(state.viewer.file_result(), final_upload);
+                    assert_eq!(state.host.file_send_result(), final_download);
                     assert!(state.viewer.file_cleanup_finished());
                 },
                 driver,

@@ -6,7 +6,7 @@ use super::{
     state, state_deadline,
 };
 use crate::{
-    sender::{Outcome, Sender, SourceScope, batch},
+    sender::{Outcome, Receipt, Sender, SourceScope, batch},
     session::{Authority, Permission},
     sync::SyncError,
 };
@@ -119,6 +119,7 @@ pub struct HostJob {
     next_scan: u64,
     budget: JobBudget,
     reported: usize,
+    last_receipt: Option<Receipt>,
     recorded_ledger: bool,
     cleanup: Option<Result<(), LiveError>>,
 }
@@ -212,12 +213,18 @@ impl HostJob {
             next_scan: now,
             budget: JobBudget::default(),
             reported: 0,
+            last_receipt: None,
             recorded_ledger: false,
             cleanup: None,
         })
     }
     pub const fn status(&self) -> JobStatus {
         self.status
+    }
+
+    /// Last transfer outcome recorded by this source job, across scans and cleanup.
+    pub const fn last_receipt(&self) -> Option<Receipt> {
+        self.last_receipt
     }
 
     /// Fence scanning and sending before cleanup. This never revokes input.
@@ -833,6 +840,7 @@ impl HostJob {
                     .checked_add(bytes)
                     .ok_or(LiveError::Resource)?;
             }
+            self.last_receipt = Some(receipt);
         }
         self.reported = report.receipts().len();
         if report.complete && !self.recorded_ledger {
