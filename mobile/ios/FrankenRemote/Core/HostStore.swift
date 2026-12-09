@@ -106,6 +106,29 @@ struct MachineLink: Equatable {
     }
 }
 
+/// The picker consumes one exact review before starting a fresh view. An old
+/// button cannot accept a new paste, URL or scan that replaced its review.
+struct MachineLinkReview {
+    struct Item: Identifiable {
+        let id = UUID()
+        let link: MachineLink
+        let scanned: Bool
+    }
+
+    private(set) var current: Item?
+
+    mutating func show(_ link: MachineLink?, scanned: Bool = false) {
+        current = link.map { Item(link: $0, scanned: scanned) }
+    }
+
+    @discardableResult
+    mutating func take(_ id: UUID) -> Item? {
+        guard let item = current, item.id == id else { return nil }
+        current = nil
+        return item
+    }
+}
+
 /// A connection can use a freshly advertised endpoint before that endpoint
 /// becomes the saved machine. Keep the original row for the eventual write.
 struct MachineSetup: Equatable {
@@ -135,6 +158,9 @@ struct MachineSetup: Equatable {
 struct MachineAddressInput {
     let name: String
     let port: UInt16?
+    /// Pasted routes belong to the reviewed setup handshake, including any
+    /// second family. Manual entries and name/port bookmarks use ordinary Save.
+    let routedLink: MachineLink?
     let portFromLink: Bool
     let portFromName: Bool
     let linkAddress: String?
@@ -144,6 +170,7 @@ struct MachineAddressInput {
     init(_ text: String, portField: String, addressField: String = "") {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let link = MachineLink(text: trimmed)
+        routedLink = link?.address == nil ? nil : link
         name = link?.name ?? HostStore.normalize(trimmed)
         portFromLink = link != nil
         var authority = trimmed.lowercased()[...]

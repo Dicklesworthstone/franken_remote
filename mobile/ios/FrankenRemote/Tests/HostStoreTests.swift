@@ -117,6 +117,70 @@ final class HostStoreTests: XCTestCase {
         XCTAssertEqual(s.problem(with: malformed.name), .notTailnetName)
     }
 
+    @MainActor
+    func testPastedRoutesRemainDistinctInReviewAndOnlyTheRespondingAddressIsSaved() throws {
+        let s = store()
+        let v6 = "fd7a:115c:a1e0::cafe"
+        let v4 = "100.65.1.2"
+        let text = "fr://mac.tailtest.ts.net:18443?via="+v6+"&alternate="+v4
+        let input = MachineAddressInput("  "+text+"\n", portField: "8443", addressField: "old draft")
+        let link = try XCTUnwrap(input.routedLink)
+        XCTAssertEqual(link.routes, [v6, v4])
+        XCTAssertEqual(link.routes.map { MachineLinkRoutes.label(for: $0) },
+                       ["Tailscale IPv6 address", "Tailscale IPv4 address"])
+        XCTAssertNil(MachineAddressInput(link.name, portField: "8443", addressField: v6).routedLink)
+        XCTAssertNil(MachineAddressInput("fr://"+link.name+":8444", portField: "8443").routedLink)
+        XCTAssertNil(MachineAddressInput(text+"&control=1", portField: "8443").routedLink)
+
+        var review = MachineLinkReview()
+        review.show(link)
+        let cancelled = try XCTUnwrap(review.current)
+        review.take(cancelled.id)
+        XCTAssertNil(review.take(cancelled.id))
+        XCTAssertTrue(s.hosts.isEmpty)
+        review.show(link)
+        let replaced = try XCTUnwrap(review.current)
+        review.show(link)
+        XCTAssertNil(review.take(replaced.id), "a stale button cannot accept even an identical new paste")
+        let current = try XCTUnwrap(review.current)
+        let accepted = try XCTUnwrap(review.take(current.id))
+        XCTAssertNil(review.current)
+        XCTAssertFalse(accepted.scanned)
+        let setup = try XCTUnwrap(s.prepareSetup(accepted.link))
+        XCTAssertEqual(setup.alternateRoutePin, "fr-pin-v1 "+link.name+" "+v4+" "+v6)
+        XCTAssertFalse(s.finishSetup(setup, verifiedPin: try XCTUnwrap(setup.alternateRoutePin)))
+        XCTAssertTrue(store().hosts.isEmpty)
+        let observed = "fr-pin-v1 "+link.name+" "+v4
+        XCTAssertTrue(s.finishSetup(setup, verifiedPin: observed))
+        XCTAssertEqual(store().hosts.first?.linkAddress, v4)
+        XCTAssertEqual(store().hosts.first?.port, 18443)
+        XCTAssertEqual(store().hosts.first?.pin, observed)
+    }
+
+    func testPastedRoutesRespectAnExistingPinUntilVerificationAtTheNewPort() throws {
+        let s = store()
+        let name = "studio.tailtest.ts.net"
+        let v4 = "100.65.1.2"
+        let offeredV6 = "fd7a:115c:a1e0::cafe"
+        let original = try XCTUnwrap(s.add(name, port: 8443, nickname: "Work"))
+        let savedPin = "fr-pin-v1 "+name+" "+v4+" fd7a:115c:a1e0::1"
+        s.recordPin(savedPin, for: original.id)
+        let before = s.hosts
+        let text = "fr://"+name+":18443?via="+offeredV6+"&alternate="+v4
+        let link = try XCTUnwrap(MachineAddressInput(text, portField: "9443").routedLink)
+        let setup = try XCTUnwrap(s.prepareSetup(link))
+        XCTAssertNil(setup.alternateRoutePin)
+        XCTAssertEqual(setup.host.linkAddress, v4)
+        XCTAssertFalse(s.finishSetup(setup, verifiedPin: "fr-pin-v1 "+name+" "+offeredV6))
+        XCTAssertEqual(store().hosts, before)
+        XCTAssertTrue(s.finishSetup(setup, verifiedPin: "fr-pin-v1 "+name+" "+v4))
+        let reached = try XCTUnwrap(store().hosts.first)
+        XCTAssertEqual(reached.id, original.id)
+        XCTAssertEqual(reached.nickname, "Work")
+        XCTAssertEqual(reached.pin, savedPin)
+        XCTAssertEqual(reached.port, 18443)
+    }
+
     func testManualEntryKeepsThePortAndSeparateListeningAddress() {
         let input = MachineAddressInput("HTTPS://Mac.tailtest.ts.net.:8444/", portField: "8443",
                                         addressField: " FD7A:115C:A1E0::CAFE ")

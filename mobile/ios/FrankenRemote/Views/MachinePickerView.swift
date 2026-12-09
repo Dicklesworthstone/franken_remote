@@ -18,8 +18,8 @@ struct MachinePickerView: View {
     @State private var confirmReceiving = false
     @State private var receiveHost: SavedHost?
     @State private var receiveMachine: DirectoryMachine?
-    @State private var pendingLink: MachineLink?
-    @State private var pendingLinkWasScanned = false
+    @State private var reviewState = MachineLinkReview()
+    @AccessibilityFocusState private var reviewFocused: Bool
     @State private var linkError: String?
 
     var body: some View {
@@ -130,8 +130,10 @@ struct MachinePickerView: View {
                     .accessibilityLabel("Settings")
                 }
             }
-            .sheet(item: $editing) { target in
-                HostEditor(target: target)
+            .sheet(item: $editing, onDismiss: {
+                if reviewState.current != nil { reviewFocused = true }
+            }) { target in
+                HostEditor(target: target, reviewLink: { review($0) })
                     .environmentObject(store)
                     .environmentObject(settings)
             }
@@ -171,7 +173,7 @@ struct MachinePickerView: View {
                 Text("Once you take control, this host can send selected files into FrankenRemote on this device: up to 256 MiB per file and 1 GiB for this session. Existing files are kept. Nothing opens automatically. This permission ends with the original connection; a reconnect needs a new choice.")
             }
             .overlay {
-                if store.hosts.isEmpty && !model.hasDirectoryMachines && pendingLink == nil && linkError == nil &&
+                if store.hosts.isEmpty && !model.hasDirectoryMachines && reviewState.current == nil && linkError == nil &&
                     model.startError == nil && model.reconnectOffer == nil && model.starting == nil {
                     ContentUnavailableView {
                         Label("No machines yet", systemImage: "desktopcomputer")
@@ -198,27 +200,29 @@ struct MachinePickerView: View {
 
     @ViewBuilder
     private var linkReview: some View {
-        if let link = pendingLink {
+        if let item = reviewState.current {
+            let link = item.link
             let saved = store.savedHost(for: link)
             Section {
-                Text(verbatim: link.name).textSelection(.enabled)
+                Text(verbatim: link.name)
+                    .textSelection(.enabled)
+                    .accessibilityFocused($reviewFocused)
+                    .onAppear { reviewFocused = true }
                 DisclosureGroup("Connection details") {
                     LabeledContent("Port", value: String(link.port))
-                    ForEach(link.routes, id: \.self) { address in
-                        LabeledContent("Tailscale address", value: address)
-                    }
+                    MachineLinkRoutes(link: link)
                 }
                 if let saved, link.address != nil, !link.routes.contains(where: saved.permitsRoute) {
                     Text("This address conflicts with the saved machine. Check the address in Edit machine.")
                 } else {
                     Button(saved == nil ? "Save and view only" : "View only") {
-                        let scanned = pendingLinkWasScanned
-                        dismissLink()
-                        model.connectSetup(link, scanned: scanned, windowPixels: pictureWindow.pixels)
+                        guard scenePhase == .active, model.online,
+                              let accepted = reviewState.take(item.id) else { return }
+                        model.connectSetup(accepted.link, scanned: accepted.scanned, windowPixels: pictureWindow.pixels)
                     }
                     .disabled(!model.online)
                 }
-                Button("Dismiss", role: .cancel) { dismissLink() }
+                Button("Dismiss", role: .cancel) { _ = reviewState.take(item.id) }
             } header: {
                 Text("Review machine")
             }
@@ -244,14 +248,12 @@ struct MachinePickerView: View {
         guard model.session == nil, model.starting == nil else { return }
         scannedLink = nil
         showScanner = false
-        pendingLink = link
-        pendingLinkWasScanned = scanned
+        reviewState.show(link, scanned: scanned)
         linkError = link == nil ? "This link needs a full MagicDNS machine name and an optional service port." : nil
     }
 
     private func dismissLink() {
-        pendingLink = nil
-        pendingLinkWasScanned = false
+        reviewState.show(nil)
         linkError = nil
     }
 
@@ -468,6 +470,22 @@ private struct HostRow: View {
 }
 
 /// Add or edit a machine.
+/// Each address has a distinct spoken label in the editor and in the review.
+struct MachineLinkRoutes: View {
+    let link: MachineLink
+
+    static func label(for address: String) -> String {
+        address.contains(":") ? "Tailscale IPv6 address" : "Tailscale IPv4 address"
+    }
+
+    var body: some View {
+        ForEach(link.routes, id: \.self) { route in
+            LabeledContent(Self.label(for: route)) { Text(verbatim: route) }
+                .accessibilityElement(children: .combine)
+        }
+    }
+}
+
 struct HostEditor: View {
     enum Target: Identifiable {
         case add
@@ -481,6 +499,7 @@ struct HostEditor: View {
     }
 
     let target: Target
+    let reviewLink: (MachineLink) -> Void
     @EnvironmentObject private var store: HostStore
     @EnvironmentObject private var settings: AppSettings
     @Environment(\.dismiss) private var dismiss
@@ -500,6 +519,7 @@ struct HostEditor: View {
     private var problem: HostNameProblem? { store.problem(with: address.name, excluding: existing?.id) }
     private var routeConflicts: Bool {
         guard let host = existing, host.name == address.name, let route = address.linkAddress else { return false }
+        if let link = address.routedLink { return !link.routes.contains(where: host.permitsRoute) }
         return !host.permitsRoute(route)
     }
 
@@ -515,18 +535,16 @@ struct HostEditor: View {
                 } header: {
                     Text("MagicDNS name or machine link")
                 } footer: {
-                    switch problem {
-                    case .some(.notTailnetName) where !name.isEmpty:
-                        Text("Enter a full MagicDNS name or paste a machine link from FrankenRemote.")
-                            .foregroundStyle(.orange)
-                    case .some(.duplicate):
-                        Text("This machine is already saved.").foregroundStyle(.orange)
-                    default:
-                        Text("FrankenRemote checks the machine's certificate for exactly this name.")
+                    if address.routedLink != nil {
+                        Text("Review the advertised addresses, then choose whether to open a view-only connection. The machine is saved after viewing begins.")
+                    } else {
+                        nameHelp
                     }
                 }
-                Section("Label (optional)") {
-                    TextField("Studio Mac", text: $nickname)
+                if address.routedLink == nil {
+                    Section("Label (optional)") {
+                        TextField("Studio Mac", text: $nickname)
+                    }
                 }
                 Section {
                     DisclosureGroup("Connection details", isExpanded: $showConnectionDetails) {
@@ -541,8 +559,8 @@ struct HostEditor: View {
                             TextField("8443", text: $port).keyboardType(.numberPad)
                         }
                         Text("Tailscale address (optional)").font(.caption).foregroundStyle(.secondary)
-                        if address.addressFromLink, let route = address.linkAddress {
-                            LabeledContent("Address from link", value: route)
+                        if let link = address.routedLink {
+                            MachineLinkRoutes(link: link)
                         } else {
                             TextField("Tailscale IPv4 or IPv6 address", text: $route)
                                 .textInputAutocapitalization(.never)
@@ -561,7 +579,7 @@ struct HostEditor: View {
                         }
                     }
                 }
-                if let host = existing, host.pin != nil {
+                if address.routedLink == nil, let host = existing, host.pin != nil {
                     Section {
                         Button("Forget the saved address pin", role: .destructive) {
                             store.forgetPin(host.id)
@@ -577,7 +595,15 @@ struct HostEditor: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") { save() }.disabled(problem != nil || address.port == nil || address.invalidAddress || routeConflicts)
+                    if let link = address.routedLink {
+                        Button("Review machine") {
+                            reviewLink(link)
+                            dismiss()
+                        }
+                        .accessibilityHint("Shows the machine and its connection details before opening a view.")
+                    } else {
+                        Button("Save") { save() }.disabled(problem != nil || address.port == nil || address.invalidAddress || routeConflicts)
+                    }
                 }
             }
             .onAppear(perform: load)
@@ -589,6 +615,19 @@ struct HostEditor: View {
                     route = ""
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private var nameHelp: some View {
+        switch problem {
+        case .some(.notTailnetName) where !name.isEmpty:
+            Text("Enter a full MagicDNS name or paste a machine link from FrankenRemote.")
+                .foregroundStyle(.orange)
+        case .some(.duplicate):
+            Text("This machine is already saved.").foregroundStyle(.orange)
+        default:
+            Text("FrankenRemote checks the machine's certificate for exactly this name.")
         }
     }
 
@@ -607,7 +646,7 @@ struct HostEditor: View {
 
     private func save() {
         let endpoint = address
-        guard problem == nil, !endpoint.invalidAddress, !routeConflicts, let port = endpoint.port else { return }
+        guard endpoint.routedLink == nil, problem == nil, !endpoint.invalidAddress, !routeConflicts, let port = endpoint.port else { return }
         let label = nickname.trimmingCharacters(in: .whitespaces)
         if var host = existing {
             host.name = endpoint.name

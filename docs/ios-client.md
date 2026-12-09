@@ -74,8 +74,13 @@ FrankenRemote tries the link’s port and address and saves them when viewing
 begins. A failed connection leaves any existing entry intact.
 Opening a link during a connection leaves the current session in place.
 If a terminal or messaging app displays the link as plain text, copy the output
-of `fr hosts link ALIAS` into **Add a machine**. The form shows the port from
-the link and **Save** adds it to Machines for later use.
+of `fr hosts link ALIAS` into **Add a machine**. When the link includes a
+Tailscale address, tap **Review machine**. **Connection details** shows the
+advertised port and each IPv4 or IPv6 address. Tap **Save and view only** or
+**View only** to try the permitted routes, or **Dismiss** to leave Machines
+unchanged. When the host advertises both families, the authenticated connection
+chooses the address that is saved. For a name and port without a routed link,
+**Save** creates or updates a bookmark for later use.
 
 **Scanning a Mac’s setup code.** The Mac displays the animation when its host
 is ready. On the phone, tap **Scan setup code**, allow camera access and point

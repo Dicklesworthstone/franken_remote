@@ -42,6 +42,35 @@ final class SessionInterruptionTests: XCTestCase {
     }
 
     @MainActor
+    func testReviewingAPastedDualRouteStartsANewViewOnlySetupWithBothFamilies() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+        let store = HostStore(defaults: defaults, isValidName: { _ in true })
+        let settings = AppSettings(defaults: defaults)
+        settings.controlOnConnect = true
+        let model = AppModel(store: store, settings: settings, monitor: nil)
+        model.scenePhaseChanged(.active)
+        defer { model.disconnect() }
+
+        let text = "fr://studio.tailtest.ts.net:18443?via=fd7a:115c:a1e0::cafe&alternate=100.64.0.9"
+        let pasted = try XCTUnwrap(MachineAddressInput(text, portField: "8443").routedLink)
+        var review = MachineLinkReview()
+        review.show(pasted)
+        XCTAssertNil(model.session)
+        let item = try XCTUnwrap(review.current)
+        let accepted = try XCTUnwrap(review.take(item.id))
+        model.connectSetup(accepted.link, scanned: accepted.scanned)
+        let session = try XCTUnwrap(model.session)
+        XCTAssertEqual(session.host.port, 18443)
+        XCTAssertEqual(session.setup?.alternateRoutePin,
+                       "fr-pin-v1 studio.tailtest.ts.net 100.64.0.9 fd7a:115c:a1e0::cafe")
+        XCTAssertFalse(session.controlCapable)
+        XCTAssertFalse(session.wantsControl)
+        XCTAssertFalse(session.clipboardRequested)
+        XCTAssertFalse(session.receivesFiles)
+        XCTAssertTrue(store.hosts.isEmpty)
+    }
+
+    @MainActor
     func testPendingReceiveHandoffRequiresAnOnlineGestureAndKeepsOriginalDestination() throws {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
         let store = HostStore(defaults: defaults, isValidName: { _ in true })
