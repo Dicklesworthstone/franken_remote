@@ -29,7 +29,7 @@ falls back to a browser-disabled host. Hosting remains explicitly enabled with
 
 The lower-level two-command build remains available:
 
-Build the browser package with the repository's pinned nightly (`nightly-2026-08-31`) and the matching `wasm-bindgen` generator (`0.2.128`). The existing `scripts/build-web.cjs` recipe generates the self-hosted bundle. Its `fr_web.js` and `fr_web_bg.wasm` must come from the same build. The connection ABI is **8**; the local media-probe ABI remains **1**.
+Build the browser package with the repository's pinned nightly (`nightly-2026-08-31`) and the matching `wasm-bindgen` generator (`0.2.128`). The existing `scripts/build-web.cjs` recipe generates the self-hosted bundle. Its `fr_web.js` and `fr_web_bg.wasm` must come from the same build. The connection ABI is **10**. The local media-probe ABI is **1**.
 
 Use a new output directory; the build recipe preserves existing bundles. It builds the actual WASM module and runs the generated-WASM integration suites:
 
@@ -38,7 +38,7 @@ node scripts/build-web.cjs /absolute/new/browser-bundle
 FR_WEB_ASSET_DIR=/absolute/new/browser-bundle cargo build --locked -p frd
 ```
 
-The second command embeds the generated pair. A build without the pair refuses `--browser-port` before listening or capturing. Older connection-ABI-1 through ABI-7 packages are refused by the browser loader before bootstrap; build a matching ABI-8 pair for this shell.
+The second command embeds the generated pair. A build without the pair refuses `--browser-port` before listening or capturing. Build a matching ABI-10 pair for this shell. The loader rejects incompatible packages before bootstrap.
 
 Install the existing capture worker, logind monitor and observation indicator beside `frd`, or name their absolute paths. The Linux native build needs the existing `linux-displays`, `linux-session-monitor` and `linux-input` platform features. The installed Tailscale daemon must have HTTPS certificate issuance available, and the TCP port must be permitted by the configured ingress helper or protected directly with the required host capability.
 
@@ -269,7 +269,7 @@ HTTPS uses the existing verified, atomically rotated certificate owner, with a s
 
 The existing exact-Origin, Host/SNI, Fetch Metadata and bounded HTTP/WebSocket checks remain in front of application authentication. A navigation GET serves static content. A verified same-origin POST can issue a one-use bootstrap nonce, and the control socket must consume it in its bounded first application message. The video socket additionally needs its one-use role ticket and a live admission matching the control socket's complete authenticated peer identity. Matching only an IP address or a session label is insufficient.
 
-The active desktop keeps the original observation owner, selected catalog/source, negotiated decoder binding and worker retirement receipt. Browser visibility/lifecycle invalidation closes that session. Locking, leaving or suspending the selected login, losing the observation indicator, a saved-policy revision, credential failure, or local Stop sharing also ends the run/session through the same original authority. A closed original session is not silently reconnected.
+The active desktop keeps the original observation owner, selected catalog/source, negotiated decoder binding and worker retirement receipt. Browser visibility/lifecycle invalidation closes that session. Locking, leaving or suspending the selected login, losing the observation indicator, a saved-policy revision, credential failure, or local Stop sharing also ends the run/session through the same original authority. A received host refusal ends automatic recovery. If the transport disappears without a close frame, the browser can only observe the interruption. Any new connection must pass all host checks again.
 
 The browser independently enforces the confirmed host observation deadline
 through conservative clock correlation. Sending a challenge response is not
@@ -312,6 +312,28 @@ cannot clear a replacement connection's display.
 The negotiated `browser-video-wss` version 1 capability defines this layout. The video lane admits canonical records no larger than 64 KiB. Its outstanding budget is at most 2 MiB and four pictures. Before the first fragment, the host charges the entire access unit plus the shared bounded bookkeeping reserve; the charge is `3 * encoded_bytes + 4096`, limiting a single encoded access unit to 697,685 bytes. The charge covers the overlapping compressed copies during receive, WASM conversion and WebCodecs submission.
 
 The Rust receiver uses the existing shared `ReceivePipeline` and the same `BrowserSessionCore` HEVC pipeline. It retains each picture's full reservation while reassembly, queued data, decoder callbacks or native frames still own resources. Cumulative credit returns follow actual resource release. Socket writability and a low outbound `bufferedAmount` do not grant the host receive credit.
+
+## Reconnecting after a network interruption
+
+After the browser has shown a current desktop, an abnormal close of its control
+or video WebSocket can start automatic reconnection. The page shows **Waiting
+to reconnect…**. Choose **Cancel reconnect** while waiting or **Disconnect**
+during a new attempt to stop it. Hiding or leaving the page also cancels it.
+
+Each attempt waits for the old sockets, decoder, audio graph and canvas to
+finish cleanup. While the browser reports that it is offline, it waits within
+the same deadline without spending an attempt. It then requests a new bootstrap and view-only session with
+the original video size. A host that requires local approval prompts again.
+A host with multiple displays offers a fresh choice. Playback audio stays off
+until you explicitly connect with audio again.
+
+The browser allows five attempts within 60 seconds of the first confirmed
+interruption. Backoff starts at 250 ms and doubles up to two seconds. An
+explicitly busy host can be retried during that period. Ten seconds of
+continuous fresh viewing restores the retry budget. A brief connection,
+an authorization refusal, or a socket error without a confirmed abnormal
+close cannot start a new budget. When attempts run out or the episode times
+out, choose **Connect** to start again.
 
 ## Recovering an established video stream
 
@@ -363,21 +385,19 @@ hosting, and HTTP/3 WebTransport are not provided by this profile. Requested
 incompatible host flags receive explicit refusals before startup. Other host
 operating systems are refused by the browser entry point.
 
-The current ABI-8 shell adds negotiated video sizing while retaining the host
-playback integration. All **159 source/loader tests pass under actual Node**,
+The ABI-8 sizing and playback release passed **159 source/loader tests under Node**,
 including 20 playback cases, six audio-transport cases and six new picture/DOM
 cases. Eight new audio wire tests pass in an exact-source component build with
 the pinned compiler. Hosted checks compiled the native fr-web library on the
 audio integration; a host test-fixture lifetime error found there is corrected.
 All 47 wire library tests and five display-selection integration tests pass
 with the pinned compiler in the component harness. The actual locked Cargo
-fr-web wasm32 check and workspace formatting pass. Full native host rerun and
-generated-WASM execution remain pending. Native handles in component fixtures
+fr-web wasm32 check and workspace formatting pass. The ABI-8 release package passed 279 generated-WASM/browser tests. Native handles in component fixtures
 are simulated; these results do not establish live video or audio output. See
 [current integration evidence](../IMPLEMENTATION_STATUS.md) for the exact
 verification scope.
 
-The last compiled release-WASM qualification on 2026-11-28 used the exact
+The earlier compiled release-WASM qualification on 2026-11-28 used the exact
 pinned package and matching generated glue and passed **166 package tests**,
 including desktop handshake, real HEVC admission,
 delayed decode/presentation, original resource credit, local approval,

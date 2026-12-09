@@ -26,7 +26,7 @@ before(async () => {
     const exports = await bindings.default({ module_or_path: bytes });
     assert.ok(exports.memory instanceof WebAssembly.Memory);
     assert.equal(typeof exports.browseradapter_new, "function");
-    assert.equal(bindings.browserAbiVersion(), 9);
+    assert.equal(bindings.browserAbiVersion(), 10);
     assert.equal(bindings.maxBootstrapBytes(), 4096);
     assert.equal(bindings.maxControlRecordBytes(), 65536);
 });

@@ -2,7 +2,7 @@
 // Load the self-hosted Rust protocol owner. No protocol/session implementation
 // lives here: this boundary only initializes the matching generated WASM pair.
 (function (global) {
-    const ABI_VERSION = 9;
+    const ABI_VERSION = 10;
     const MAX_PENDING_ADAPTERS = 16;
     let readyModule = null;
     let pendingLoad = null;
@@ -33,6 +33,9 @@
         }
         if (typeof module.browserAbiVersion !== "function"
             || module.browserAbiVersion() !== ABI_VERSION
+            || typeof module.BrowserReconnect !== "function"
+            || ["viewing", "unverified", "loss", "poll", "serial", "retries", "cancel", "free"].some((name) =>
+                typeof module.BrowserReconnect.prototype[name] !== "function")
             || typeof module.BrowserAdapter !== "function"
             || typeof module.BrowserAdapter.prototype.selectDisplay !== "function"
             || typeof module.BrowserAdapter.prototype.requestPicture !== "function"
@@ -75,6 +78,7 @@
         }
         return {
             core: new loaded.module.BrowserAdapter(),
+            createReconnect: () => new loaded.module.BrowserReconnect(),
             maxBootstrapBytes: loaded.maxBootstrapBytes,
             maxControlRecordBytes: loaded.maxControlRecordBytes,
             maxVideoRecordBytes: loaded.maxVideoRecordBytes,

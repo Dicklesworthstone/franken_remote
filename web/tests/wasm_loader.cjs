@@ -55,6 +55,10 @@ function fixture(options = {}) {
                     stopAudio() {}
                     audioDisposed() {}
                 },
+                BrowserReconnect: class {
+                    viewing() {} unverified() {} loss() {} poll() {}
+                    serial() {} retries() {} cancel() {} free() {}
+                },
                 BrowserMediaAdapter: class {
                     constructor(frames, bytes) {
                         this.frames = frames; this.bytes = bytes;
@@ -65,12 +69,13 @@ function fixture(options = {}) {
                     free() { this.freed++; assert.equal(this.freed, 1); }
                 },
                 browserMediaAbiVersion: () => options.mediaAbi === undefined ? 1 : options.mediaAbi,
-                browserAbiVersion: () => options.abi === undefined ? 9 : options.abi,
+                browserAbiVersion: () => options.abi === undefined ? 10 : options.abi,
                 maxBootstrapBytes: () => options.bootstrapLimit === undefined ? 4096 : options.bootstrapLimit,
                 maxControlRecordBytes: () => options.controlLimit === undefined ? 65536 : options.controlLimit,
                 maxVideoRecordBytes: () => options.videoLimit === undefined ? 65536 : options.videoLimit,
                 maxAudioRecordBytes: () => options.audioLimit === undefined ? 2048 : options.audioLimit,
             };
+            if (options.missingReconnectMethod) delete exports.BrowserReconnect.prototype[options.missingReconnectMethod];
             if (options.missingAudioMethod) delete exports.BrowserAdapter.prototype[options.missingAudioMethod];
             if (options.missingDisplaySelection) delete exports.BrowserAdapter.prototype.selectDisplay;
             if (options.missingPictureRequest) delete exports.BrowserAdapter.prototype.requestPicture;
@@ -226,7 +231,7 @@ test("cached ABI2 packages refuse before constructing a display-selection adapte
     assert.equal(f.imports.length, 1);
 });
 
-test("an ABI9 package missing the required display-selection export refuses before adapter allocation", async () => {
+test("a current package missing the required display-selection export refuses before adapter allocation", async () => {
     const f = fixture({ missingDisplaySelection: true });
     await assert.rejects(f.api.createAdapter(), { code: "browser_client_version_mismatch" });
     assert.equal(f.adapters.length, 0);
@@ -321,7 +326,7 @@ test("cached media creation checks cancellation before allocation and refuses in
     assert.equal(wrong.media.length, 0);
 });
 
-test("cached ABI3 or incomplete ABI9 cursor packages refuse before adapter allocation", async () => {
+test("cached ABI3 or incomplete current cursor packages refuse before adapter allocation", async () => {
     for (const options of [{ abi: 3 }, { missingCursor: true }, { controlLimit: 4096 }]) {
         const f = fixture(options);
         await assert.rejects(f.api.createAdapter(), { code: "browser_client_version_mismatch" });
@@ -345,7 +350,7 @@ test("cached ABI5 and missing presentation checks refuse before allocating an ob
 });
 
 
-test("ABI9 requires every audio ownership export before adapter allocation", async () => {
+test("the current ABI requires every audio ownership export before adapter allocation", async () => {
     for (const method of ["requestAudio","audioSnapshot","takeAudioAttach","receiveAudio","takeAudioControl","audioControlQueued","takeAudioConfiguration","audioConfigured","takeAudioPacket","audioCanPlay","audioReleased","stopAudio","audioDisposed"]) {
         const f = fixture({ missingAudioMethod: method });
         await assert.rejects(f.api.createAdapter(), { code: "browser_client_version_mismatch" });
@@ -373,4 +378,24 @@ test("cached ABI8 lacks the source sample timeline for browser playback", async 
     const f = fixture({ abi: 8 });
     await assert.rejects(f.api.createAdapter(), { code: "browser_client_version_mismatch" });
     assert.equal(f.adapters.length, 0);
+});
+
+test("fresh attempt bindings create independent reconnect owners from the same generated package", async () => {
+    await assert.rejects(fixture({ abi: 9 }).api.createAdapter(), { code: "browser_client_version_mismatch" });
+    const f = fixture();
+    const binding = await f.api.createAdapter();
+    const intent = binding.createReconnect();
+    binding.core.free();
+    assert.equal(typeof intent.poll, "function");
+    const second = await f.api.createAdapter();
+    const other = second.createReconnect();
+    assert.notEqual(intent, other);
+    other.free();
+    intent.cancel();
+    intent.free();
+    second.core.free();
+    for (const name of ["viewing", "unverified", "loss", "poll", "serial", "retries", "cancel", "free"]) {
+        await assert.rejects(fixture({ missingReconnectMethod: name }).api.createAdapter(),
+            { code: "browser_client_version_mismatch" });
+    }
 });

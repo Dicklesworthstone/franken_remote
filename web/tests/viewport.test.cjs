@@ -364,7 +364,7 @@ test("Production application wires view controls to the original observer and fu
     assert.equal(button("btn-pixels").disabled, true);
     f.event(button("btn-connect"), "click"); await turn();
     assert.deepEqual(calls.find((call) => call[0] === "connect"), ["connect", "observer"]);
-    client.callbacks.onState({ state_label: "viewing", view_fresh: true }, {});
+    client.callbacks.onState({ state_label: "viewing", view_fresh: true }, { createReconnect: () => null });
     assert.equal(button("btn-pixels").disabled, false);
     assert.equal(button("btn-request-control").disabled, true);
     f.event(button("btn-pixels"), "click");

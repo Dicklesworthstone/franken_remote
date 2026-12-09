@@ -28,6 +28,7 @@ mod desktop;
 pub mod hevc;
 pub mod media_adapter;
 pub mod protocol;
+pub mod reconnect;
 pub mod session;
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]

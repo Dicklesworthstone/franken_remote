@@ -38,7 +38,8 @@
     let connectionAttempt = null;
     let displayProjection = null;
     let client = null;
-    let connecting = false;
+    // One explicit Connect owns all of its fresh, observation-only attempts.
+    let connectionIntent = null;
     let viewing = false;
     const viewport = new global.FrankenCursor.Viewport(elCanvas, (state) => {
         viewState = state;
@@ -133,17 +134,18 @@
         el.className = "badge " + style;
     }
 
-    function viewerBusy() { return connecting || !!client?.cleanupPending; }
+    function viewerBusy() { return !!connectionIntent || !!client?.cleanupPending; }
 
     function buttons() {
         const occupied = viewerBusy();
         btnConnect.disabled = occupied || !!probe?.busy || !!audioProbe?.busy;
-        wantAudio.disabled = connecting;
-        videoSize.disabled = connecting;
+        wantAudio.disabled = !!connectionIntent;
+        videoSize.disabled = !!connectionIntent;
         btnProbe.disabled = occupied || !probe || probe.busy || !!audioProbe?.busy;
         btnAudioProbe.disabled = occupied || !audioProbe || !!probe?.busy;
         btnDisconnect.disabled = !occupied;
-        btnDisconnect.textContent = !connecting && occupied ? "Retry viewer cleanup" : "Disconnect";
+        btnDisconnect.textContent = !connectionIntent && occupied ? "Retry viewer cleanup"
+            : connectionIntent && !connectionAttempt ? "Cancel reconnect" : "Disconnect";
         // This host profile grants desktop observation only; input authority
         // is never inferred from decoder or transport readiness.
         btnReqControl.disabled = true;
@@ -175,13 +177,13 @@
     function pictureSize(snapshot) {
         picture = snapshot?.picture || null;
         const fitViewport = videoSize.value === "viewport";
-        const requested = snapshot?.requested_picture || connectionAttempt?.picture
+        const requested = snapshot?.requested_picture || connectionIntent?.picture
             || (!fitViewport && selectedPicture());
         videoSizeStatus.textContent = picture
             ? `Video ${picture.width} × ${picture.height} · Full display ${picture.display_width} × ${picture.display_height}`
-            : requested ? `Up to ${requested.width} × ${requested.height} ${connecting ? "requested" : "selected"}.`
+            : requested ? `Up to ${requested.width} × ${requested.height} ${connectionIntent ? "requested" : "selected"}.`
                 : fitViewport ? "Video will fit the desktop viewing area measured at Connect."
-                    : `Native resolution ${connecting ? "requested" : "selected"}.`;
+                    : `Native resolution ${connectionIntent ? "requested" : "selected"}.`;
     }
 
     function viewButtons() {
@@ -255,7 +257,7 @@
         const original = connectionAttempt;
         if (!original) return;
         const labels = {
-            bootstrapping: "Connecting...",
+            bootstrapping: original.serial ? "Reconnecting…" : "Connecting...",
             awaiting_transport: "Connecting secure transport...",
             awaiting_host: "Awaiting session authorization",
             awaiting_approval: "Waiting for approval on the host…",
@@ -277,6 +279,22 @@
             pictureSize(snapshot);
         }
         const nowViewing = snapshot.state_label === "viewing";
+        const intent = original.intent;
+        const confirmed = nowViewing && snapshot.view_fresh === true;
+        if (confirmed && !intent.policy) intent.policy = actions.createReconnect();
+        if (intent.policy) {
+            const now = global.performance.now();
+            const accepted = confirmed ? intent.policy.viewing(original.serial, now)
+                : intent.policy.unverified(original.serial, now);
+            if (!accepted) {
+                recoveryStopped(intent.policy.poll(false, now));
+                return;
+            }
+            if (intent.timer !== null && confirmed && intent.policy.retries() === 0) {
+                global.clearInterval(intent.timer);
+                intent.timer = null;
+            }
+        }
         const layoutChanged = viewing !== nowViewing || pictureChanged;
         viewing = nowViewing;
         if (!previous || previous.state_label !== snapshot.state_label) {
@@ -323,21 +341,17 @@
             setGain = !disabled && state.selected ? changeGain : null;
             if (volume.disabled !== !setGain) volume.disabled = muteAudio.disabled = !setGain;
         },
-        onClosed: (reason) => closeConnection(reason),
-        onRefused: (error) => {
-            closeConnection(error.code, "Refused");
-            showRefusal(error);
-        },
+        onClosed: (reason, lostAtMs) => transportEnded(reason, null, lostAtMs),
+        onRefused: (error) => transportEnded(error.code, error),
     }, { canvas: elCanvas });
 
-    function closeConnection(reason, label) {
+    function retireAttempt(reason, label) {
         const original = connectionAttempt;
         connectionAttempt = null;
         if (original) {
             original.snapshot = null;
             viewport.end(original);
         }
-        connecting = false;
         viewing = false;
         pictureSize();
         setGain = null;
@@ -352,35 +366,100 @@
         buttons();
     }
 
-    btnConnect.addEventListener("click", async () => {
-        if (viewerBusy() || probe?.busy || audioProbe?.busy) return;
+    function closeConnection(reason, label) {
+        const intent = connectionIntent;
+        connectionIntent = null;
+        if (intent) {
+            if (intent.timer !== null) global.clearInterval(intent.timer);
+            if (intent.policy) {
+                intent.policy.cancel();
+                intent.policy.free();
+            }
+        }
+        retireAttempt(reason, label);
+    }
+
+    function recoveryStopped(state) {
+        const label = {
+            expired: "Reconnect timed out",
+            exhausted: "Reconnect attempts exhausted",
+            invalid_clock: "Reconnect stopped after a clock change",
+        }[state];
+        closeConnection("reconnect_stopped", label || "Disconnected");
+    }
+
+    function pollReconnect(intent) {
+        if (connectionIntent !== intent) return;
+        if (document.hidden) { closeConnection("hidden"); return; }
+        // An offline hint can postpone a new request. The fixed deadline and
+        // the original disposal requirement still apply on every timer turn.
+        const ready = !client.cleanupPending && global.navigator?.onLine !== false;
+        const state = intent.policy.poll(ready, global.performance.now());
+        if (state === "retry") {
+            startAttempt(intent, false);
+        } else if (state !== "active" && state !== "waiting") {
+            recoveryStopped(state);
+        }
+    }
+
+    function transportEnded(reason, error, lostAtMs) {
+        const attempt = connectionAttempt;
+        if (!attempt) return;
+        const intent = attempt.intent;
+        const cause = !error && reason === "browser_transport_lost" && Number.isFinite(lostAtMs) ? "abnormal_close"
+            : reason === "browser_session_busy" && error?.bootstrapBusy === true ? "host_busy" : null;
+        if (cause && intent.policy && !document.hidden) {
+            const now = global.performance.now();
+            if (intent.policy.loss(attempt.serial, cause, lostAtMs ?? now)) {
+                retireAttempt(reason, "Waiting to reconnect…");
+                if (intent.timer === null) {
+                    intent.timer = global.setInterval(() => pollReconnect(intent), 100);
+                }
+                pollReconnect(intent);
+                return;
+            }
+            const state = intent.policy.poll(false, now);
+            if (["expired", "exhausted", "invalid_clock"].includes(state)) {
+                recoveryStopped(state);
+                return;
+            }
+        }
+        closeConnection(reason, error ? "Refused" : undefined);
+        if (error) showRefusal(error);
+    }
+
+    async function startAttempt(intent, audio) {
+        const attempt = { intent, serial: intent.policy?.serial() ?? 0 };
+        connectionAttempt = attempt;
+        viewport.begin(attempt);
+        clearRefusal();
+        badge(elConnection, attempt.serial ? "Reconnecting…" : "Connecting...", "badge-neutral");
+        buttons();
+        try {
+            await client.connect("observer", {
+                audio, audioGain: muted ? 0 : volumePercent / 100, picture: intent.picture,
+            });
+        } catch (error) {
+            if (connectionAttempt !== attempt) return;
+            transportEnded(error.code, error);
+        }
+    }
+
+    btnConnect.addEventListener("click", () => {
+        if (viewerBusy() || document.hidden || probe?.busy || audioProbe?.busy) return;
         let requestedPicture;
         try { requestedPicture = selectedPicture(); }
         catch (error) {
             videoSizeStatus.textContent = error.message;
             return;
         }
-        const attempt = { picture: requestedPicture };
-        connectionAttempt = attempt;
-        viewport.begin(attempt);
-        connecting = true;
-        clearRefusal();
-        badge(elConnection, "Connecting...", "badge-neutral");
-        buttons();
-        try {
-            await client.connect("observer", {
-                audio: wantAudio.checked, audioGain: muted ? 0 : volumePercent / 100, picture: attempt.picture,
-            });
-        } catch (error) {
-            if (connectionAttempt !== attempt) return;
-            closeConnection("connection_refused", "Refused");
-            showRefusal(error);
-        }
+        connectionIntent = { picture: requestedPicture, policy: null, timer: null };
+        return startAttempt(connectionIntent, wantAudio.checked);
     });
 
     btnDisconnect.addEventListener("click", () => {
-        if (!connecting && client.cleanupPending) client.retryCleanup();
-        else if (connecting) closeConnection("user_requested");
+        if (connectionIntent) closeConnection("user_requested");
+        else if (client.cleanupPending) client.retryCleanup();
     });
     stopAudio.addEventListener("click", () => client.stopAudio());
     muteAudio.addEventListener("click", () => {
@@ -397,7 +476,7 @@
             volume.setAttribute("aria-valuetext", percent + " percent");
         } else volume.value = String(volumePercent);
     });
-    videoSize.addEventListener("change", () => { if (!connecting) pictureSize(); });
+    videoSize.addEventListener("change", () => { if (!connectionIntent) pictureSize(); });
     for (const [button, mode] of scaleButtons) {
         button.addEventListener("click", () => viewport.setMode(mode));
     }
@@ -410,7 +489,10 @@
     document.addEventListener("visibilitychange", () => {
         client.lifecycle(document.hidden ? "hidden" : "visible");
         if (document.hidden && probe) probe.cancel();
-        if (document.hidden) audioProbe?.cancel();
+        if (document.hidden) {
+            audioProbe?.cancel();
+            if (connectionIntent) closeConnection("hidden");
+        }
     });
     global.addEventListener("blur", () => client.lifecycle("focus_lost"));
     global.addEventListener("focus", () => client.lifecycle("focus_gained"));

@@ -8,6 +8,7 @@ use crate::adapter::{
 use wasm_bindgen::prelude::{JsValue, wasm_bindgen};
 
 mod audio;
+mod reconnect;
 
 #[allow(
     clippy::cast_possible_truncation,

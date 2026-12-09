@@ -153,7 +153,7 @@ function received(f, sequence = 1, now = 21, capture = 20000) {
 }
 
 test("actual WASM exposes ABI9 audio operations and tolerates polling before host negotiation", () => {
-    assert.equal(bindings.browserAbiVersion(), 9);
+    assert.equal(bindings.browserAbiVersion(), 10);
     assert.equal(bindings.maxAudioRecordBytes(), 2048);
     const f = owner();
     try {

@@ -810,7 +810,7 @@ test("superseded receive allocations release full credit without a decoder callb
 test("the actual module exposes versioned Rust bindings and linear memory", () => {
     assert.ok(rawExports.memory instanceof WebAssembly.Memory);
     assert.equal(typeof rawExports.browseradapter_new, "function");
-    assert.equal(bindings.browserAbiVersion(), 9);
+    assert.equal(bindings.browserAbiVersion(), 10);
     assert.equal(bindings.maxBootstrapBytes(), 4096);
     assert.equal(bindings.maxControlRecordBytes(), 65536);
     withAdapter((adapter) => {
@@ -1106,4 +1106,38 @@ require("./wasm_observation.cjs")({
     withAdapter, fails, noAuthority, openedDesktop, configuredDesktop, receivePicture,
     takePicture, pressure, record, kind, scalar, u64, FRAME_CHARGE, observationChallenge,
     renewObservation, displayFixture,
+});
+
+test("real WASM reconnect owner retains the original episode independently of its disposed adapter", () => {
+    const owner = new bindings.BrowserReconnect();
+    const adapter = new bindings.BrowserAdapter();
+    try {
+        assert.equal(owner.serial(), 0);
+        assert.equal(owner.viewing(0, 5), true);
+        assert.equal(owner.loss(0, "abnormal_close", 10), true);
+        adapter.free();
+        assert.equal(owner.poll(false, 260), "waiting");
+        assert.equal(owner.poll(true, 260), "retry");
+        assert.equal(owner.serial(), 1);
+        assert.equal(owner.loss(0, "unknown", NaN), false);
+        assert.equal(owner.unverified(0, Infinity), false);
+        for (const stale of [1.5, -4294967295, 4294967297, NaN]) {
+            assert.equal(owner.loss(stale, "abnormal_close", NaN), false);
+        }
+        assert.equal(owner.viewing(0, -1), false);
+        assert.equal(owner.loss(1, "host_busy", 261), true);
+        assert.equal(owner.poll(true, 60010), "expired");
+        assert.equal(owner.retries(), 1);
+    } finally { owner.free(); }
+});
+
+test("real WASM rejects a regressed or nonfinite reconnect clock without scheduling a replacement", () => {
+    for (const value of [NaN, Infinity, -1, 99]) {
+        const owner = new bindings.BrowserReconnect();
+        try {
+            assert.equal(owner.viewing(0, 100), true);
+            assert.equal(owner.loss(0, "abnormal_close", value), false);
+            assert.equal(owner.poll(true, 200), "invalid_clock");
+        } finally { owner.free(); }
+    }
 });

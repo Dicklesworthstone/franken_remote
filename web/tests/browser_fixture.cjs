@@ -97,7 +97,7 @@ function ioFixture(response = available(), options = {}) {
         }
     }
     const createAdapter = options.createAdapter || (async () => ({
-        core: new AdapterStub(), maxBootstrapBytes: 4096, maxControlRecordBytes: 4096, maxVideoRecordBytes: 65536,
+        core: new AdapterStub(), createReconnect: options.createReconnect, maxBootstrapBytes: 4096, maxControlRecordBytes: 4096, maxVideoRecordBytes: 65536,
     }));
     const window = {
         location: { protocol: options.protocol || "https:", host: "host.fixture.ts.net:8443" },

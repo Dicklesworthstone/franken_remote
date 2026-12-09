@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 
 mod audio;
 
-pub const BROWSER_ABI_VERSION: u32 = 9;
+pub const BROWSER_ABI_VERSION: u32 = 10;
 pub const MAX_BOOTSTRAP_BYTES: usize = 4096;
 /// Incoming cursor shapes share the bounded control WSS under their own
 /// selected capability. Handshake and outgoing authority records stay small.

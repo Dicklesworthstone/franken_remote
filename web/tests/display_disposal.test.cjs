@@ -236,6 +236,13 @@ test("host refusal, socket loss, expiry and terminal lifecycle all dispose the d
         assert.equal(f.client.closed, true, reason);
         assert.equal(f.canvas.blank(), true, reason);
         assert.equal(core.freed, 1, reason);
+        if (reason === "transport_error") {
+            // An error immediately clears the desktop. Native ownership of the
+            // failed socket lasts until the separate close receipt arrives.
+            assert.equal(f.client.cleanupPending, true);
+            assert.ok(f.client.retiredAttempt.sockets.has(socket));
+            socket.peerClose();
+        }
         assert.equal(f.client.retiredAttempt, null, reason);
     }
 });
