@@ -868,22 +868,20 @@ impl InputSession {
         now: HostInstant,
     ) -> Result<HostInstant, Refusal> {
         self.check_active()?;
-        // An installed reference recovery makes every older view stale, even
-        // for an action already on the wire (plan 12.3).
-        {
-            let authority = self
-                .authority
-                .authority
-                .lock()
-                .map_err(|_| Refusal::AuthorityUnavailable)?;
-            follow_recovery(&mut self.view, &authority);
-        }
-        if credentials.view != self.view {
-            return Err(Refusal::StaleView);
-        }
+        // A recovery can replace the view while this input waits for policy.
+        // Check the current recovery generation and the submission deadline
+        // under ONE authority lock. A separate preflight lock could accept an
+        // obsolete view after recovery advances between the two acquisitions.
+        let view = &mut self.view;
+        let lease = self.lease;
         self.authority.with_time(&mut self.clock, now, |a, at| {
-            a.submission_deadline(self.lease, credentials.ticket, at)
-        })
+            follow_recovery(view, a);
+            if credentials.view != *view {
+                return Ok(Err(Refusal::StaleView));
+            }
+            Ok(a.submission_deadline(lease, credentials.ticket, at)
+                .map_err(Refusal::Authority))
+        })?
     }
     fn check_submission(
         &mut self,
