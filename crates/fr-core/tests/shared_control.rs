@@ -84,6 +84,39 @@ fn press(native: &mut InputSession, ticket: InputTicketId, now: u64) -> Receipt 
     r
 }
 #[test]
+fn recovery_generation_fences_old_input_view_before_native_submission() {
+    let (shared, mut native, _renewal) = setup();
+    {
+        let mut authority = shared.lock().unwrap();
+        authority.mark_view_stale();
+        authority
+            .advance_recovery(RecoveryGeneration::from_raw(2))
+            .unwrap();
+    }
+    let mut sink = Sink::default();
+    let result = native
+        .dispatch(
+            InputRequest {
+                credentials: credentials(),
+                sequence: 0,
+                event: InputEvent::Key {
+                    key: PhysicalKey::new(4).unwrap(),
+                    transition: KeyTransition::Press,
+                },
+            },
+            &mut sink,
+            || at(1),
+        )
+        .unwrap();
+    let Dispatch::Completed(receipt) = result else {
+        panic!("receipt required");
+    };
+    assert_eq!(receipt.refusal, Some(Refusal::StaleView));
+    assert_eq!(receipt.submitted_operations, 0);
+    assert_eq!(sink.0, 0, "an old recovery view cannot submit to the OS");
+}
+
+#[test]
 fn one_shared_authority_renews_media_and_native_control_beyond_initial_expiry() {
     let (a, mut native, mut renewal) = setup();
     assert!(renewal.uses_authority(&a));
