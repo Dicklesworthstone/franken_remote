@@ -30,6 +30,46 @@ final class MachineCodeCaptureTests: XCTestCase {
         await fulfillment(of: [finished], timeout: 2)
     }
 
+    func testRetiredCameraFailureCannotCancelReopenedPreview() async {
+        let firstPreparing = expectation(description: "original camera configuration requested")
+        let firstStopping = expectation(description: "original camera stop requested")
+        let secondPreparing = expectation(description: "replacement camera configuration requested")
+        let secondStopping = expectation(description: "replacement camera stop requested")
+        let unavailable = expectation(description: "current camera failure delivered after teardown")
+        let first = GatedCameraBackend(preparing: firstPreparing, stopping: firstStopping)
+        let second = GatedCameraBackend(preparing: secondPreparing, stopping: secondStopping)
+        var backend = first
+        let capture = MachineCodeCapture(makePipeline: { backend })
+        let preview = MachineCodePreview()
+
+        capture.show(preview, onCode: { _ in XCTFail("Unexpected scan") },
+                     onUnavailable: { XCTFail("Retired preview received a failure") })
+        await fulfillment(of: [firstPreparing], timeout: 2)
+
+        backend = second
+        capture.pause()
+        capture.show(preview, onCode: { _ in XCTFail("Unexpected scan") },
+                     onUnavailable: {
+                         XCTAssertTrue(second.removedInputsAndOutputs)
+                         unavailable.fulfill()
+                     })
+        // The old session still owns the hardware until its suspended
+        // configuration returns. Its notification must not cancel the next show.
+        capture.reportFailure(from: first.session)
+        first.finishConfiguration()
+        await fulfillment(of: [firstStopping], timeout: 2)
+        first.finishStopping()
+        await fulfillment(of: [secondPreparing], timeout: 2)
+        XCTAssertTrue(first.removedInputsAndOutputs)
+
+        capture.reportFailure(from: second.session)
+        second.finishConfiguration()
+        await fulfillment(of: [secondStopping], timeout: 2)
+        second.finishStopping()
+        await fulfillment(of: [unavailable], timeout: 2)
+        XCTAssertFalse(second.didStart)
+    }
+
     func testExternalDismissalDropsPendingSetupResultAndStillReleasesCamera() async {
         let preparing = expectation(description: "camera configuration requested")
         let stopping = expectation(description: "camera stop requested")

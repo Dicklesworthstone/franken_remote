@@ -263,6 +263,37 @@ final class SessionInterruptionTests: XCTestCase {
     }
 
     @MainActor
+    func testPickerReplacementWaitsForOriginalNativeSession() async throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+        let store = HostStore(defaults: defaults, isValidName: { _ in true })
+        let model = AppModel(store: store, settings: AppSettings(defaults: defaults), monitor: nil)
+        let originalHost = try XCTUnwrap(store.add("original.tailtest.ts.net", port: 18443))
+        let nextHost = try XCTUnwrap(store.add("replacement.tailtest.ts.net", port: 18444))
+        model.scenePhaseChanged(.active)
+        defer { model.disconnect() }
+        model.connect(originalHost, control: false)
+        let original = try XCTUnwrap(model.session)
+
+        model.connect(nextHost, control: false)
+        XCTAssertTrue(original.phase == .closing || original.phase.isEnded)
+        XCTAssertNil(model.session, "a replacement must not dial while the original closes")
+        XCTAssertEqual(model.starting?.host, nextHost)
+
+        // Replacing a queued request must still wait for the same original.
+        model.connect(originalHost, control: false)
+        XCTAssertNil(model.session)
+        XCTAssertEqual(model.starting?.host, originalHost)
+        let deadline = ContinuousClock.now + .seconds(12)
+        while model.starting != nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let replacement = try XCTUnwrap(model.session, model.startError ?? "replacement did not start")
+        XCTAssertTrue(original.phase.isEnded)
+        XCTAssertFalse(replacement === original)
+        XCTAssertEqual(replacement.host, originalHost)
+    }
+
+    @MainActor
     func testPickerCannotOpenOrReplaceAnOfferOutsideAnActiveScene() throws {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
         let model = AppModel(store: HostStore(defaults: defaults, isValidName: { _ in true }),

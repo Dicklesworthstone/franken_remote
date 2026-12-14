@@ -202,15 +202,7 @@ final class AppModel: ObservableObject {
         cancelDisplaySwitch()
         reconnectOffer = nil
         startError = nil
-        session?.close()
-        if let original = session {
-            retireReceiver(original)
-            if original.playbackRequested, retiringSession?.original !== original {
-                trackRetirement(original)
-            }
-        }
-        session = nil
-        subscriptions.removeAll()
+        retireCurrentSession()
         cancelStart()
         guard !receiveFiles || control else {
             startError = "Receiving files requires a control-capable connection."
@@ -537,7 +529,6 @@ final class AppModel: ObservableObject {
         guard session === original, online, sceneIsActive,
               case .ended(let end) = original.phase, end.canRetry else { return }
         let host = original.displaySwitchHost() ?? original.host
-        trackRetirement(original)
         connect(host, control: original.controlCapable && !viewOnly, receiveFiles: false,
                 picture: original.requestedPicture, after: nil, retryViewing: true, setup: original.everViewed ? nil : original.setup)
     }
@@ -613,9 +604,15 @@ final class AppModel: ObservableObject {
     func disconnect() {
         cancelDisplaySwitch()
         cancelStart()
+        retireCurrentSession()
+    }
+
+    /// A replacement must wait for the same native service, audio and file
+    /// cleanup as an explicit disconnect, even for a view-only session.
+    private func retireCurrentSession() {
         if let original = session {
             original.close()
-            trackRetirement(original)
+            if retiringSession?.original !== original { trackRetirement(original) }
             retireReceiver(original)
         }
         session = nil

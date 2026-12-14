@@ -85,7 +85,7 @@ final class MachineCodePreview: UIView {
 @MainActor
 final class MachineCodeCapture: NSObject, @preconcurrency AVCaptureMetadataOutputObjectsDelegate {
     private var desiredPreview: MachineCodePreview?
-    private var installed: (preview: MachineCodePreview, pipeline: any MachineCodeCaptureBackend)?
+    private var installed: (generation: Int, preview: MachineCodePreview, pipeline: any MachineCodeCaptureBackend)?
     private let makePipeline: () -> any MachineCodeCaptureBackend
     private var transition: Task<Void, Never>?
     private var generation = 0
@@ -131,7 +131,8 @@ final class MachineCodeCapture: NSObject, @preconcurrency AVCaptureMetadataOutpu
     }
 
     func reportFailure(from source: Any?) {
-        guard let session = source as? AVCaptureSession, installed?.pipeline.session === session else { return }
+        guard let installed, installed.generation == generation,
+              let session = source as? AVCaptureSession, installed.pipeline.session === session else { return }
         failed()
     }
 
@@ -163,7 +164,9 @@ final class MachineCodeCapture: NSObject, @preconcurrency AVCaptureMetadataOutpu
             guard let preview else { return }
 
             let pipeline = makePipeline()
-            installed = (preview, pipeline)
+            // The hardware may remain installed after a new request has
+            // superseded it. Remember which request owns its callbacks.
+            installed = (request, preview, pipeline)
             let device = await pipeline.configure(delegate: self)
             guard generation == request else { return }
             guard let device else { failed(); return }
@@ -175,11 +178,11 @@ final class MachineCodeCapture: NSObject, @preconcurrency AVCaptureMetadataOutpu
 
     func metadataOutput(_ output: AVCaptureMetadataOutput, didOutput metadataObjects: [AVMetadataObject],
                         from connection: AVCaptureConnection) {
-        guard !finishing, !abandoned, let installed, installed.preview === desiredPreview,
+        guard !finishing, !abandoned, let installed, installed.generation == generation,
               installed.pipeline.output === output else { return }
         for object in metadataObjects.prefix(4) {
             if let code = (object as? AVMetadataMachineReadableCodeObject)?.stringValue { onCode?(code) }
-            if finishing || abandoned || desiredPreview == nil { return }
+            if installed.generation != generation { return }
         }
     }
 }
