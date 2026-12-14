@@ -31,7 +31,7 @@ if [ -f "$receipt" ]; then
         "$cache"/*/lib)
             if [ -f "$library/libopus.a" ] && [ -n "$digest" ] &&
                [ "$(shasum -a 256 "$library/libopus.a" | cut -d ' ' -f 1)" = "$digest" ]; then
-                xcrun lipo -verify_arch "$arch" "$library/libopus.a"
+                xcrun lipo "$library/libopus.a" -verify_arch "$arch"
                 printf '%s\n' "$library"
                 exit 0
             fi
@@ -81,7 +81,7 @@ echo "build-opus.sh: Opus $version for $target" >&2
     make -j "${FR_CARGO_JOBS:-2}"
     cp .libs/libopus.a "$work/sdk/lib/libopus.a"
 ) >&2
-xcrun lipo -verify_arch "$arch" "$work/sdk/lib/libopus.a"
+xcrun lipo "$work/sdk/lib/libopus.a" -verify_arch "$arch"
 mkdir -p "$entry/lib"
 cp "$work/sdk/lib/libopus.a" "$entry/lib/libopus.a"
 cp "$work/opus-$version/COPYING" "$entry/OPUS-LICENSE.txt"
