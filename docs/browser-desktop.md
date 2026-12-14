@@ -70,6 +70,13 @@ frd run --browser-port 8444 --approval local --sharing own-user \
   --encoder videotoolbox
 ```
 
+The companion app's `mobile/macos-host/build.sh --from-source` packaging path
+also builds this bundle into its `Contents/Helpers/frd` before signing the app
+and DMG. It requires Node.js 18 or later and the existing trusted arm64 Opus
+archive. Its source fingerprint includes the browser inputs and build recipes.
+The app's ordinary Start Sharing action continues to choose native QUIC;
+browser hosting remains an explicit command-line or LaunchAgent selection.
+
 The native capture worker still needs Screen Recording permission. The host resolves the actual `fr-session-monitor` and `fr-observation-indicator` beside its executable; explicit absolute helper paths remain supported. Missing helpers refuse startup. Omit Linux's `--display`, `--logind-session` and audio sink options. The Mac capture worker provides the display catalog and the browser uses the same display picker described below.
 
 The browser listener uses the native Mac host's [address-family protection](macos-host.md#address-families), including actual Tailscale tunnel discovery and repeated kernel checks. An address family with unsafe ingress is omitted; uncertain evidence or no protected family refuses startup. If only IPv6 is protected, the certified hostname must resolve to the listening IPv6 address from the browser. An IPv4-only DNS answer cannot reach that listener; using a raw IP HTTPS URL does not satisfy the required certificate name and SNI. The host never relaxes ingress to work around this condition.

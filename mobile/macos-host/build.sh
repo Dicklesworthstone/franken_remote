@@ -1,5 +1,6 @@
 #!/bin/bash
 # Build and sign the companion for the iOS source in this checkout.
+# Source builds require Node.js 18+ for the matching tested browser package.
 set -euo pipefail
 if [[ $# != 3 ]]; then
   echo 'Usage: bash build.sh --from-source|verified-v0.1.0-tarball new-output-directory developer-id-identity' >&2
@@ -9,7 +10,8 @@ archive=$1
 out=$2
 identity=$3
 root=$(cd "$(dirname "$0")/../.." && pwd)
-source_paths=(Cargo.toml Cargo.lock rust-toolchain.toml .cargo crates)
+source_paths=(Cargo.toml Cargo.lock rust-toolchain.toml .cargo crates
+  scripts/build-browser-host.cjs scripts/build-web.cjs web)
 if [[ "$archive" != --from-source ]]; then
   digest=$(shasum -a 256 "$archive" | cut -d' ' -f1)
   [[ "$digest" == "2e8622e753dcefecfcbbe458af44166022efe86a377898d4f4430a2b29ecff12" ]] || { echo 'Unexpected Mac host archive' >&2; exit 1; }
@@ -19,7 +21,7 @@ if [[ "$archive" != --from-source ]]; then
   fi
 fi
 if [[ -n "$(git -C "$root" ls-files --others --exclude-standard -- "${source_paths[@]}")" ]]; then
-  echo 'Untracked native source files prevent recording the host revision.' >&2
+  echo 'Untracked host or browser source files prevent recording the host revision.' >&2
   exit 1
 fi
 mkdir "$out"
@@ -35,9 +37,17 @@ if [[ "$archive" == --from-source ]]; then
     echo 'The configured macOS Opus archive is missing or its directory is not absolute.' >&2
     exit 1
   }
-  lipo -verify_arch arm64 "$FR_NATIVE_OPUS_LIBRARY_DIR/libopus.a"
+  lipo "$FR_NATIVE_OPUS_LIBRARY_DIR/libopus.a" -verify_arch arm64
   target=${CARGO_TARGET_DIR:-"$out/target"}
   [[ "$target" == /* ]] || { echo 'CARGO_TARGET_DIR must be absolute.' >&2; exit 1; }
+  if ! command -v node >/dev/null 2>&1 || ! node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 18 ? 0 : 1)'; then
+    echo 'Browser hosting needs Node.js 18 or later to build and test its client (brew install node).' >&2
+    exit 1
+  fi
+  export CARGO_TARGET_DIR="$target"
+  # Retain this app build's exact tested pair through every helper dependency
+  # rebuild, including the separate observation-indicator feature set.
+  export FR_WEB_ASSET_DIR="$out/browser-bundle"
   revision() {
     git -C "$root" rev-parse HEAD
     git -C "$root" diff --binary HEAD -- "${source_paths[@]}" | shasum -a 256
@@ -46,11 +56,11 @@ if [[ "$archive" == --from-source ]]; then
   export RUSTUP_TOOLCHAIN
   RUSTUP_TOOLCHAIN=$(cd "$root" && unset RUSTUP_TOOLCHAIN && rustup show active-toolchain | cut -d' ' -f1)
   build=(cargo build --locked --release --manifest-path "$root/Cargo.toml" --target-dir "$target")
-  "${build[@]}" -p frd --features macos-host --bin frd
+  node "$root/scripts/build-browser-host.cjs" --install-tools "$FR_WEB_ASSET_DIR"
   "${build[@]}" -p fr-native --features macos-media,macos-input,macos-desktop,macos-session-monitor,macos-host-audio,macos-audio \
     --bin fr --bin fr-media-worker --bin fr-input-agent --bin fr-session-monitor --bin fr-opus-worker
   "${build[@]}" -p fr-native --no-default-features --features macos-observation-indicator --bin fr-observation-indicator
-  [[ "$(revision)" == "$before" ]] || { echo 'The native source changed during the build.' >&2; exit 1; }
+  [[ "$(revision)" == "$before" ]] || { echo 'The host or browser source changed during the build.' >&2; exit 1; }
   bin="$target/release"
   cp "$root/LICENSE" "$resources/LICENSE.txt"
   printf '%s\n' "$before" > "$resources/host-revision.txt"
@@ -64,7 +74,7 @@ else
 fi
 cp "$root/mobile/macos-host/Info.plist" "$app/Contents/Info.plist"
 for name in fr frd fr-input-agent fr-media-worker fr-observation-indicator fr-opus-worker fr-session-monitor; do
-  lipo -verify_arch arm64 "$bin/$name"
+  lipo "$bin/$name" -verify_arch arm64
   cp "$bin/$name" "$helpers/$name"
   codesign --force --options runtime --timestamp --identifier "com.frankenremote.$name" --sign "$identity" "$helpers/$name"
 done

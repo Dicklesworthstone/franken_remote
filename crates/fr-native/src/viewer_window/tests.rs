@@ -335,8 +335,10 @@ fn published_display_choice_cancels_resize_without_confusing_offered_capability(
 // so queued close/hide events cannot race a different thread's destruction.
 // Only the input-side request and mapped publication are policy fixtures.
 fn original_window_control(session: StreamingViewerControl) -> WindowControl {
+    let observation = crate::linux_observation::Projection::new(&session).unwrap();
     WindowControl(Arc::new(Shared {
         session,
+        observation,
         state: AtomicU8::new(0),
         first_stop: AtomicU8::new(0),
         orderly_close: AtomicU8::new(CLOSE_DISARMED),

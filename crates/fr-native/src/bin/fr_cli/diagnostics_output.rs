@@ -104,7 +104,7 @@ fn publish(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> Resu
 mod tests {
     use super::*;
     use std::{
-        os::unix::fs::{MetadataExt, PermissionsExt, symlink},
+        os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt, symlink},
         path::PathBuf,
         sync::mpsc,
         thread,
@@ -141,7 +141,20 @@ mod tests {
     #[test]
     fn special_entries_are_refused_without_opening_a_fifo_for_writing() {
         let path = destination();
-        fs::mkfifoat(fs::CWD, &path, Mode::RUSR | Mode::WUSR).unwrap();
+        // POSIX mkfifo(1) creates a real FIFO on Apple targets too; rustix's
+        // mkfifoat/mknodat wrappers are unavailable there.
+        let made = std::process::Command::new("mkfifo")
+            .args(["-m", "600"])
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        assert!(
+            std::fs::symlink_metadata(&path)
+                .unwrap()
+                .file_type()
+                .is_fifo()
+        );
         let fifo = path.clone();
         let (done, result) = mpsc::channel();
         let worker = thread::spawn(move || {
