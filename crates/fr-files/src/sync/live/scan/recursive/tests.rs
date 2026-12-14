@@ -29,6 +29,8 @@ impl Drop for Root {
 }
 use crate::rx::fd::AsFd;
 
+mod cache;
+
 fn ledger(round: &PreparedRound) -> BTreeMap<String, String> {
     round
         .versions

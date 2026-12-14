@@ -1,16 +1,16 @@
 //! Recursive jobs retain atomic top-level versions, not writable peer paths.
 //!
-//! Every descendant is inspected and hashed by the ordinary ATP source walker.
-//! Only one tree's descriptors live during inspection; at most one delivery
-//! page's top-level descriptors survive into the existing sender owner.
+//! Every descendant is inspected by the ordinary ATP source walker. Bounded,
+//! identity-checked digests can avoid unchanged content reads for three scans;
+//! the next scan verifies all bytes again. Delivery still hashes independently.
 use super::{PreparedRound, ScanCache, Version, paging};
 use crate::{
     rx::{
         MetadataExt,
-        fd::BorrowedFd,
+        fd::{AsFd, BorrowedFd, OwnedFd},
         fs::{self, AtFlags, FileType, Mode, OFlags},
     },
-    sender::{self, ExpectedSource, batch::Selection},
+    sender::{self, ExpectedSource, SourceSnapshotCache, batch::Selection},
     sync::{SyncError, SyncLimits, live::LiveError, source},
 };
 use std::{collections::BTreeMap, fs::File};
@@ -21,6 +21,34 @@ struct Entry {
     key: String,
 }
 
+const MAX_REUSES: u8 = 3;
+// Includes each cached subtree root; uncached sources still use full hashing.
+const MAX_CACHED_HANDLES: usize = 64;
+
+#[derive(Default)]
+pub(super) struct Cache {
+    snapshot: Option<Snapshot>,
+}
+
+struct Snapshot {
+    root: OwnedFd,
+    limits: SyncLimits,
+    sources: BTreeMap<String, SourceSnapshotCache>,
+    reuses: u8,
+}
+
+struct Inspection {
+    entries: BTreeMap<String, Entry>,
+    sources: BTreeMap<String, SourceSnapshotCache>,
+    reused: bool,
+}
+
+fn same_root(current: BorrowedFd<'_>, original: BorrowedFd<'_>) -> Result<bool, SyncError> {
+    let current = fs::fstat(current)?;
+    let original = fs::fstat(original)?;
+    Ok(current.st_dev == original.st_dev && current.st_ino == original.st_ino)
+}
+
 #[cfg(test)]
 pub(super) fn prepare(
     root: BorrowedFd<'_>,
@@ -29,7 +57,7 @@ pub(super) fn prepare(
     after: Option<&str>,
     check: &mut impl FnMut() -> Result<(), SyncError>,
 ) -> Result<PreparedRound, LiveError> {
-    prepare_with_roots(root, limits, ledger, after, None, check)
+    prepare_with_roots(root, limits, ledger, after, None, ScanCache::default(), check)
 }
 
 pub(super) fn prepare_with_roots(
@@ -38,10 +66,30 @@ pub(super) fn prepare_with_roots(
     ledger: &BTreeMap<String, String>,
     after: Option<&str>,
     roots: Option<&crate::sync::SourceRoot>,
+    mut cache: ScanCache,
     check: &mut impl FnMut() -> Result<(), SyncError>,
 ) -> Result<PreparedRound, LiveError> {
+    // The cache moves into this attempt. Any error drops all reuse eligibility
+    // without changing the confirmed publication ledger or the page cursor.
+    let previous = cache.recursive.snapshot.take();
     limits.validate().map_err(LiveError::Source)?;
-    let entries = inspect(root, limits, roots, check)?;
+    check().map_err(LiveError::Source)?;
+    let previous = match previous {
+        Some(snapshot)
+            if snapshot.reuses < MAX_REUSES
+                && snapshot.limits == limits
+                && same_root(root, snapshot.root.as_fd()).map_err(LiveError::Source)? =>
+        {
+            Some(snapshot)
+        }
+        _ => None,
+    };
+    let age = previous.as_ref().map_or(0, |snapshot| snapshot.reuses);
+    let Inspection {
+        entries,
+        sources,
+        reused,
+    } = inspect(root, limits, roots, previous, check)?;
     let page = paging::select(
         entries
             .iter()
@@ -69,14 +117,23 @@ pub(super) fn prepare_with_roots(
             bytes: size,
         });
     }
+    let snapshot = Snapshot {
+        root: root
+            .try_clone_to_owned()
+            .map_err(SyncError::from)
+            .map_err(LiveError::Source)?,
+        limits,
+        sources,
+        // Partial edits and empty delivery pages cannot refresh old digests.
+        reuses: if reused { age + 1 } else { 0 },
+    };
     check().map_err(LiveError::Source)?;
+    cache.recursive.snapshot = Some(snapshot);
     Ok(PreparedRound {
         selection,
         versions,
         bytes,
-        // A directory's own timestamps do not describe child content changes.
-        // Recursive scans deliberately do not borrow the flat metadata cache.
-        cache: ScanCache::default(),
+        cache,
         continuation: page.continuation,
     })
 }
@@ -85,8 +142,13 @@ fn inspect(
     root: BorrowedFd<'_>,
     limits: SyncLimits,
     roots: Option<&crate::sync::SourceRoot>,
+    previous: Option<Snapshot>,
     check: &mut impl FnMut() -> Result<(), SyncError>,
-) -> Result<BTreeMap<String, Entry>, LiveError> {
+) -> Result<Inspection, LiveError> {
+    let mut previous = previous.map_or_else(BTreeMap::new, |snapshot| snapshot.sources);
+    let mut sources = BTreeMap::new();
+    let mut retained = 0;
+    let mut reused = false;
     let names = source::entry_names(root, limits, check).map_err(LiveError::Source)?;
     let mut inspected = names.inspected;
     let mut total_bytes = 0_u64;
@@ -110,13 +172,20 @@ fn inspect(
         let remaining =
             usize::try_from(limits.max_entries - inspected).map_err(|_| LiveError::Resource)?;
         let mut authority_failure = None;
-        let snapshot = sender::snapshot_selected_with_roots(
+        let original_cache = previous.remove(&name);
+        // Still-pending old subtrees share the same whole-job handle allowance.
+        let cache_room = MAX_CACHED_HANDLES
+            .checked_sub(retained + retained_handles(&previous))
+            .ok_or(LiveError::Resource)?;
+        let snapshot = sender::snapshot_selected_cached(
             file,
             &name,
             directory,
             limits.max_file_bytes.min(remaining_bytes),
             remaining,
             roots,
+            cache_room,
+            original_cache.as_ref(),
             &mut || {
                 check().map_err(|error| {
                     authority_failure = Some(error);
@@ -127,14 +196,24 @@ fn inspect(
         if let Some(error) = authority_failure {
             return Err(LiveError::Source(error));
         }
-        let sender::SourceSnapshot {
-            version,
-            inspected_entries,
-        } = snapshot.map_err(source_failure)?;
+        let (snapshot, source_cache, source_reused) = snapshot.map_err(source_failure)?;
+        drop(original_cache);
+        reused |= source_reused;
+        let handles = source_cache.retained_handles();
+        retained = retained
+            .checked_add(handles)
+            .filter(|&count| count <= MAX_CACHED_HANDLES)
+            .ok_or(LiveError::Resource)?;
+        if handles != 0 {
+            sources.insert(name.clone(), source_cache);
+        }
         inspected = inspected
-            .checked_add(u32::try_from(inspected_entries).map_err(|_| LiveError::Resource)?)
+            .checked_add(
+                u32::try_from(snapshot.inspected_entries).map_err(|_| LiveError::Resource)?,
+            )
             .filter(|&count| count <= limits.max_entries)
             .ok_or(LiveError::Resource)?;
+        let version = snapshot.version;
         total_bytes = total_bytes
             .checked_add(version.size())
             .filter(|&bytes| bytes <= limits.max_total_bytes)
@@ -150,7 +229,18 @@ fn inspect(
         );
     }
     check().map_err(LiveError::Source)?;
-    Ok(entries)
+    Ok(Inspection {
+        entries,
+        sources,
+        reused,
+    })
+}
+
+fn retained_handles(sources: &BTreeMap<String, SourceSnapshotCache>) -> usize {
+    sources
+        .values()
+        .map(SourceSnapshotCache::retained_handles)
+        .sum()
 }
 
 fn source_failure(error: sender::Error) -> LiveError {

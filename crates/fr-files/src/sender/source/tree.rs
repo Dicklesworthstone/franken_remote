@@ -220,6 +220,14 @@ impl Selection {
     pub(super) fn inspected_entries(&self) -> usize {
         self.nodes
     }
+
+    /// Move checked descriptors into the bounded inspection cache. Nothing is
+    /// cloned: uncached files and non-root directories close when consumed.
+    #[cfg(unix)]
+    pub(super) fn into_entries_and_root(self) -> (Vec<Selected>, Option<File>) {
+        let root = self.directories.into_iter().next().map(|(file, _)| file);
+        (self.entries, root)
+    }
 }
 use crate::rx::MetadataExt;
 

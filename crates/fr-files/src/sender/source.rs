@@ -6,8 +6,12 @@ mod cleanup_tests;
 mod custody_tests;
 #[cfg(all(test, unix))]
 mod scope_tests;
+#[cfg(unix)]
+mod snapshot_cache;
 #[cfg(all(test, unix))]
 mod snapshot_tests;
+#[cfg(unix)]
+pub(crate) use snapshot_cache::{SourceSnapshotCache, snapshot_selected_cached};
 #[cfg(all(test, unix))]
 mod tests;
 mod tree;
@@ -20,8 +24,8 @@ use asupersync::{
     cx::Cx,
     net::atp::{
         transport_common::{
-            EntryMetadata, FileKind, StagedEntryReceive, flat_merkle_root_from_digests, hex_encode,
-            metadata_commitment,
+            EntryDigest, EntryMetadata, FileKind, StagedEntryReceive, flat_merkle_root_from_digests,
+            hex_encode, metadata_commitment,
         },
         transport_tcp::{ManifestEntry, TransferManifest},
     },
@@ -384,47 +388,46 @@ fn prepare(
     directory: bool,
     check: &mut impl FnMut() -> Result<(), Error>,
 ) -> Result<(TransferManifest, Vec<[u8; 32]>), Error> {
+    let (manifest, digests) =
+        prepare_digests(selected, name, directory, check, &mut |_, _| Ok(None))?;
+    Ok((
+        manifest,
+        digests.iter().map(|digest| digest.content_sha256).collect(),
+    ))
+}
+
+/// Preserve ATP's complete canonical digest, including its content identifier.
+/// Only folder inspection supplies a reuse callback. The actual sender always
+/// enters through `prepare` above and independently reads every selected byte.
+fn prepare_digests<F>(
+    selected: &mut tree::Selection,
+    name: String,
+    directory: bool,
+    check: &mut F,
+    reuse: &mut impl FnMut(&tree::Selected, &mut F) -> Result<Option<EntryDigest>, Error>,
+) -> Result<(TransferManifest, Vec<EntryDigest>), Error>
+where
+    F: FnMut() -> Result<(), Error>,
+{
     let mut digests = Vec::with_capacity(selected.entries.len());
     let mut entries = Vec::with_capacity(selected.entries.len());
     let mut buffer = vec![0_u8; MAX_CHUNK_BYTES];
     for (index, entry) in selected.entries.iter_mut().enumerate() {
+        check()?;
         let size = entry.size();
-        let mut hash = StagedEntryReceive::new(PathBuf::new());
-        let metadata = match &mut entry.contents {
-            tree::Contents::File { file, original } => {
-                file.rewind()?;
-                let mut offset = 0;
-                while offset < size {
-                    check()?;
-                    let n = usize::try_from((size - offset).min(MAX_CHUNK_BYTES as u64))
-                        .map_err(|_| Error::Limits)?;
-                    // EOF before the selected length is a changed source,
-                    // not a persistent I/O fault. A pre-offer folder scan may
-                    // retry it within its existing round and attempt budget.
-                    file.read_exact(&mut buffer[..n]).map_err(|error| {
-                        if error.kind() == std::io::ErrorKind::UnexpectedEof {
-                            Error::SourceChanged
-                        } else {
-                            Error::from(error)
-                        }
-                    })?;
-                    check()?;
-                    hash.update_with_chunk(&buffer[..n]);
-                    offset += n as u64;
-                }
-                buffer.fill(0);
-                eof(file)?;
-                unchanged(file, original)?;
-                file.rewind()?;
-                None
-            }
-            tree::Contents::Directory => Some(EntryMetadata {
+        let digest = match reuse(entry, check)? {
+            Some(digest) => digest,
+            None => hash_entry(entry, &mut buffer, check)?,
+        };
+        let metadata = if matches!(&entry.contents, tree::Contents::Directory) {
+            Some(EntryMetadata {
                 file_kind: FileKind::Directory,
                 ..EntryMetadata::default()
-            }),
+            })
+        } else {
+            None
         };
         check()?;
-        let (digest, _, _) = hash.finalize(entry.path.clone());
         entries.push(ManifestEntry {
             index: u32::try_from(index).map_err(|_| Error::Limits)?,
             rel_path: entry.path.clone(),
@@ -481,10 +484,44 @@ fn prepare(
         delta_manifest: None,
         entries,
     };
-    Ok((
-        manifest,
-        digests.iter().map(|digest| digest.content_sha256).collect(),
-    ))
+    Ok((manifest, digests))
+}
+
+/// The canonical full-read path for every transfer and every uncached entry.
+fn hash_entry(
+    entry: &mut tree::Selected,
+    buffer: &mut [u8],
+    check: &mut impl FnMut() -> Result<(), Error>,
+) -> Result<EntryDigest, Error> {
+    let size = entry.size();
+    let mut hash = StagedEntryReceive::new(PathBuf::new());
+    if let tree::Contents::File { file, original } = &mut entry.contents {
+        file.rewind()?;
+        let mut offset = 0;
+        while offset < size {
+            check()?;
+            let n = usize::try_from((size - offset).min(MAX_CHUNK_BYTES as u64))
+                .map_err(|_| Error::Limits)?;
+            // An early EOF is a changed version, eligible for the original
+            // bounded pre-offer retry; a persistent I/O fault stays distinct.
+            file.read_exact(&mut buffer[..n]).map_err(|error| {
+                if error.kind() == std::io::ErrorKind::UnexpectedEof {
+                    Error::SourceChanged
+                } else {
+                    Error::from(error)
+                }
+            })?;
+            check()?;
+            hash.update_with_chunk(&buffer[..n]);
+            offset += n as u64;
+        }
+        buffer.fill(0);
+        eof(file)?;
+        unchanged(file, original)?;
+        file.rewind()?;
+    }
+    check()?;
+    Ok(hash.finalize(entry.path.clone()).0)
 }
 
 /// A bounded version fingerprint produced by the same walker and canonical ATP
@@ -522,7 +559,7 @@ pub(crate) fn snapshot_selected(
 
 /// A standing job keeps its paired receiving directory out of every recursive
 /// snapshot, including aliases reached through a nested mount.
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 pub(crate) fn snapshot_selected_with_roots(
     file: File,
     name: &str,

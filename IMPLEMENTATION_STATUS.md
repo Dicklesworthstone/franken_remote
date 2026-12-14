@@ -1,5 +1,25 @@
 # Implementation status
 
+## Reuse checked descendant digests during recursive folder scans (2026-12-13)
+
+Both directions of native recursive folder delivery now use bounded incremental
+source scans. Every round still enumerates the current tree and enforces current
+authority, paired-root exclusion, structural metadata, byte quotas and node
+limits. Precise same-file evidence can reuse canonical ATP digests for unchanged
+nonempty descendants. The whole job retains at most 64 cached subtree/file
+handles; partial edits and delivery-page boundaries cannot reset the three-round
+reuse limit. Failed scans discard the cache. Actual transfer preparation retains
+its independent full content verification and original cleanup ownership.
+
+Fourteen filesystem regressions cover canonical tree parity, empty-directory
+structure, sibling edits, inode replacement, root/limit changes, descriptor
+bounds, paging, forced full reads, and cancellation. They are added source
+coverage, not an executed test result or a measured throughput claim. The
+implementation has independent source review; final pinned formatting,
+compilation, strict Clippy and package tests remain pending while the local
+executor is unavailable and hosted jobs await runners. Tracking:
+`fr-sync-incremental-scan-8r4c`.
+
 ## Retain folder transfer refusals through source cleanup (2026-12-13)
 
 The original source job now records a validated terminal ATP batch refusal

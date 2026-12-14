@@ -16,12 +16,17 @@ use std::{
 };
 
 #[cfg(unix)]
-pub(super) use super::super::cache::ScanCache;
-#[cfg(unix)]
 mod recursive;
-#[cfg(not(unix))]
+
+/// Both scan modes belong to the same original job. Switching modes discards
+/// the other mode's cache; neither cache supplies authority or delivery proof.
 #[derive(Default)]
-pub(super) struct ScanCache {}
+pub(super) struct ScanCache {
+    #[cfg(unix)]
+    flat: super::super::cache::ScanCache,
+    #[cfg(unix)]
+    recursive: recursive::Cache,
+}
 
 #[derive(Clone)]
 pub(super) struct Version {
@@ -79,18 +84,22 @@ impl Scan {
                 };
                 #[cfg(unix)]
                 {
+                    let mut cache = cache;
                     if recursive {
+                        cache.flat = super::super::cache::ScanCache::default();
                         return recursive::prepare_with_roots(
                             root.root_fd(),
                             limits,
                             &ledger,
                             after.as_deref(),
                             Some(&roots),
+                            cache,
                             &mut check,
                         );
                     }
-                    let mut cache = cache;
+                    cache.recursive = recursive::Cache::default();
                     let manifest = cache
+                        .flat
                         .scan(root.root_fd(), revision, limits, &mut check)
                         .map_err(LiveError::Source)?;
                     let page = paging::select(

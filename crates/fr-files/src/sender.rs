@@ -11,7 +11,7 @@ pub(crate) use expected::ExpectedSource;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use source::snapshot_selected;
 #[cfg(unix)]
-pub(crate) use source::{SourceSnapshot, snapshot_selected_with_roots};
+pub(crate) use source::{SourceSnapshot, SourceSnapshotCache, snapshot_selected_cached};
 mod flight;
 mod flow;
 #[cfg(all(test, target_os = "linux"))]

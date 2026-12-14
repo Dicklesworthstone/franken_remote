@@ -410,16 +410,31 @@ top-level items; the original session still allows at most 512 attempted
 versions and 1 GiB. A subtree is refused before content beyond its remaining
 byte or node budget is read.
 
-Recursive scans hash the actual descendants on every scan; a parent directory's
-timestamps do not establish that its child content is unchanged. The version
-includes file/tree kind, content size, canonical ATP Merkle root and structural
-metadata commitment. This detects an empty file becoming an empty directory
-as well as ordinary content changes. Sender preparation independently verifies
-that exact version before sending an offer and retains the scanned size as its
-read ceiling, so a changed source cannot expand a previously admitted budget.
-Only confirmed atomic publication and cleanup advance the version ledger.
-Cancellation preserves already published items and removes unfinished private
-staging under the original job's owner and deadline.
+Recursive scans walk the actual descendants on every scan; a parent directory's
+timestamps never establish that its child content is unchanged. Within the
+original job and unchanged limits, a bounded cache can reuse a nonempty file's
+canonical ATP digest only when its retained and newly opened descriptors agree
+on device, inode, size, and precise modification/change timestamps. New, changed,
+empty, or coarse-timestamp files are fully read. Directory structure, byte and
+node quotas, paired-root exclusion, and current authority are checked on every
+walk, including rounds with no pending delivery.
+
+The cache retains at most 64 subtree/file descriptors across the whole job,
+including each retained subtree root. Pending old subtrees and newly built
+caches share this allowance; uncached files continue through full hashing.
+Cached digests expire after three reuse rounds, forcing a complete content read
+on the next round. Partial sibling edits and delivery-page boundaries cannot
+refresh their age. Any failed or cancelled scan drops reuse eligibility.
+The cache retains digest metadata and file custody, never file contents.
+
+The version includes file/tree kind, content size, canonical ATP Merkle root and
+structural metadata commitment. This detects an empty file becoming an empty
+directory as well as ordinary content changes. Sender preparation independently
+verifies that exact version before sending an offer and retains the scanned size
+as its read ceiling, so a changed source cannot expand a previously admitted
+budget. Only confirmed atomic publication and cleanup advance the version
+ledger. Cancellation preserves already published items and removes unfinished
+private staging under the original job's owner and deadline.
 
 ## Local reconciliation engine
 
