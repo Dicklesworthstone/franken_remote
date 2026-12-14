@@ -206,6 +206,11 @@ impl ControllerJob {
                 if let Err(retirement) = receiver.retire(q) {
                     return Err(LiveError::Receive(retirement));
                 }
+                // A previously retained disk failure stays the owning job's
+                // outcome after its proof drains or the peer retires Files.
+                // A later Closed result must not replace that first cause.
+                // Foreign connections and failed retirement remain distinct.
+                return Err(self.status.failure.unwrap_or(error));
             }
         }
         result

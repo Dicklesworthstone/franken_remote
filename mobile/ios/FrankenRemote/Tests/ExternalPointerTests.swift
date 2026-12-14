@@ -52,7 +52,7 @@ final class ExternalPointerTests: XCTestCase {
                       CGPoint(x: image.maxX, y: image.midY),
                       CGPoint(x: image.midX, y: image.minY - 1),
                       CGPoint(x: image.midX, y: image.maxY),
-                      CGPoint(x: .infinity, y: 50)] {
+                      CGPoint(x: CGFloat.infinity, y: 50)] {
             pointer.hover(at: point, time: 2, now: 2)
         }
         XCTAssertTrue(sink.calls.isEmpty)
@@ -560,7 +560,7 @@ final class ExternalPointerTests: XCTestCase {
                        time: 1.1, now: 2)
         scroll(pointer, .changed, CGPoint(x: 0, y: 54), time: 3)
         XCTAssertEqual(sink.scrolls.count, 1)
-        scroll(pointer, .began, CGPoint(x: .nan, y: 18), time: 4)
+        scroll(pointer, .began, CGPoint(x: CGFloat.nan, y: 18), time: 4)
         XCTAssertEqual(sink.scrolls.count, 1)
         XCTAssertFalse(pointer.isScrolling)
     }

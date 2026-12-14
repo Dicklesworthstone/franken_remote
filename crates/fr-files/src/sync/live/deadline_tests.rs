@@ -272,6 +272,21 @@ fn disk_quota_failure_retains_its_refusal_until_the_native_reply_drains() {
         );
         assert_eq!(disk.last_result(), Some(original));
         assert_eq!(fs::read_dir(&destination).unwrap().count(), 0);
+        // A stopped original owner keeps its failure on every later service
+        // turn, while a foreign connection remains a distinct refusal.
+        assert_eq!(
+            client.service(&mut disk, &mut link.h, || true),
+            Err(LiveError::WrongConnection)
+        );
+        for _ in 0..3 {
+            assert_eq!(
+                client.service(&mut disk, &mut link.c, || true),
+                Err(LiveError::Worker)
+            );
+            assert_eq!(client.status().failure, Some(LiveError::Worker));
+            assert_eq!(disk.last_result(), Some(original));
+            assert_eq!(disk.state(), State::Retired);
+        }
         link.control_progress(&cx).await;
         clean(
             &cx,
