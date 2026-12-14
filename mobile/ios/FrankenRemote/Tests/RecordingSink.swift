@@ -16,6 +16,8 @@ final class RecordingSink: InputSink {
     }
     var calls: [Call] = []
     var keyResult = InputStatus.sent
+    var pointerResult = InputStatus.sent
+    var buttonResult = InputStatus.sent
     var supportsPixelScroll = false
     var scrollResult = InputStatus.sent
     var textResult = InputStatus.unsupported
@@ -27,9 +29,9 @@ final class RecordingSink: InputSink {
     /// Per-call answer for keys when set (usage, pressed) -> status.
     var keyAnswer: ((UInt16, Bool) -> InputStatus)?
 
-    func pointer(to point: CGPoint) -> InputStatus { calls.append(.pointer(point)); return .sent }
+    func pointer(to point: CGPoint) -> InputStatus { calls.append(.pointer(point)); return pointerResult }
     func button(_ button: PointerButton, pressed: Bool, at point: CGPoint) -> InputStatus {
-        calls.append(.button(button, pressed, point)); return .sent
+        calls.append(.button(button, pressed, point)); return buttonResult
     }
     func scroll(dx: Double, dy: Double, at point: CGPoint) -> InputStatus {
         calls.append(.scroll(dx, dy, point)); return scrollResult

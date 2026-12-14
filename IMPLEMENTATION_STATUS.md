@@ -1,5 +1,30 @@
 # Implementation status
 
+## Connect iPad external mouse and trackpad input (2026-12-13)
+
+The iOS remote surface now routes external hover, primary/secondary/middle
+button transitions, physical drags and native two-axis scrolling through the
+existing Rust-authorized input sink. Finger gestures retain their own path.
+Each scroll gesture keeps its negotiated unit, sensitivity and anchor; native
+cumulative movement is consumed once. Native callbacks recheck the current
+copied presentation, while Rust continues to enforce the original input grant,
+source/view identity, capabilities, deadlines and host cleanup.
+
+Cancellation, focus and viewport changes release the original confirmed holds.
+Presentation replacement discards local work under the original Rust owner.
+A cancelled physical hold remains suppressed until explicit all-up evidence;
+a later chord cannot reconstruct it. Stale callbacks cannot acquire a fresh
+lifetime or replay refused input. No new ABI, wire message or dependency is
+introduced.
+
+Forty focused XCTest cases cover mapping boundaries, buttons and chords, bounded
+contact state, original-owner retirement, cancellation, stale/native sample
+admission, refusal without retry and fixed scroll units. They are authored
+source coverage; final Swift compilation, XCTest execution and physical iPad
+mouse/trackpad qualification remain pending. Independent reviewers traced the
+UIKit integration and immediate Rust input failure/cleanup behavior. Tracking:
+`fr-ios-external-pointer-mcyd`.
+
 ## Reuse checked descendant digests during recursive folder scans (2026-12-13)
 
 Both directions of native recursive folder delivery now use bounded incremental
@@ -16,8 +41,10 @@ structure, sibling edits, inode replacement, root/limit changes, descriptor
 bounds, paging, forced full reads, and cancellation. They are added source
 coverage, not an executed test result or a measured throughput claim. The
 implementation has independent source review. After executor recovery, pinned
-package formatting and diff checks pass on the integrated source. Exact-toolchain
-compilation, strict Clippy and package tests are in progress. Tracking:
+package formatting and diff checks pass on the integrated source. Local test
+and strict-Clippy attempts were both terminated by SIGKILL while compiling the
+pinned Asupersync dependency, without a Rust diagnostic. They provide no compiled
+package or runtime result; hosted verification remains pending. Tracking:
 `fr-sync-incremental-scan-8r4c`.
 
 ## Retain folder transfer refusals through source cleanup (2026-12-13)

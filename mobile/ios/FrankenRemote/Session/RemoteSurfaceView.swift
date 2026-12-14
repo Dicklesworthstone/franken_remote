@@ -4,14 +4,24 @@ import UIKit
 /// The session's screen: the Metal picture, every touch, the hardware
 /// keyboard and the software keyboard with its extra-keys bar.
 ///
-/// Raw touches go to `TouchInterpreter` (no gesture recognizers: they would
-/// delay taps and fight each other). Hardware key presses become HID usages
+/// Finger touches go directly to `TouchInterpreter`. External pointer
+/// clicks have their own absolute-input translator; hover and native scroll
+/// recognizers never consume those finger touches. Hardware keys become HID usages
 /// one-for-one with no client-side repeat; software keyboard characters
 /// become US-layout key presses. Unicode and negotiated multi-character paste
 /// go to the host's text input once, without queueing, splitting or retry.
-final class RemoteSurfaceView: UIView, UIKeyInput {
+final class RemoteSurfaceView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     private var metalView = MTKView()
     let interpreter = TouchInterpreter()
+    private let externalPointer = ExternalPointer()
+    private lazy var pointerHover = UIHoverGestureRecognizer(target: self, action: #selector(pointerHovered(_:)))
+    private lazy var pointerScroll = UIPanGestureRecognizer(target: self, action: #selector(pointerScrolled(_:)))
+    /// Only native event time/button metadata is retained, never a UIEvent or an
+    /// input callback for later replay.
+    private var hoverSample: (time: TimeInterval, buttons: ExternalPointer.Buttons)?
+    private var scrollEventTime: TimeInterval?
+    private var surfaceVisible = true
+    private var externalPointerInUse = false
     private var renderer: MetalRenderer?
     private var feedback = UIImpactFeedbackGenerator(style: .light)
     private lazy var extraKeys = ExtraKeysBar(frame: CGRect(x: 0, y: 0, width: 320, height: 46))
@@ -31,6 +41,8 @@ final class RemoteSurfaceView: UIView, UIKeyInput {
     weak var session: RemoteSession? {
         willSet {
             if session !== newValue {
+                cancelExternalInput(at: CACurrentMediaTime())
+                externalPointer.replaceSink(newValue)
                 releaseKeys()
                 modifiers.clear()
                 setSoftwareKeyboard(false)
@@ -68,6 +80,7 @@ final class RemoteSurfaceView: UIView, UIKeyInput {
         }
         extraKeys.onDismiss = { [weak self] in self?.setSoftwareKeyboard(false) }
         accessibilityLabel = "Remote screen"
+        installExternalPointer()
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(keyboardFrameChanged(_:)),
                            name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
@@ -97,6 +110,7 @@ final class RemoteSurfaceView: UIView, UIKeyInput {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        if window == nil { cancelExternalInput(at: CACurrentMediaTime()) }
         updateRefreshRate()
     }
 
@@ -173,20 +187,18 @@ final class RemoteSurfaceView: UIView, UIKeyInput {
 
     /// Once per display refresh: events, retained-frame geometry, timers.
     private func refresh(_ time: CFTimeInterval) {
-        guard let session else { return }
+        guard surfaceVisible, let session else { return }
         session.pump()
         guard synchronizePresentation(at: time) else { return }
         let controlling = session.phase == .controlled
-        if interpreter.controlling != controlling {
-            interpreter.controlling = controlling
-            if !controlling { releaseKeys() }
-            if controlling, !isFirstResponder { becomeFirstResponder() }
-        }
+        if controlling, !isFirstResponder { becomeFirstResponder() }
         // The trackpad pointer starts where the host's cursor is, so the
         // first tap clicks under the cursor the user sees, and follows it
         // while this device is not moving it (the host moved its cursor). The
         // cursor is drawn at the pointer while the finger drives it.
-        let local = interpreter.localPointer(at: time)
+        // The native pointer has its own immediate on-screen position.
+        // Do not keep drawing a previous finger's predicted cursor over it.
+        let local = externalPointerInUse ? nil : interpreter.localPointer(at: time)
         if controlling, let cursor = renderer?.hostCursor, presentationIsCurrent() {
             if let pointer = interpreter.pointer {
                 if local == nil, hypot(pointer.x - cursor.x, pointer.y - cursor.y) > 1.5 {
@@ -205,7 +217,7 @@ final class RemoteSurfaceView: UIView, UIKeyInput {
     /// A lossy VIDEO event never establishes an input transform. The copied
     /// frame and its original owner must agree before gestures are serviced.
     private func synchronizePresentation(at time: CFTimeInterval) -> Bool {
-        guard let session, let renderer, let next = renderer.prepareFrame() else {
+        guard surfaceVisible, let session, let renderer, let next = renderer.prepareFrame() else {
             retirePresentation()
             return false
         }
@@ -222,6 +234,14 @@ final class RemoteSurfaceView: UIView, UIKeyInput {
         mapper.setPicture(next.picture, display: next.display, frame: next.frame)
         interpreter.mapper = mapper
         presentationFrame = next.frame
+        // Native callbacks may arrive before the next display refresh. Do
+        // not use its cached control flag to admit a physical event.
+        let controlling = session.phase == .controlled
+        if interpreter.controlling != controlling {
+            interpreter.controlling = controlling
+            if !controlling { releaseKeys() }
+        }
+        externalPointer.updatePresentation(mapper, controlling: controlling, at: time)
         return mapper.isReady
     }
 
@@ -236,6 +256,10 @@ final class RemoteSurfaceView: UIView, UIKeyInput {
     private func retirePresentation(at time: CFTimeInterval? = nil) {
         let hadPresentation = presentationFrame != nil
         interpreter.retirePresentation(at: time)
+        externalPointer.retirePresentation(at: time)
+        externalPointerInUse = false
+        hoverSample = nil
+        scrollEventTime = nil
         presentationFrame = nil
         renderer?.localCursor = nil
         if hadPresentation {
@@ -252,41 +276,176 @@ final class RemoteSurfaceView: UIView, UIKeyInput {
         }
     }
 
+    // MARK: External pointer
+
+    private func installExternalPointer() {
+        pointerHover.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
+        pointerScroll.allowedScrollTypesMask = .all
+        // Native scroll events have no touches. An empty allowed-touch
+        // list excludes fingers and pointer-button drags from this recognizer.
+        pointerScroll.allowedTouchTypes = []
+        for recognizer in [pointerHover as UIGestureRecognizer, pointerScroll] {
+            recognizer.cancelsTouchesInView = false
+            recognizer.delaysTouchesBegan = false
+            recognizer.delaysTouchesEnded = false
+            recognizer.delegate = self
+            addGestureRecognizer(recognizer)
+        }
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive event: UIEvent) -> Bool {
+        if gestureRecognizer === pointerHover {
+            guard event.type == .hover else { return false }
+            hoverSample = (event.timestamp, pointerButtons(event.buttonMask))
+        } else if gestureRecognizer === pointerScroll {
+            guard event.type == .scroll else { return false }
+            scrollEventTime = event.timestamp
+        }
+        return surfaceVisible && window != nil
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        (gestureRecognizer === pointerHover && otherGestureRecognizer === pointerScroll)
+            || (gestureRecognizer === pointerScroll && otherGestureRecognizer === pointerHover)
+    }
+
+    /// Check the copied frame's original owner at callback time. This is a
+    /// UI mapping check; Rust still decides whether each submission is valid.
+    private func prepareInput(at time: CFTimeInterval) -> Bool {
+        guard surfaceVisible, window != nil, synchronizePresentation(at: time) else { return false }
+        guard presentationIsCurrent() else { retirePresentation(at: time); return false }
+        return true
+    }
+
+    @objc private func pointerHovered(_ recognizer: UIHoverGestureRecognizer) {
+        let now = CACurrentMediaTime()
+        // Save before synchronization: retiring a previous presentation
+        // deliberately clears the stored native event timestamps.
+        guard let sample = hoverSample, prepareInput(at: now) else { return }
+        switch recognizer.state {
+        case .began, .changed:
+            guard interpreter.isIdle else { return }
+            externalPointerInUse = true
+            externalPointer.hover(at: recognizer.location(in: self),
+                                  buttons: sample.buttons, time: sample.time, now: now)
+        case .ended:
+            if !bounds.contains(recognizer.location(in: self)) {
+                externalPointer.cancel(at: now)
+            }
+        case .cancelled, .failed:
+            externalPointer.cancel(at: now)
+        default:
+            break
+        }
+    }
+
+    @objc private func pointerScrolled(_ recognizer: UIPanGestureRecognizer) {
+        let now = CACurrentMediaTime()
+        guard let time = scrollEventTime, prepareInput(at: now) else { return }
+        let phase: ExternalPointer.ScrollPhase
+        switch recognizer.state {
+        case .began:
+            interpreter.cancelAll()
+            externalPointerInUse = true
+            phase = .began
+        case .changed: phase = .changed
+        case .ended: phase = .ended
+        case .cancelled, .failed: phase = .cancelled
+        default: return
+        }
+        externalPointer.scroll(phase, translation: recognizer.translation(in: self),
+                               at: recognizer.location(in: self), time: time, now: now,
+                               pointsPerLine: Double(interpreter.scroller.pointsPerLine),
+                               preciseScale: Double(interpreter.scroller.preciseScale))
+    }
+
+    private func pointerButtons(_ mask: UIEvent.ButtonMask) -> ExternalPointer.Buttons {
+        var buttons: ExternalPointer.Buttons = []
+        if mask.contains(.primary) { buttons.insert(.primary) }
+        if mask.contains(.secondary) { buttons.insert(.secondary) }
+        if mask.contains(.button(3)) { buttons.insert(.middle) }
+        return buttons
+    }
+
+    private func cancelExternalInput(at time: CFTimeInterval) {
+        if presentationIsCurrent() {
+            externalPointer.cancel(at: time)
+        } else {
+            externalPointer.retirePresentation(at: time)
+        }
+        hoverSample = nil
+        scrollEventTime = nil
+    }
+
     // MARK: Touches
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard synchronizePresentation(at: CACurrentMediaTime()) else { return }
+        let now = CACurrentMediaTime()
+        guard prepareInput(at: now) else { return }
         feedback.prepare()
         for touch in touches {
-            guard presentationIsCurrent() else { retirePresentation(); return }
-            handle(interpreter.began(id(touch), at: touch.location(in: self), time: touch.timestamp))
+            guard presentationIsCurrent() else { retirePresentation(at: now); return }
+            if touch.type == .indirectPointer {
+                guard let event else { cancelExternalInput(at: now); continue }
+                interpreter.cancelAll()
+                externalPointerInUse = true
+                externalPointer.contact(.began, id: id(touch), buttons: pointerButtons(event.buttonMask),
+                                        at: touch.location(in: self), time: touch.timestamp, now: now)
+            } else {
+                externalPointer.cancel(at: now)
+                externalPointerInUse = false
+                handle(interpreter.began(id(touch), at: touch.location(in: self), time: touch.timestamp))
+            }
         }
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard synchronizePresentation(at: CACurrentMediaTime()) else { return }
+        let now = CACurrentMediaTime()
+        guard prepareInput(at: now) else { return }
         for touch in touches {
-            // Coalesced samples keep fast strokes smooth on 120 Hz screens.
+            guard presentationIsCurrent() else { retirePresentation(at: now); return }
+            if touch.type == .indirectPointer {
+                guard let event else { cancelExternalInput(at: now); continue }
+                externalPointer.contact(.moved, id: id(touch), buttons: pointerButtons(event.buttonMask),
+                                        at: touch.location(in: self), time: touch.timestamp, now: now)
+                continue
+            }
+            // Coalesced finger samples keep fast strokes smooth on 120 Hz screens.
             let samples = event?.coalescedTouches(for: touch) ?? [touch]
             for sample in samples {
-                guard presentationIsCurrent() else { retirePresentation(); return }
+                guard presentationIsCurrent() else { retirePresentation(at: now); return }
                 handle(interpreter.moved(id(touch), to: sample.location(in: self), time: sample.timestamp))
             }
         }
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard synchronizePresentation(at: CACurrentMediaTime()) else { return }
+        let now = CACurrentMediaTime()
+        guard prepareInput(at: now) else { return }
         for touch in touches {
-            guard presentationIsCurrent() else { retirePresentation(); return }
-            handle(interpreter.ended(id(touch), at: touch.location(in: self), time: touch.timestamp))
+            guard presentationIsCurrent() else { retirePresentation(at: now); return }
+            if touch.type == .indirectPointer {
+                guard let event else { cancelExternalInput(at: now); continue }
+                externalPointer.contact(.ended, id: id(touch), buttons: pointerButtons(event.buttonMask),
+                                        at: touch.location(in: self), time: touch.timestamp, now: now)
+            } else {
+                handle(interpreter.ended(id(touch), at: touch.location(in: self), time: touch.timestamp))
+            }
         }
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard presentationIsCurrent() else { retirePresentation(); return }
+        let now = CACurrentMediaTime()
+        guard presentationIsCurrent() else { retirePresentation(at: now); return }
         for touch in touches {
-            handle(interpreter.cancelled(id(touch), time: touch.timestamp))
+            if touch.type == .indirectPointer {
+                guard let event else { cancelExternalInput(at: now); continue }
+                externalPointer.contact(.cancelled, id: id(touch), buttons: pointerButtons(event.buttonMask),
+                                        at: touch.location(in: self), time: touch.timestamp, now: now)
+            } else {
+                handle(interpreter.cancelled(id(touch), time: touch.timestamp))
+            }
         }
     }
 
@@ -297,7 +456,12 @@ final class RemoteSurfaceView: UIView, UIKeyInput {
     private func updateViewport(_ update: (inout PictureMapper) -> Void) {
         let time = CACurrentMediaTime()
         if presentationFrame != nil, !presentationIsCurrent() { retirePresentation(at: time) }
-        interpreter.updateViewport(at: time, update)
+        var next = interpreter.mapper
+        update(&next)
+        guard next != interpreter.mapper else { return }
+        cancelExternalInput(at: time)
+        interpreter.updateViewport(at: time) { $0 = next }
+        externalPointer.updatePresentation(next, controlling: interpreter.controlling, at: time)
     }
 
     func zoomToFit() {
@@ -341,6 +505,8 @@ final class RemoteSurfaceView: UIView, UIKeyInput {
     override func resignFirstResponder() -> Bool {
         let resigned = super.resignFirstResponder()
         if resigned {
+            cancelExternalInput(at: CACurrentMediaTime())
+            interpreter.cancelAll()
             releaseKeys()
             if softwareKeyboard {
                 softwareKeyboard = false
@@ -444,9 +610,11 @@ final class RemoteSurfaceView: UIView, UIKeyInput {
 
     // Hardware keyboards: one press, one release, no repeat.
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        let current = prepareInput(at: CACurrentMediaTime())
         var unhandled = Set<UIPress>()
         for press in presses {
-            guard let usage = hidUsage(press), interpreter.controlling, let session else {
+            guard current, presentationIsCurrent(), interpreter.controlling,
+                  let usage = hidUsage(press), let session else {
                 unhandled.insert(press)
                 continue
             }
@@ -471,7 +639,7 @@ final class RemoteSurfaceView: UIView, UIKeyInput {
                 continue
             }
             heldKeys.remove(usage)
-            session?.key(usage, pressed: false)
+            if presentationIsCurrent() { session?.key(usage, pressed: false) }
         }
         if unhandled.isEmpty { return }
         if cancelled {
@@ -501,6 +669,7 @@ final class RemoteSurfaceView: UIView, UIKeyInput {
     /// lifetime. Cover the remote pixels even if iOS stops display callbacks
     /// before the renderer can submit its black drawable.
     func setSurfaceVisible(_ visible: Bool) {
+        surfaceVisible = visible
         session?.setVisible(visible)
         renderer?.setVisible(visible)
         if visible, metalView.isHidden {

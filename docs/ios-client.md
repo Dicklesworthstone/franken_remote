@@ -653,6 +653,68 @@ the separate line-scroll gesture producer described below.
   tap again: locked; again: off), arrows, forward delete, Home/End, Page
   Up/Down and F1–F12.
 
+### External mouse and trackpad
+
+On iPad, an external mouse or trackpad controls the host with absolute
+coordinates while control is granted. The finger **Trackpad / Direct touch**
+setting does not change the physical pointer's behavior.
+
+| External input | Host input |
+| --- | --- |
+| Hover over the picture | Absolute pointer motion |
+| Primary click and drag | Immediate primary-button press, motion and release |
+| Secondary click / trackpad secondary click | Secondary-button press and release |
+| Middle click | Middle-button press and release |
+| Wheel or two-finger trackpad scroll | Horizontal and vertical scrolling at the original pointer position |
+| Hardware keyboard plus pointer | Existing HID key/modifier path alongside physical pointer input |
+
+`RemoteSurfaceView` routes `UITouch.TouchType.indirectPointer` to the bounded
+`ExternalPointer` translator. Those contacts never enter the finger tap,
+long-press or pinch state machine. Hover uses `UIHoverGestureRecognizer`;
+native scroll uses a `UIPanGestureRecognizer` with
+`allowedScrollTypesMask = .all` and no allowed touch types, preserving raw
+finger handling. The app explicitly opts into
+`UIApplicationSupportsIndirectInputEvents`. These are the UIKit APIs described
+in Apple's [trackpad and mouse input session](https://developer.apple.com/videos/play/wwdc2020/10094/)
+and [native scroll documentation](https://developer.apple.com/documentation/uikit/uipangesturerecognizer/allowedscrolltypesmask).
+
+A drag retains its original picture mapping and at most three physical button
+contacts, each with its own immutable begin time. A scroll retains its original
+begin time, picture anchor, negotiated line/precise unit and speed setting.
+A delayed predecessor callback cannot release a newer contact (including a
+reused secondary identifier in a chord) or clear a newer scroll accumulator. Native cumulative translation contributes only its new
+delta; picture resolution, local zoom and display density do not scale it.
+UIKit has already applied the device's natural-scroll preference. The app adds
+no second momentum producer and never retries a refused delta or converts a
+refused precise gesture to lines. Hover during a drag or scroll sends no
+competing pointer event, so it cannot erase a fractional scroll remainder.
+
+Every native callback checks the copied frame's current original owner.
+New motion/button/scroll input refuses samples before a new mapping,
+out-of-order samples and callbacks at least 250 ms old. Release-only
+cancellation still cleans up the original contact's confirmed holds;
+Rust's existing source, view, capability and submission-deadline checks
+apply independently.
+A new decoded frame with unchanged geometry does not interrupt a drag.
+Leaving the picture releases only confirmed held buttons at the last valid
+coordinate. Focus loss, a finger taking over or a local viewport change ends
+the current gesture. A cancelled held sequence stays suppressed until all
+buttons are up, including a fresh button-free hover; a secondary click cannot
+recreate a primary press that was held during cancellation.
+When a source or presentation is retired, the translator
+discards its state without sending an old release into the replacement;
+the original Rust owner performs host-held-state cleanup. Hardware-key
+admission also checks the current presentation at callback time.
+
+The added `ExternalPointerTests` cover mapping edges, button chords, duplicate
+callbacks, cancellation, refusal, native scroll units, stale samples and
+presentation replacement through a recording sink. At implementation time,
+the new Swift tests and UIKit integration have not yet been executed; their
+results belong to the [iOS client workflow](../.github/workflows/ios-client.yml).
+A physical iPad mouse/trackpad session against a host remains unqualified,
+including native event-delivery cadence, wheel/trackpad feel and observed
+host application effects.
+
 ### Touch
 
 Without control, touches move only the view: drag pans a zoomed picture, pinch
@@ -836,8 +898,8 @@ own screen.
   text-composition interface, and live device qualification of the
   committed-Unicode callback path. The callback and
   negotiation regressions establish source policy, not native OS insertion.
-- iPad pointer devices as a real mouse (hover, secondary click) and audio.
-  Approved display selection, cleanup-confirmed switching and native text
-  clipboard integration are implemented above; Apple-build and native device
-  clipboard qualification remain outstanding.
+- Physical-device qualification of the external mouse/trackpad path above,
+  plus audio implementation. Approved display selection, cleanup-confirmed
+  switching and native text clipboard integration are implemented above;
+  Apple-build and native device clipboard qualification remain outstanding.
 - Release signing, App Store entitlements and a device-tested build.
