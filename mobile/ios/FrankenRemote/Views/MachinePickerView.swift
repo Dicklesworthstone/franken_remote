@@ -91,6 +91,13 @@ struct MachinePickerView: View {
                     }
                 }
                 if !store.hosts.isEmpty || model.hasDirectoryMachines {
+                    if model.starting == nil && model.reconnectOffer == nil {
+                        Section {
+                            Toggle("Share clipboard text for one connection", isOn: $model.shareClipboardOnce)
+                        } footer: {
+                            Text("After you take control, copied text can go both ways. iOS may ask before pasting. Leave this off to control the computer without sharing text.")
+                        }
+                    }
                     DirectorySection(listing: model.listing, snapshot: model.directorySnapshot,
                                      current: model.directoryIsCurrent, asking: model.listingFrom) { machine, control in
                         model.connect(machine, control: control, windowPixels: pictureWindow.pixels)

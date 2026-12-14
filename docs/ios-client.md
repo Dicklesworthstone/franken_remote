@@ -507,8 +507,10 @@ establish those results.
 
 ## Text clipboard
 
-Opening a control-capable session now requests the existing native text
-clipboard capability by default. It starts only after the host grants control,
+Turn on **Share clipboard text for one connection** below Machines before
+opening a control-capable session. The choice starts off and expires on the
+next connection attempt or when the app leaves the foreground. Normal control
+works without reading clipboard text. Sharing starts only after the host grants control,
 both peers negotiate clipboard support and the original lane completes its
 readiness exchange. A view-only connection never requests it. A host that lacks
 or declines this optional capability leaves ordinary viewing and control
@@ -548,7 +550,9 @@ returned NSString and operating-system clipboard copies; the app does not claim
 to erase those objects.
 
 UIKit metadata, including `hasStrings` and pasteboard types, is sampled without
-requesting text. The actual `string` access remains subject to iOS's cross-app
+requesting text. The original worker reads the Sendable pasteboard's string
+outside the UI queue between synchronous foreground and revision checks.
+This keeps the interface responsive while waiting for iOS's cross-app
 paste permission. Denial is a native refusal, never a successful empty copy or
 a bypass of the operating-system prompt. Publications set
 `UIPasteboardOptionLocalOnly`, preventing this app's received text from being

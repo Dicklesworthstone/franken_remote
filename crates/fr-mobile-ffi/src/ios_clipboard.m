@@ -1,4 +1,4 @@
-// UIKit stays on the main queue. The caller is the original isolated clipboard
+// UI checks and writes stay on the main queue. The original isolated clipboard
 // worker and keeps every buffer and guard alive until dispatch_sync returns.
 // No abandoned async block can read or publish after native cleanup completes.
 #import <UIKit/UIKit.h>
@@ -90,36 +90,50 @@ int fr_ios_clipboard_read(const char *owned, FrClipboardMetadata expected,
     if (!gate || !context || !out || !length || capacity == 0 || capacity > 1048576)
         return FR_CLIP_UNAVAILABLE;
     *length = 0;
+    if ([NSThread isMainThread]) return FR_CLIP_UNAVAILABLE;
     __block int result = FR_CLIP_UNAVAILABLE;
+    __block UIPasteboard *board = nil;
+    __block NSString *type = nil;
     main_call(^{ @autoreleasepool { @try {
-        NSString *type = marker(owned);
+        type = marker(owned);
         if ((owned && !type) || !permitted(gate, context)) return;
-        UIPasteboard *board = UIPasteboard.generalPasteboard;
-        FrClipboardMetadata before = {0}, after = {0};
-        if (!metadata(board, type, &before) || !same(before, expected)) {
+        UIPasteboard *candidate = UIPasteboard.generalPasteboard;
+        FrClipboardMetadata before = {0};
+        if (!metadata(candidate, type, &before) || !same(before, expected)) {
             result = FR_CLIP_CHANGED; return;
         }
-        // This is the only content read. iOS controls its cross-app paste
-        // permission; denial never becomes empty successful clipboard text.
-        if (!permitted(gate, context)) return;
+        if (permitted(gate, context)) board = candidate;
+    } @catch (__unused NSException *exception) {} } });
+    if (!board || !gate(context)) return result;
+
+    // UIPasteboard is Sendable. Cross-app text may wait for a system paste
+    // decision. Keep that wait on the original worker so the main queue can
+    // service consent, Turn off, and deactivation. Never dispatch a detached
+    // operation or return a result after the original permission expired.
+    @autoreleasepool { @try {
         NSString *value = board.string;
-        if (!value) { result = FR_CLIP_NO_TEXT; return; }
-        if (value.length > capacity) { result = FR_CLIP_LIMIT; return; }
+        if (!value) return FR_CLIP_NO_TEXT;
+        if (!gate(context)) return FR_CLIP_UNAVAILABLE;
+        if (value.length > capacity) return FR_CLIP_LIMIT;
         NSUInteger used = 0;
         NSRange remaining = NSMakeRange(0, value.length);
         BOOL complete = [value getBytes:out maxLength:capacity usedLength:&used
                               encoding:NSUTF8StringEncoding options:0
                                  range:NSMakeRange(0, value.length) remainingRange:&remaining];
         if ((!complete && value.length != 0) || remaining.length != 0 || used > capacity) {
-            result = FR_CLIP_LIMIT; return;
+            return FR_CLIP_LIMIT;
         }
-        if (!metadata(board, type, &after) || !same(before, after)) {
-            result = FR_CLIP_CHANGED; return;
-        }
-        if (!permitted(gate, context)) return;
-        *length = used;
-        result = FR_CLIP_OK;
-    } @catch (__unused NSException *exception) {} } });
+        main_call(^{ @autoreleasepool { @try {
+            if (!permitted(gate, context)) return;
+            FrClipboardMetadata after = {0};
+            if (!metadata(board, type, &after) || !same(expected, after)) {
+                result = FR_CLIP_CHANGED; return;
+            }
+            if (!permitted(gate, context)) return;
+            *length = used;
+            result = FR_CLIP_OK;
+        } @catch (__unused NSException *exception) {} } });
+    } @catch (__unused NSException *exception) { return FR_CLIP_UNAVAILABLE; } }
     return result;
 }
 

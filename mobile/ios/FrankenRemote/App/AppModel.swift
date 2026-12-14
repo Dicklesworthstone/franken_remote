@@ -132,6 +132,8 @@ final class AppModel: ObservableObject {
     /// Retains the same closed owner if cleanup is interrupted a second time.
     private var resuming: ReconnectOffer?
     private var sceneIsActive = false
+    /// Scoped to the next picker connection, never persisted or replayed.
+    @Published var shareClipboardOnce = false
     @Published var startError: String?
     @Published private(set) var online = true
     @Published private(set) var pathDescription = ""
@@ -199,6 +201,8 @@ final class AppModel: ObservableObject {
         // while another scene owns the foreground.
         guard sceneIsActive else { return }
         let observeFirst = offer != nil || retryViewing
+        let shareText = shareClipboardOnce && control && !observeFirst && setup == nil
+        shareClipboardOnce = false
         cancelDisplaySwitch()
         reconnectOffer = nil
         startError = nil
@@ -215,7 +219,7 @@ final class AppModel: ObservableObject {
         let retirement = offer?.retirement ?? retiringSession
         let directoryQuery = listingFrom == host.name ? listingTask : nil
         guard directoryQuery != nil || receiveFiles || retiredReceiver != nil || offer != nil || retirement != nil else {
-            start(host, control: control, picture: picture, requestControl: observeFirst ? false : nil, clipboard: !observeFirst, setup: setup)
+            start(host, control: control, picture: picture, requestControl: observeFirst ? false : nil, clipboard: shareText, setup: setup)
             return
         }
         starting = SessionStart(host: host, control: control, picture: picture, receiveFiles: receiveFiles, setup: setup)
@@ -278,7 +282,7 @@ final class AppModel: ObservableObject {
             self.resuming = nil
             self.retiringSession = nil
             self.start(host, control: control, picture: picture, requestControl: observeFirst ? false : nil,
-                       download: download, clipboard: !observeFirst, setup: setup)
+                       download: download, clipboard: shareText, setup: setup)
         }
     }
 
@@ -329,7 +333,7 @@ final class AppModel: ObservableObject {
     }
 
     private func start(_ host: SavedHost, control: Bool, picture: PictureRequest, requestControl: Bool? = nil,
-                       download: FileDownloadResource? = nil, clipboard: Bool = true, setup: MachineSetup? = nil) {
+                       download: FileDownloadResource? = nil, clipboard: Bool = false, setup: MachineSetup? = nil) {
         do {
             let next = try RemoteSession(host: host, control: control,
                                          requestControl: control && (requestControl ?? settings.controlOnConnect),
@@ -621,6 +625,7 @@ final class AppModel: ObservableObject {
 
     /// The scene moved between foreground and background.
     func scenePhaseChanged(_ phase: ScenePhase) {
+        if phase != .active { shareClipboardOnce = false }
         switch phase {
         case .background:
             sceneIsActive = false

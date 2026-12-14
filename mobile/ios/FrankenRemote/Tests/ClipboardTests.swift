@@ -2,6 +2,37 @@ import XCTest
 @testable import FrankenRemote
 
 final class ClipboardTests: XCTestCase {
+    @MainActor
+    func testControlDoesNotReadClipboardWithoutAnExplicitChoice() throws {
+        for (control, optIn, expected) in [(true, false, false), (true, true, true), (false, true, false)] {
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+            let store = HostStore(defaults: defaults, isValidName: { _ in true })
+            let settings = AppSettings(defaults: defaults)
+            settings.controlOnConnect = true
+            let model = AppModel(store: store, settings: settings, monitor: nil)
+            defer { model.disconnect() }
+            model.scenePhaseChanged(.active)
+            model.shareClipboardOnce = optIn
+            model.connect(try XCTUnwrap(store.add("work.tailtest.ts.net", port: 8443)), control: control)
+            let session = try XCTUnwrap(model.session)
+            XCTAssertEqual(session.controlCapable, control)
+            XCTAssertEqual(session.clipboardRequested, expected)
+            XCTAssertFalse(model.shareClipboardOnce)
+        }
+    }
+
+    @MainActor
+    func testLeavingThePickerRetiresClipboardChoice() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+        let model = AppModel(store: HostStore(defaults: defaults, isValidName: { _ in true }),
+                             settings: AppSettings(defaults: defaults), monitor: nil)
+        model.scenePhaseChanged(.active)
+        model.shareClipboardOnce = true
+        model.scenePhaseChanged(.inactive)
+        model.scenePhaseChanged(.active)
+        XCTAssertFalse(model.shareClipboardOnce)
+    }
+
     func testStartingControlDoesNotClaimNativeClipboardOrPublication() {
         let status = ClipboardStatus(requested: true)
         XCTAssertTrue(status.enabled)
