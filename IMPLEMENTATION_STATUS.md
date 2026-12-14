@@ -1,5 +1,21 @@
 # Implementation status
 
+## Retain folder transfer refusals through source cleanup (2026-12-13)
+
+The original source job now records a validated terminal ATP batch refusal
+before waiting for its source worker to join. A receiver's disk-quota refusal
+can retire the file lane immediately; subsequent service must retain that
+original reason instead of reporting a generic closed transport. Source cleanup
+still completes independently, and original publication receipts remain intact.
+
+The existing real UDP/TLS quota regression now checks both owning reports and
+the retained refusal after cleanup. Its assertion follows receipt custody into
+the completed batch rather than requiring a transient transfer to remain alive.
+Test fixtures are shared once within the library so the package's strict Clippy
+lane can check this path. Pinned formatting and diff validation pass; compiled
+tests and hosted package gates are pending at this source revision. Tracking:
+`fr-folder-refusal-custody-hvgy`.
+
 ## Keep native clock failures terminal across session wrappers (2026-12-02)
 
 Persistent reconnect now preserves explicit invalid-clock failures through the

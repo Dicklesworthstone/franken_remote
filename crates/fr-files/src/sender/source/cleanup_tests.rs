@@ -1,12 +1,8 @@
 //! Real file publication on the original UDP/TLS lane, followed by explicit
 //! source-thread cleanup faults. No fault substitutes for an ATP proof.
-#[allow(dead_code)]
-#[path = "../../../tests/native_support/mod.rs"]
-mod native_support;
-
 use super::super::{Error, Outcome, Policy, Receipt, Sender, Stage, batch::Selection};
 use super::*;
-use crate::receive::Publication;
+use crate::{native_support, receive::Publication};
 use native_support::{Running, clock, runtime};
 use std::{fs, time::Instant};
 

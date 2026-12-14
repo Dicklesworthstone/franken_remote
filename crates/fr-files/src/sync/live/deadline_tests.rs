@@ -1,11 +1,8 @@
 //! Real UDP/TLS and original folder owners. Only the time left in the
 //! handshake or round is shortened; normal path allowances exceed both.
-#[allow(dead_code)]
-#[path = "../../../tests/native_support/mod.rs"]
-mod native_support;
-
 use super::*;
 use crate::{
+    native_support::{Link, clock, runtime},
     quic::Configuration,
     receive::Limits,
     sender::{Policy as SendPolicy, Sender},
@@ -13,7 +10,6 @@ use crate::{
     sync::{HostConfig, HostJob},
 };
 use asupersync::cx::Cx;
-use native_support::{Link, clock, runtime};
 use std::{fs, os::unix::fs::DirBuilderExt, path::Path, time::Duration};
 
 const SHORT_US: u64 = 250_000;
@@ -237,29 +233,42 @@ fn disk_quota_failure_retains_its_refusal_until_the_native_reply_drains() {
         }
         assert_eq!(client.collect_after_close(&disk), Ok(()));
         assert_eq!(client.status().failure, Some(LiveError::Worker));
+        let refusal = LiveError::Transfer(crate::sender::batch::Stop::ControllerRefused(
+            Reason::Resource,
+        ));
         let until = clock(&cx) + 3_000_000;
         loop {
             assert!(clock(&cx) < until, "original disk refusal did not drain");
             link.drive(&cx).await;
             if let Err(error) = host.service(&mut sender, &mut link.h, || true) {
-                assert_eq!(
-                    error,
-                    LiveError::Transfer(crate::sender::batch::Stop::ControllerRefused(
-                        Reason::Resource,
-                    ))
-                );
+                assert_eq!(error, refusal);
+                assert_eq!(host.status().failure, Some(refusal));
             }
             if let Err(error) = client.service(&mut disk, &mut link.c, || true) {
                 assert_eq!(error, LiveError::Worker);
                 assert_eq!(disk.state(), State::Retired);
             }
-            if sender.result().is_some() && disk.state() == State::Retired {
+            if host.last_receipt().is_some() && disk.state() == State::Retired {
                 break;
             }
         }
+        // The transient transfer may already have joined and moved its receipt
+        // into the retained batch report. Both owning reports must keep the
+        // original refusal, regardless of the source-thread scheduling.
+        let receipt = host.last_receipt().unwrap();
         assert_eq!(
-            sender.result().unwrap().outcome,
+            receipt.outcome,
             crate::sender::Outcome::ControllerRefused(Reason::Resource)
+        );
+        assert_eq!(host.status().failure, Some(refusal));
+        assert_eq!(host.status().confirmed_publications, 0);
+        let report = sender.batch_report().unwrap();
+        assert_eq!(report.receipts().collect::<Vec<_>>(), vec![receipt]);
+        assert_eq!(
+            report.stop,
+            Some(crate::sender::batch::Stop::ControllerRefused(
+                Reason::Resource
+            ))
         );
         assert_eq!(disk.last_result(), Some(original));
         assert_eq!(fs::read_dir(&destination).unwrap().count(), 0);
@@ -272,6 +281,9 @@ fn disk_quota_failure_retains_its_refusal_until_the_native_reply_drains() {
             &mut client,
             &mut disk,
         );
+        assert_eq!(host.last_receipt(), Some(receipt));
+        assert_eq!(host.status().failure, Some(refusal));
+        assert!(host.status().cleanup_complete);
         drop((disk, client, sender, host));
         fs::remove_dir_all(root).unwrap();
     });

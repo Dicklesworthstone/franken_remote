@@ -206,7 +206,7 @@ fn resume_after_durability_unknown(round: &Round, failure: &SyncRoundFailure, co
         .run(&failure.baseline, 2, || Err(SyncError::AuthorityRevoked))
         .unwrap_err();
     assert_eq!(refused.error, SyncError::AuthorityRevoked);
-    assert!(refused.published.is_empty());
+    assert_eq!(refused.published, []);
     assert_eq!(refused.baseline, failure.baseline);
     assert!(!destination.0.join("c-after").exists());
 
@@ -229,12 +229,12 @@ fn resume_after_durability_unknown(round: &Round, failure: &SyncRoundFailure, co
     );
     assert_eq!(fs::read(destination.0.join("c-after")).unwrap(), b"after");
     let settled = round.run(&retry.baseline, 4, || Ok(())).unwrap();
-    assert!(settled.published.is_empty());
+    assert_eq!(settled.published, []);
     assert_eq!(destination.entries(), if conflict { 4 } else { 3 });
 
     fs::remove_file(destination.0.join(uncertain.published_name())).unwrap();
     let removed = round.run(&settled.baseline, 5, || Ok(())).unwrap();
-    assert!(removed.published.is_empty());
+    assert_eq!(removed.published, []);
     assert!(!destination.0.join(uncertain.published_name()).exists());
     assert_eq!(destination.entries(), if conflict { 3 } else { 2 });
     deliver_new_source_version(round, &removed.baseline, conflict);
@@ -269,6 +269,6 @@ fn deliver_new_source_version(round: &Round, baseline: &SyncBaseline, conflict: 
     // The receipt suppresses only the old hash, not future source edits;
     // the newly delivered version also converges without another copy.
     let settled = round.run(&changed.baseline, 7, || Ok(())).unwrap();
-    assert!(settled.published.is_empty());
+    assert_eq!(settled.published, []);
     assert_eq!(destination.entries(), if conflict { 4 } else { 3 });
 }

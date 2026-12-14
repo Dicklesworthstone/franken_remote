@@ -370,6 +370,11 @@ Already published files remain published, with their durability and cleanup
 results retained separately; unfinished staging is cancelled under the existing
 worker owner. State acknowledgements wait for disk/proof/network drain and
 never turn a failed cleanup or uncertain durability result into success.
+The source retains an authenticated terminal transfer refusal as soon as it is
+known, including a receiver's disk-quota refusal. If that refusal retires the
+file channel before the source worker joins, later service turns preserve the
+original reason and receipt while still requiring the original cleanup. Channel
+closure is not a replacement diagnosis for an already known refusal.
 Neither the job, its accepted destination nor its ledger is replayed by a
 reconnecting viewer. Start a new explicit job to authorize another session.
 

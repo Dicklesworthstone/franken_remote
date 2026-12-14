@@ -641,19 +641,18 @@ impl HostJob {
         let turn = sender.service(q, &mut *authorize).map_err(LiveError::Send);
         self.observe_report(sender)?;
         turn?;
-        if let Some(batch::Report {
-            stop: Some(batch::Stop::Cleanup(error)),
-            ..
-        }) = sender.batch_report()
-        {
-            return Err(LiveError::Send(error));
+        if let Some(stop) = sender.batch_report().and_then(|report| report.stop) {
+            // A refusal retires the file lane before the source necessarily
+            // joins. Preserve that original outcome now: a later lane check
+            // must not replace it with Closed while cleanup is still pending.
+            return Err(match stop {
+                batch::Stop::Cleanup(error) => LiveError::Send(error),
+                stop => LiveError::Transfer(stop),
+            });
         }
         if let Some(report) = sender.batch_report()
             && report.complete
         {
-            if let Some(stop) = report.stop {
-                return Err(LiveError::Transfer(stop));
-            }
             if report.receipts().len() != self.versions.len() {
                 return Err(LiveError::WrongPhase);
             }

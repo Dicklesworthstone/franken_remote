@@ -1,12 +1,8 @@
 //! Reply-handler coverage of both directions and durability states at expiry.
-//! The source reaches AwaitingProof on the real upload lane; reply bytes below
+//! The source reaches `AwaitingProof` on the real upload lane; reply bytes below
 //! are protocol fixtures, not claims of a second real filesystem publication.
-#[allow(dead_code)]
-#[path = "../../tests/native_support/mod.rs"]
-mod native_support;
-
 use super::*;
-use native_support::{Running, clock, runtime};
+use crate::native_support::{Running, clock, runtime};
 use std::{fs, time::Instant};
 
 fn completion(

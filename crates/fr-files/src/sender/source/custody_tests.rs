@@ -205,14 +205,10 @@ fn permission_revocation_discards_a_payload_read_while_its_owner_is_stalled() {
 }
 
 #[cfg(target_os = "linux")]
-#[allow(dead_code)]
-#[path = "../../../tests/native_support/mod.rs"]
-mod native_support;
-
-#[cfg(target_os = "linux")]
 #[test]
 fn paused_authorized_sender_sources_stop_without_a_sender_or_network_turn() {
     use super::super::{Outcome, Sender};
+    use crate::native_support;
     use fr_client::input::StopReason;
     use native_support::{Running, runtime};
 

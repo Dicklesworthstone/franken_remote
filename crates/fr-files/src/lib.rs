@@ -11,6 +11,11 @@
 #[cfg(test)]
 extern crate self as fr_files;
 
+#[cfg(all(test, target_os = "linux"))]
+#[allow(dead_code)]
+#[path = "../tests/native_support/mod.rs"]
+mod native_support;
+
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "ios", windows))]
 mod rx;
 

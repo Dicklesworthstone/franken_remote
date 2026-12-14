@@ -1,12 +1,9 @@
 //! Real source workers, original job owners, UDP/TLS and filesystem publication.
 //! Mutation happens after the scan has finished and before the first source starts.
 //! No test hook changes a production outcome or manufactures a publication receipt.
-#[allow(dead_code)]
-#[path = "../../../../tests/native_support/mod.rs"]
-mod native_support;
-
 use super::*;
 use crate::{
+    native_support::{Link, clock, runtime},
     quic::{Configuration, Receiver},
     receive::{ConflictPolicy, DropDirectory, Limits},
     sender::{Error as SendError, Policy as SendPolicy, Stage},
@@ -14,7 +11,6 @@ use crate::{
 };
 use fr_client::input::InputClient;
 use fr_core::{input_submission::InputSession, time::HostInstant};
-use native_support::{Link, clock, runtime};
 use std::{
     fs,
     os::unix::fs::DirBuilderExt,
