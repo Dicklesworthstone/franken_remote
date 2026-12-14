@@ -6,6 +6,7 @@ fn main() {
     build_macos_opus();
     build_windows_opus();
     build_macos_audio();
+    build_ios_audio();
     build_macos_microphone();
     build_keyboard();
     build_clipboard();
@@ -891,6 +892,94 @@ fn build_macos_audio() {
     for framework in ["AudioToolbox", "CoreAudio", "CoreFoundation"] {
         println!("cargo:rustc-link-lib=framework={framework}");
     }
+}
+
+/// iOS uses an explicitly provisioned target libopus archive and a system
+/// Audio Queue. Neither this build script nor the app downloads native code.
+fn build_ios_audio() {
+    println!("cargo:rerun-if-changed=src/ios_audio.m");
+    println!("cargo:rerun-if-changed=src/ios_audio_policy.h");
+    println!("cargo:rerun-if-changed=src/macos_audio_clock.h");
+    println!("cargo:rerun-if-env-changed=FR_NATIVE_OPUS_LIBRARY_DIR");
+    if env::var_os("CARGO_FEATURE_IOS_AUDIO").is_none()
+        || env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("ios")
+    {
+        return;
+    }
+    let library =
+        PathBuf::from(env::var_os("FR_NATIVE_OPUS_LIBRARY_DIR").expect(
+            "iOS playback requires FR_NATIVE_OPUS_LIBRARY_DIR with target static libopus.a",
+        ));
+    assert!(
+        library.is_absolute() && library.join("libopus.a").is_file(),
+        "FR_NATIVE_OPUS_LIBRARY_DIR must be absolute and contain the target libopus.a"
+    );
+    println!(
+        "cargo:rerun-if-changed={}",
+        library.join("libopus.a").display()
+    );
+    println!("cargo:rustc-link-search=native={}", library.display());
+    let simulator = env::var("CARGO_CFG_TARGET_ABI").as_deref() == Ok("sim");
+    let sdk = if simulator {
+        "iphonesimulator"
+    } else {
+        "iphoneos"
+    };
+    let arch = match env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
+        Ok("aarch64") => "arm64",
+        Ok("x86_64") if simulator => "x86_64",
+        _ => panic!("unsupported iOS playback architecture"),
+    };
+    let target = format!(
+        "{arch}-apple-ios17.0{}",
+        if simulator { "-simulator" } else { "" }
+    );
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    assert!(
+        Command::new("xcrun")
+            .args(["--sdk", sdk, "clang", "-target", &target])
+            .args([
+                "-x",
+                "objective-c",
+                "-std=gnu11",
+                "-fobjc-arc",
+                "-fblocks",
+                "-O2",
+                "-fPIC",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-c",
+                "src/ios_audio.m",
+                "-o",
+            ])
+            .arg(out.join("ios_audio.o"))
+            .status()
+            .expect("Xcode iOS Objective-C compiler")
+            .success(),
+        "iOS playback boundary compilation failed"
+    );
+    assert!(
+        Command::new("xcrun")
+            .args(["--sdk", sdk, "ar", "crs"])
+            .arg(out.join("libfriosaudio.a"))
+            .arg(out.join("ios_audio.o"))
+            .status()
+            .expect("Xcode archiver")
+            .success()
+    );
+    println!("cargo:rustc-link-search=native={}", out.display());
+    println!("cargo:rustc-link-lib=static=friosaudio");
+    for framework in [
+        "AudioToolbox",
+        "AVFAudio",
+        "CoreFoundation",
+        "Foundation",
+        "UIKit",
+    ] {
+        println!("cargo:rustc-link-lib=framework={framework}");
+    }
+    println!("cargo:rustc-link-lib=dylib=objc");
 }
 
 /// macOS viewer glue (fr-5a4w): `AppKit` window, `VideoToolbox` decode and `Metal`

@@ -1,6 +1,10 @@
 #![forbid(unsafe_code)]
 //! The bound native Opus receiver and selected output share one retiring owner.
 //! No public mutable device/decoder escape, reconnect, or implicit audio enable.
+#[cfg(target_os = "ios")]
+use crate::ios_audio::{
+    Error as DeviceError, PlaybackDevice, STARTUP_US, State, StopOutcome, Submission,
+};
 #[cfg(target_os = "macos")]
 use crate::macos_audio::{
     Error as DeviceError, PlaybackDevice, STARTUP_US, State, StopOutcome, Submission,

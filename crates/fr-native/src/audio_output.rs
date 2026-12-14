@@ -1,6 +1,7 @@
 //! Session-facing native playback shared by the desktop clients.
 //! Device calls and destruction belong to the bounded output thread. Opus runs
-//! only in the separately supervised child; the session exchanges bounded data.
+//! in the separately supervised desktop child, or on that original worker on
+//! iOS. The session exchanges bounded data and never enters a codec/device.
 #![forbid(unsafe_code)]
 use std::path::PathBuf;
 
@@ -64,6 +65,7 @@ impl Report {
         feature = "linux-audio",
         feature = "macos-audio",
         feature = "windows-audio",
+        feature = "ios-audio",
         test
     ))]
     pub fn begin_generation(&mut self) {
@@ -74,6 +76,7 @@ impl Report {
         feature = "linux-audio",
         feature = "macos-audio",
         feature = "windows-audio",
+        feature = "ios-audio",
         test
     ))]
     pub fn failed_generation(&mut self, reason: &'static str, expired: bool) {
@@ -92,6 +95,7 @@ impl Report {
         feature = "linux-audio",
         feature = "macos-audio",
         feature = "windows-audio",
+        feature = "ios-audio",
         test
     ))]
     pub fn recovered(&mut self) {
@@ -129,12 +133,14 @@ pub fn decoder_image() -> Option<PathBuf> {
 #[cfg(any(
     all(target_os = "linux", feature = "linux-audio"),
     all(target_os = "macos", feature = "macos-audio"),
+    all(target_os = "ios", feature = "ios-audio"),
     all(windows, feature = "windows-audio")
 ))]
 mod native;
 #[cfg(any(
     all(target_os = "linux", feature = "linux-audio"),
     all(target_os = "macos", feature = "macos-audio"),
+    all(target_os = "ios", feature = "ios-audio"),
     all(windows, feature = "windows-audio")
 ))]
 pub use native::threaded::{Output, Retirement};

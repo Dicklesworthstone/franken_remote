@@ -11,7 +11,7 @@ pub mod audio_output;
 #[cfg(any(test, feature = "macos-host-audio", feature = "windows-host-audio"))]
 pub mod host_audio_batch;
 #[cfg(all(
-    any(target_os = "linux", target_os = "macos", windows),
+    any(target_os = "linux", target_os = "macos", target_os = "ios", windows),
     feature = "opus"
 ))]
 pub mod opus;
@@ -34,11 +34,20 @@ pub mod opus;
 mod host_audio_capture_policy;
 #[cfg(all(target_os = "macos", feature = "macos-audio"))]
 pub mod macos_audio;
+// iOS and macOS retain the exact same Rust Audio Queue owner and deadlines;
+// only the OS route/session boundary differs.
+#[cfg(all(target_os = "ios", feature = "ios-audio"))]
+#[path = "macos_audio.rs"]
+pub mod ios_audio;
+#[cfg(all(target_os = "ios", feature = "ios-audio"))]
+#[path = "pulse/playout.rs"]
+pub mod ios_audio_playout;
 #[cfg(all(target_os = "macos", feature = "macos-host-audio"))]
 pub mod macos_audio_capture;
 #[cfg(any(
     test,
     all(target_os = "macos", feature = "macos-audio"),
+    all(target_os = "ios", feature = "ios-audio"),
     all(windows, feature = "windows-audio-device")
 ))]
 // Test-only builds (every platform) compile the policy without the native
@@ -46,6 +55,7 @@ pub mod macos_audio_capture;
 #[cfg_attr(
     not(any(
         all(target_os = "macos", feature = "macos-audio"),
+        all(target_os = "ios", feature = "ios-audio"),
         all(windows, feature = "windows-audio-device")
     )),
     allow(dead_code)
@@ -318,6 +328,7 @@ pub use parent::bind_worker_parent;
 pub use parent::{ParentUnbound, bind_parent};
 
 #[cfg(any(
+    all(target_os = "ios", feature = "ios-audio"),
     all(
         target_os = "linux",
         any(

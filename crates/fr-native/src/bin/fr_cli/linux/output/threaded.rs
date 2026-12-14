@@ -1,7 +1,9 @@
 #![forbid(unsafe_code)]
 //! Session-facing proxy. Every `PulseAudio` operation, including construction and
 //! destruction, belongs to one foreign-work thread, not the session executor.
-//! The restricted decoder process and its existing retirement proof are retained.
+//! Desktop decoder process custody is retained. iOS's statically linked Opus
+//! decoder lives only on this worker; its destructor completes before worker
+//! exit can release the single admission slot. This is not a codec sandbox.
 use super::{Report, Selected, end_reason, now};
 use fr_client::audio::AudioVolumeControl;
 use fr_client::audio::output::{
@@ -11,9 +13,10 @@ use fr_client::audio::output::{
 use fr_client::input::ClientInstant;
 use fr_core::audio::{AudioDirection, AudioGeneration, MAX_OPUS_PAYLOAD_BYTES};
 use fr_wire::audio::{self as wire, AudioConfiguration};
+#[cfg(not(target_os = "ios"))]
+use std::path::PathBuf;
 use std::{
     cell::{Cell, RefCell},
-    path::PathBuf,
     rc::Rc,
     sync::{
         Arc, OnceLock,
@@ -314,6 +317,7 @@ impl Drop for Exit {
 pub struct Output {
     external_stop: Arc<AtomicBool>,
     selected: Selected,
+    #[cfg(not(target_os = "ios"))]
     image: Option<PathBuf>,
     job: Option<Job>,
     pending: Option<NativeConfig>,
@@ -326,6 +330,21 @@ pub struct Output {
     cleanup: Retirement,
 }
 impl Output {
+    /// Explicitly selected iOS playback on one original session attempt.
+    /// No Audio Session, Audio Queue or codec opens on the calling executor.
+    /// The caller permanently sets `external_stop` on hide, replacement or
+    /// close; a later session requires a different stop gate and complete
+    /// original queue/decoder/thread retirement.
+    #[cfg(target_os = "ios")]
+    pub fn ios_with_stop(
+        report: Rc<RefCell<Report>>,
+        volume: AudioVolumeControl,
+        external_stop: Arc<AtomicBool>,
+    ) -> Self {
+        let mut output = Self::selected(Selected {}, report, volume);
+        output.external_stop = external_stop;
+        output
+    }
     #[cfg(target_os = "macos")]
     pub fn macos(report: Rc<RefCell<Report>>, volume: AudioVolumeControl) -> Self {
         Self::macos_with_sink(None, report, volume)
@@ -382,7 +401,7 @@ impl Output {
             // Do not inspect the filesystem on the session authority thread.
             #[cfg(windows)]
             image: None,
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, target_os = "ios")))]
             image: super::super::decoder_image(),
             job: None,
             pending: None,
@@ -509,10 +528,12 @@ impl ViewerAudioOutput for Output {
         {
             return Err(ViewerAudioRefused);
         }
+        #[cfg(not(target_os = "ios"))]
         let image = self.image.clone().ok_or(ViewerAudioRefused)?;
         let setup_until = ClientInstant(now().0.checked_add(SETUP_US).ok_or(ViewerAudioRefused)?);
         let config = NativeConfig {
             selected: self.selected.clone(),
+            #[cfg(not(target_os = "ios"))]
             image,
             binding,
             offer,
@@ -699,6 +720,7 @@ impl Drop for Output {
 
 struct NativeConfig {
     selected: Selected,
+    #[cfg(not(target_os = "ios"))]
     image: PathBuf,
     binding: u32,
     offer: AudioConfiguration,
@@ -755,7 +777,10 @@ fn native(
 ) -> bool {
     let report = Rc::new(RefCell::new(Report::default()));
     let mut output = super::Output::selected(config.selected, report.clone(), config.volume);
-    output.image = Some(config.image);
+    #[cfg(not(target_os = "ios"))]
+    {
+        output.image = Some(config.image);
+    }
     let result = (|| {
         // configure() cannot receive the observation callback. Wait for the first
         // session service turn instead of assuming creation grants permission.
@@ -828,17 +853,19 @@ fn native(
         thread::park_timeout(TICK);
     }
     output.reset();
+    #[cfg(not(target_os = "ios"))]
     let retirement = output.retirement.clone();
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", target_os = "ios", windows))]
     let device_retirement = output.device_retirement.clone();
     drop(output);
+    #[cfg(not(target_os = "ios"))]
     while retirement.as_ref().is_some_and(|r| !r.is_complete()) {
         if Instant::now() >= until {
             return false;
         }
         thread::park_timeout(TICK);
     }
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", target_os = "ios", windows))]
     while device_retirement.as_ref().is_some_and(|r| !r.is_complete()) {
         if Instant::now() >= until {
             return false;

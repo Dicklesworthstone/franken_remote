@@ -15,14 +15,14 @@ unsafe extern "C" {
 /// sleep, unlike std's `Instant` (`CLOCK_UPTIME_RAW`); Linux's excludes it.
 #[cfg(target_os = "linux")]
 const CLOCK_MONOTONIC: c_int = 1;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 const CLOCK_MONOTONIC: c_int = 6;
 
 /// Linux `CLOCK_BOOTTIME` includes suspend. On Darwin the existing monotonic
 /// domain already does so. These are the version-2 input IPC clock domains.
 #[cfg(target_os = "linux")]
 const INPUT_AUTHORITY_CLOCK: c_int = 7;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 const INPUT_AUTHORITY_CLOCK: c_int = CLOCK_MONOTONIC;
 
 /// Final input submission time, including any sleep while an original command
@@ -140,7 +140,7 @@ mod tests {
         // Correlation/suspend semantics are tested separately in fr-core.
         #[cfg(target_os = "linux")]
         let expected = 7; // Linux UAPI CLOCK_BOOTTIME, required by input IPC v2.
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
         let expected = 6; // Darwin CLOCK_MONOTONIC includes sleep.
         assert_eq!(super::INPUT_AUTHORITY_CLOCK, expected);
         let before = super::clock_ns(expected).unwrap();

@@ -3,15 +3,21 @@
 #[path = "../bin/fr_cli/linux/output/threaded.rs"]
 pub(super) mod threaded;
 use super::Report;
-use crate::opus::{
-    CodecLimits,
-    playout::ReceiveResult,
-    process::{ProcessDecoder, Retirement},
-};
+#[cfg(not(target_os = "ios"))]
+use crate::opus::process::{ProcessDecoder as NativeDecoder, Retirement};
+use crate::opus::{CodecLimits, playout::ReceiveResult};
 #[cfg(target_os = "linux")]
 use crate::pulse::{
     Error as DeviceError, PlaybackDevice, Selection, State,
     playout::{Error as PlayoutError, PulsePlayout, RenderResult},
+};
+#[cfg(target_os = "ios")]
+use crate::{
+    ios_audio::{
+        Error as DeviceError, PlaybackDevice, Retirement as DeviceRetirement, Selection, State,
+    },
+    ios_audio_playout::{Error as PlayoutError, NativePlayout as PulsePlayout, RenderResult},
+    opus::Decoder as NativeDecoder,
 };
 #[cfg(target_os = "macos")]
 use crate::{
@@ -35,7 +41,9 @@ use fr_client::audio::output::{
 use fr_client::input::ClientInstant;
 use fr_core::audio::{AudioStopReason, AudioStreamConfig};
 use fr_wire::audio::AudioConfiguration;
-use std::{cell::RefCell, path::PathBuf, rc::Rc};
+#[cfg(not(target_os = "ios"))]
+use std::path::PathBuf;
+use std::{cell::RefCell, rc::Rc};
 
 /// At most this many decode/render steps per service turn.
 const RENDERS_PER_TURN: usize = 4;
@@ -49,7 +57,7 @@ pub(super) struct Selected {
     sink: Option<String>,
 }
 impl Selected {
-    #[cfg_attr(windows, allow(clippy::unused_self))]
+    #[cfg_attr(any(windows, target_os = "ios"), allow(clippy::unused_self))]
     fn open(&self) -> Result<Selection, DeviceError> {
         #[cfg(target_os = "linux")]
         {
@@ -65,7 +73,7 @@ impl Selected {
                 None => Selection::default_output(),
             }
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "ios"))]
         {
             Selection::default_output()
         }
@@ -109,15 +117,17 @@ enum Stage {
         offer: AudioConfiguration,
         binding: u32,
     },
-    Configuring(PulsePlayout<ProcessDecoder>),
-    Playing(PulsePlayout<ProcessDecoder>),
-    Stopping(PulsePlayout<ProcessDecoder>),
+    Configuring(PulsePlayout<NativeDecoder>),
+    Playing(PulsePlayout<NativeDecoder>),
+    Stopping(PulsePlayout<NativeDecoder>),
     Done,
 }
 pub struct Output {
+    #[cfg(not(target_os = "ios"))]
     image: Option<PathBuf>,
+    #[cfg(not(target_os = "ios"))]
     retirement: Option<Retirement>,
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", target_os = "ios", windows))]
     device_retirement: Option<DeviceRetirement>,
     selected: Selected,
     stage: Stage,
@@ -141,9 +151,11 @@ impl Output {
         volume: AudioVolumeControl,
     ) -> Self {
         Self {
+            #[cfg(not(target_os = "ios"))]
             image: super::decoder_image(),
+            #[cfg(not(target_os = "ios"))]
             retirement: None,
-            #[cfg(any(target_os = "macos", windows))]
+            #[cfg(any(target_os = "macos", target_os = "ios", windows))]
             device_retirement: None,
             selected,
             stage: Stage::Idle,
@@ -154,6 +166,20 @@ impl Output {
     }
 }
 impl Output {
+    #[cfg_attr(target_os = "ios", allow(clippy::unused_self))]
+    fn decoder_pending(&self) -> bool {
+        #[cfg(not(target_os = "ios"))]
+        {
+            self.retirement.as_ref().is_some_and(|r| !r.is_complete())
+        }
+        // On iOS the sole decoder is synchronous and thread-confined. Its
+        // destruction occurs when the stage is retired on this worker, before
+        // the actual thread-exit witness releases the process-wide worker slot.
+        #[cfg(target_os = "ios")]
+        {
+            false
+        }
+    }
     fn refuse(&mut self, error: PlayoutError) -> ViewerAudioRefused {
         self.failure.get_or_insert(error.into());
         ViewerAudioRefused
@@ -199,7 +225,7 @@ impl Output {
 // clock. An unavailable reading expires existing bounds and cannot form a
 // new checked deadline.
 fn now() -> ClientInstant {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "ios"))]
     let micros = crate::clock::suspend_inclusive_ns().map_or(u64::MAX, |ns| ns / 1000);
     #[cfg(windows)]
     let micros = crate::windows_audio::playback_now_us();
@@ -225,10 +251,11 @@ impl ViewerAudioOutput for Output {
         binding: u32,
         offer: AudioConfiguration,
     ) -> Result<(), ViewerAudioRefused> {
-        if !matches!(self.stage, Stage::Idle)
-            || self.retirement.as_ref().is_some_and(|r| !r.is_complete())
-            || self.image.is_none()
-        {
+        if !matches!(self.stage, Stage::Idle) || self.decoder_pending() {
+            return Err(ViewerAudioRefused);
+        }
+        #[cfg(not(target_os = "ios"))]
+        if self.image.is_none() {
             return Err(ViewerAudioRefused);
         }
         let config = AudioStreamConfig::new(
@@ -246,7 +273,7 @@ impl ViewerAudioOutput for Output {
         #[cfg(target_os = "linux")]
         let device =
             PlaybackDevice::connect(selection, config, now()).map_err(|_| ViewerAudioRefused)?;
-        #[cfg(any(target_os = "macos", windows))]
+        #[cfg(any(target_os = "macos", target_os = "ios", windows))]
         let device = {
             let (device, retirement) = PlaybackDevice::connect_retained(selection, config, now());
             // Partial native setup can still own an unresolved queue.
@@ -278,6 +305,7 @@ impl ViewerAudioOutput for Output {
     fn reset(&mut self) {
         // Retain the exact retirement until proven complete. A new epoch
         // cannot overlap its failed decoder, even if negotiation restarts.
+        #[cfg(not(target_os = "ios"))]
         if let Some(retirement) = &self.retirement {
             retirement.stop();
         }
@@ -340,10 +368,18 @@ impl Output {
                     offer.max_decoded_samples,
                 )
                 .map_err(|_| ViewerAudioRefused)?;
-                let (decoder, retirement) =
-                    ProcessDecoder::new(self.image.as_deref().ok_or(ViewerAudioRefused)?, limits)
-                        .map_err(|_| ViewerAudioRefused)?;
-                self.retirement = Some(retirement);
+                #[cfg(not(target_os = "ios"))]
+                let decoder = {
+                    let (decoder, retirement) = NativeDecoder::new(
+                        self.image.as_deref().ok_or(ViewerAudioRefused)?,
+                        limits,
+                    )
+                    .map_err(|_| ViewerAudioRefused)?;
+                    self.retirement = Some(retirement);
+                    decoder
+                };
+                #[cfg(target_os = "ios")]
+                let decoder = NativeDecoder::with_limits(limits);
                 let mut playout =
                     PulsePlayout::with_decoder(binding, offer, device, &mut checkpoint, decoder)
                         .map_err(|error| self.refuse(error))?;
@@ -387,7 +423,7 @@ impl Output {
             Stage::Stopping(mut playout) => {
                 // Cleanup only: fresh local time, not a renewed grant.
                 if playout.poll_stop(|| Ok(now())).ok() != Some(State::Closed)
-                    || self.retirement.as_ref().is_some_and(|r| !r.is_complete())
+                    || self.decoder_pending()
                 {
                     self.stage = Stage::Stopping(playout);
                 }
@@ -404,6 +440,7 @@ mod tests;
 
 impl Drop for Output {
     fn drop(&mut self) {
+        #[cfg(not(target_os = "ios"))]
         if let Some(retirement) = &self.retirement {
             retirement.stop();
         }

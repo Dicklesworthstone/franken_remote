@@ -14,7 +14,7 @@ pub(super) const GET_LOOKAHEAD: c_int = 4027;
     link(name = "libopus.so.0", kind = "dylib", modifiers = "+verbatim")
 )]
 #[cfg_attr(
-    any(target_os = "macos", windows),
+    any(target_os = "macos", target_os = "ios", windows),
     link(name = "opus", kind = "static")
 )]
 unsafe extern "C" {
@@ -43,7 +43,7 @@ pub(super) const RESET_STATE: c_int = 4028;
     link(name = "libopus.so.0", kind = "dylib", modifiers = "+verbatim")
 )]
 #[cfg_attr(
-    any(target_os = "macos", windows),
+    any(target_os = "macos", target_os = "ios", windows),
     link(name = "opus", kind = "static")
 )]
 unsafe extern "C" {

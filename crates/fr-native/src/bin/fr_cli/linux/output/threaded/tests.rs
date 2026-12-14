@@ -71,6 +71,7 @@ fn fixture(
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             sink: None,
         },
+        #[cfg(not(target_os = "ios"))]
         image: Some(PathBuf::from("/unused-fixture")),
         job: Some(job),
         pending: None,
@@ -109,7 +110,10 @@ fn retained_stop_before_configuration_or_worker_spawn_is_terminal() {
             report,
             AudioVolumeControl::new(),
         );
-        output.image = Some(PathBuf::from("/unused-fixture"));
+        #[cfg(not(target_os = "ios"))]
+        {
+            output.image = Some(PathBuf::from("/unused-fixture"));
+        }
         let cleanup = output.retirement();
         if configured {
             output.configure(73, offer()).unwrap();

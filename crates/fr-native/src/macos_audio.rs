@@ -1,5 +1,6 @@
 //! Bounded, worker-confined Core Audio PCM output for an explicitly enabled
-//! remote downlink. Opus remains in its separately supervised decoder process.
+//! remote downlink. Desktop Opus runs in a supervised decoder process; iOS
+//! runs the same bounded libopus decoder on its original foreign-work thread.
 //!
 //! The selected local output is resolved and pinned once. Device/format changes,
 //! stalled clocks and late sound retire this owner. Native callbacks provide
@@ -48,6 +49,7 @@ impl Selection {
         Ok(Self(None))
     }
 
+    #[cfg(target_os = "macos")]
     pub fn named(uid: &str) -> Result<Self, Error> {
         if !crate::microphone_selection::Selection::valid_mac_uid(uid) {
             return Err(Error::Selection);
@@ -87,13 +89,16 @@ struct NativeClock {
     lead: u64,
 }
 unsafe extern "C" {
+    #[cfg_attr(target_os = "ios", link_name = "fr_ios_audio_create")]
     fn fr_macos_audio_create(
         uid: *const c_char,
         channels: u32,
         largest_frames: u32,
         out: *mut *mut c_void,
     ) -> c_int;
+    #[cfg_attr(target_os = "ios", link_name = "fr_ios_audio_clock")]
     fn fr_macos_audio_clock(handle: *mut c_void, clock: *mut NativeClock) -> c_int;
+    #[cfg_attr(target_os = "ios", link_name = "fr_ios_audio_submit")]
     fn fr_macos_audio_submit(
         handle: *mut c_void,
         pcm: *const i16,
@@ -103,7 +108,9 @@ unsafe extern "C" {
         permission: unsafe extern "C" fn(*mut c_void, u64) -> c_int,
         context: *mut c_void,
     ) -> c_int;
+    #[cfg_attr(target_os = "ios", link_name = "fr_ios_audio_stop")]
     fn fr_macos_audio_stop(handle: *mut c_void) -> c_int;
+    #[cfg_attr(target_os = "ios", link_name = "fr_ios_audio_destroy")]
     fn fr_macos_audio_destroy(handle: *mut c_void) -> c_int;
 }
 
@@ -519,7 +526,7 @@ const fn native_error(code: c_int) -> Error {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod selection_tests {
     use super::*;
     use fr_core::audio::{AudioChannels, AudioGeneration};

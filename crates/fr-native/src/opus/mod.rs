@@ -3,7 +3,10 @@
 //! This boundary does not authorize capture/playback or load peer-selected
 //! libraries. The caller must keep these calls off input-authority and realtime
 //! audio threads. Linux links the system SONAME; macOS and Windows link an explicitly
-//! supplied static libopus archive. Deployment must provide a trusted package.
+//! supplied static libopus archive. iOS likewise requires an explicitly
+//! provisioned target archive; its decoder runs on the bounded playback worker,
+//! without claiming the process isolation available on desktop platforms.
+//! Deployment must provide a trusted package.
 //! Codec state and pending output are bounded separately. No callback or borrowed
 //! Rust input survives a native call. See `NATIVE_OPUS.md` for the ABI/trust limits.
 
@@ -25,6 +28,7 @@ pub mod process;
     any(
         target_os = "linux",
         target_os = "macos",
+        target_os = "ios",
         all(windows, feature = "windows-opus-process")
     ),
     feature = "opus-playout"

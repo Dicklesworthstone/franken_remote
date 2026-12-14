@@ -102,6 +102,9 @@ macos-desktop = ["cli", "dep:fr-files", "dep:fr-transport", "frd/macos-viewer", 
 # Explicit client playback: CoreAudio output and one supervised Opus child per
 # epoch. Does not enable host capture or microphone forwarding.
 macos-audio = ["macos-desktop", "macos-opus-process", "opus-playout", "native-audio-output"]
+# iOS output uses the same bounded worker, jitter/drift and real libopus PLC.
+# The app supplies a target static libopus archive; iOS has no child process.
+ios-audio = ["opus-playout", "native-audio-output"]
 macos-opus-process = ["opus-process"]
 # Mac client capture uses the same private microphone child and AudioUp owner.
 macos-microphone-process = ["microphone-process", "opus"]
