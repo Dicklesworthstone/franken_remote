@@ -31,9 +31,9 @@ use std::{
 
 mod admission_refresh;
 mod approval_context;
-#[cfg(target_os = "linux")]
+#[cfg(all(host_stack, any(target_os = "linux", target_os = "macos")))]
 mod approval_pending;
-#[cfg(target_os = "linux")]
+#[cfg(all(host_stack, any(target_os = "linux", target_os = "macos")))]
 pub(crate) use approval_pending::PendingApproval;
 mod clipboard;
 pub(crate) mod closure_reporting;

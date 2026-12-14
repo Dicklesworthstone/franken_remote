@@ -7,6 +7,8 @@
 #       [-- extra frd run options]
 #
 # - Builds release arm64 binaries here (never on the target Mac).
+#   Node.js 18+ builds/tests the matching browser package before frd embeds
+#   it; the exact wasm-bindgen CLI is provisioned in the Cargo build cache.
 # - Signs each with a stable identifier and the hardened runtime. A
 #   Developer ID signature keeps the Screen Recording and Accessibility
 #   grants across updates; an ad-hoc signature would lose them every build.
@@ -48,6 +50,7 @@ if [[ -z $identity ]]; then
 fi
 
 target=${CARGO_TARGET_DIR:-$repo/target}
+[[ $target == /* ]] || target="$repo/$target"
 release=$target/release
 native_features=macos-media,macos-input,macos-desktop,macos-session-monitor
 opus_sdk=${FR_NATIVE_OPUS_LIBRARY_DIR:-}
@@ -63,8 +66,18 @@ for option in "${extra[@]}"; do
   fi
 done
 if (( ! skip_build )); then
-  (cd "$repo" &&
-    cargo build --release --locked -p frd --features macos-host --bin frd &&
+  if ! command -v node >/dev/null 2>&1 || ! node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 18 ? 0 : 1)'; then
+    print -u2 "browser hosting needs Node.js 18 or later to build and test its client (brew install node)"
+    exit 2
+  fi
+  (cd "$repo"
+    mkdir -p "$target"
+    browser_build=$(mktemp -d "$target/browser-build.XXXXXX")
+    export CARGO_TARGET_DIR="$target"
+    # Keep the exact tested package for every later frd dependency rebuild,
+    # including the separately built observation-indicator process.
+    export FR_WEB_ASSET_DIR="$browser_build/package"
+    node scripts/build-browser-host.cjs --install-tools "$FR_WEB_ASSET_DIR" &&
     cargo build --release --locked -p fr-native \
       --features "$native_features" \
       --bin fr-media-worker --bin fr-input-agent --bin fr-session-monitor --bin fr &&

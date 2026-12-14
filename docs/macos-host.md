@@ -43,7 +43,7 @@ registered is updated in place and restarted.
 Its macOS client-only path has run. Its `--host` path has not yet been run
 against a live Mac, so `install-host.sh` below remains the verified route.
 
-From a checkout, on any Apple-silicon Mac with Xcode:
+From a checkout, on any Apple-silicon Mac with Xcode and Node.js 18 or later:
 
 ```sh
 scripts/macos/install-host.sh                       # this Mac
@@ -52,7 +52,8 @@ scripts/macos/install-host.sh --remote mac-mini     # another Mac, over SSH
 
 The script:
 
-1. builds release `frd`, `fr-media-worker`, `fr-input-agent`, `fr-session-monitor`,
+1. builds and tests the browser Rust/WASM package, embeds it in release `frd`,
+   then builds `fr-media-worker`, `fr-input-agent`, `fr-session-monitor`,
    `fr-observation-indicator` and the `fr` client here (never on the target);
 2. signs each with your Developer ID (`--identity` to choose), the hardened
    runtime, a timestamp and a stable identifier (`com.frankenremote.<name>`);
@@ -78,6 +79,17 @@ for the native transaction and its pending macOS validation.
 
 `frd install` alone (without the script) writes the plist and prints the
 `launchctl` steps; it never starts the agent.
+
+## View this Mac from a browser
+
+The installed host also supports an explicit view-only HTTPS/WSS listener.
+Use `frd run --browser-port 8444 --approval local --sharing own-user --encoder videotoolbox`
+from the graphical login, or install the [browser LaunchAgent](browser-service.md#macos-launchagent).
+The ordinary Mac app and installer continue selecting the native QUIC listener;
+choose the browser profile explicitly. The two listener flags cannot be combined.
+See [browser desktop setup](browser-desktop.md#macos-host) for prerequisites,
+optional host playback, protected address-family/DNS behavior and current
+qualification limits.
 
 ## Permissions
 

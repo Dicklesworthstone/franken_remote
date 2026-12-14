@@ -144,17 +144,19 @@ jobs:
     name: macos (aarch64-apple-darwin)
     runs-on: macos-15
     timeout-minutes: 300
+    env:
+      FR_WEB_ASSET_DIR: ${{ github.workspace }}/target/browser-bundle
     steps:
       - name: Check out the release commit
         uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11
       - name: Install repository-pinned toolchain
         run: rustup show active-toolchain
-      - name: Install the static Opus library (host and client audio)
+      - name: Install browser build tools and the static Opus library
         run: |
-          brew install opus
+          brew install node opus
           echo "FR_NATIVE_OPUS_LIBRARY_DIR=$(brew --prefix opus)/lib" >> "$GITHUB_ENV"
-      - name: Build frd
-        run: cargo build --release --locked -p frd --features macos-host --bin frd
+      - name: Build frd with the tested browser package
+        run: node scripts/build-browser-host.cjs --install-tools "$FR_WEB_ASSET_DIR"
       - name: Build the client and host helpers
         run: |
           cargo build --release --locked -p fr-native \

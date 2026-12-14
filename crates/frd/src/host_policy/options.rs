@@ -6,6 +6,7 @@ use crate::{
 };
 use fr_media::quality::WorkstationProfile;
 use fr_wire::sync_job_state::JobMode;
+mod browser;
 mod files;
 use std::path::PathBuf;
 
@@ -25,7 +26,7 @@ pub struct Effective {
 #[derive(Debug, Default)]
 pub struct RunOptions {
     pub port: Option<u16>,
-    /// Opt in to a browser-only, view-only HTTPS/WSS listener on Linux.
+    /// Opt in to a view-only HTTPS/WSS listener on Linux or macOS.
     /// Requires a bundled WASM client, monitored login and visible Stop sharing.
     pub browser_port: Option<u16>,
     pub socket: Option<PathBuf>,
@@ -414,62 +415,6 @@ impl RunOptions {
         })
     }
 
-    /// The first browser-profile refusal, before opening files, the desktop,
-    /// LocalAPI, or a listener. This first installed profile is Linux view-only.
-    /// Each requested effect must have an owner; options are never ignored.
-    #[must_use]
-    pub fn browser_refusal(
-        &self,
-        _approval: Approval,
-        bundled: bool,
-    ) -> Option<(&'static str, &'static str)> {
-        self.browser_port?;
-        let refusals = [
-            (
-                !cfg!(target_os = "linux"),
-                "browser_host_unsupported",
-                "The installed browser desktop currently requires a Linux X11 host.",
-            ),
-            (
-                self.port.is_some(),
-                "browser_profile_conflict",
-                "--browser-port selects a browser-only listener; omit the native --port.",
-            ),
-            (
-                self.input_agent.is_some()
-                    || self.control
-                    || self.clipboard
-                    || self.microphone
-                    || self.files.is_some()
-                    || !self.send.is_empty()
-                    || self.send_control.is_some()
-                    || self.sync_source.is_some()
-                    || self.sync_destination.is_some()
-                    || self.directory,
-                "browser_feature_unsupported",
-                "The browser desktop supports viewing and explicitly enabled playback audio; control, clipboard, microphone, files and directory options are unavailable in this profile.",
-            ),
-            (
-                self.headless || self.logind_session.is_none(),
-                "browser_session_monitor_required",
-                "The browser desktop requires the selected active X11 login session: supply --logind-session and omit --headless.",
-            ),
-            (
-                self.observation_indicator.is_none(),
-                "browser_indicator_required",
-                "Supply --observation-indicator /absolute/path/fr-observation-indicator so Stop sharing remains visible.",
-            ),
-            (
-                !bundled,
-                "browser_client_unavailable",
-                "This frd build has no Rust/WASM browser client; build web/ with the pinned wasm-bindgen toolchain and build frd with FR_WEB_ASSET_DIR naming its generated pkg directory.",
-            ),
-        ];
-        refusals
-            .into_iter()
-            .find_map(|(refused, code, detail)| refused.then_some((code, detail)))
-    }
-
     /// The first requested capability `frd run` cannot provide on macOS yet,
     /// as a typed refusal `(code, detail)`. `frd run` refuses it before any
     /// I/O, and `frd install` before writing a `LaunchAgent` that would only
@@ -632,7 +577,7 @@ fn value<'a>(iter: &mut std::slice::Iter<'a, String>) -> Result<&'a str, Error> 
         .ok_or(Error::InvalidArgument)
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod browser_tests;
 #[cfg(test)]
 mod download_tests;

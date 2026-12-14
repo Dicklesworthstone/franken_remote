@@ -1015,7 +1015,7 @@ fn execute_run(args: &[String], json: bool) -> ExitCode {
         None => None,
     };
     let result = if let Some(port) = options.browser_port {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             match observation_indicator.as_deref() {
                 Some(image) => match local_ui.as_ref() {
@@ -1050,12 +1050,12 @@ fn execute_run(args: &[String], json: bool) -> ExitCode {
                 )),
             }
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             let _ = port;
             Err((
                 "browser_host_unsupported",
-                "The browser desktop currently requires a Linux host.".to_owned(),
+                "The browser desktop requires a Linux X11 or macOS host.".to_owned(),
             ))
         }
     } else {

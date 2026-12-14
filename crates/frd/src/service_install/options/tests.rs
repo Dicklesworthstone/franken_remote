@@ -419,3 +419,71 @@ fn one_shot_downloads_cannot_be_persisted_as_restartable_services() {
         );
     }
 }
+
+#[test]
+fn browser_launchagent_keeps_one_listener_and_the_exact_local_startup_arguments() {
+    // Portable rendering evidence only. Real installation still validates the
+    // current host build, bundled client and its platform-specific run options.
+    for mode in ["", "none", "local"] {
+        let options = InstallOptions {
+            kind: ServiceKind::LaunchdAgent,
+            listener: ServiceListener::Browser,
+            service_port: 9444,
+            exec_path: PathBuf::from("/Applications/FrankenRemote/frd"),
+            approval_mode: mode.into(),
+            sharing_scope: "own-user".into(),
+            dry_run: true,
+            run_args: [
+                "--encoder",
+                "auto",
+                "--worker",
+                "/Applications/FrankenRemote/fr-media-worker",
+                "--session-monitor",
+                "/Applications/FrankenRemote/fr-session-monitor",
+                "--observation-indicator",
+                "/Applications/FrankenRemote/fr-observation-indicator",
+                "--audio",
+            ]
+            .map(str::to_owned)
+            .into(),
+            ..InstallOptions::default()
+        };
+        let plist = render_launchd_plist(&options);
+        let arguments: Vec<_> = plist
+            .split_once("<key>ProgramArguments</key>")
+            .unwrap()
+            .1
+            .split_once("</array>")
+            .unwrap()
+            .0
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("<string>"))
+            .filter_map(|line| line.strip_suffix("</string>"))
+            .map(str::to_owned)
+            .collect();
+        let mut expected = [
+            "/Applications/FrankenRemote/frd",
+            "run",
+            "--browser-port",
+            "9444",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        if !mode.is_empty() {
+            expected.extend(["--approval".into(), mode.into()]);
+        }
+        expected.extend(["--sharing".into(), "own-user".into()]);
+        expected.extend(options.run_args.clone());
+        assert_eq!(arguments, expected);
+        assert!(!arguments.iter().any(|arg| arg == "--port"));
+        assert!(!arguments.iter().any(|arg| arg == "--headless"));
+        assert!(plist.contains("<key>LimitLoadToSessionType</key>\n    <string>Aqua</string>"));
+        assert!(plist.contains("<key>SuccessfulExit</key>\n        <false/>"));
+        let steps = crate::service_install::launchd_agent_steps(
+            Path::new("/local/com.frankenremote.frd.plist"),
+            Path::new("/local/frd.log"),
+            &options,
+        );
+        assert!(steps.iter().all(|step| !step.contains("--input-agent")));
+    }
+}

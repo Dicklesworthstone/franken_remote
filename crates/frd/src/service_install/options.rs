@@ -95,11 +95,16 @@ impl InstallOptions {
             });
         }
         if self.listener == ServiceListener::Browser
-            && (!cfg!(target_os = "linux") || self.kind != ServiceKind::SystemdUser)
+            && (!cfg!(host_stack)
+                || self.kind != ServiceKind::default_for_platform()
+                || !matches!(
+                    self.kind,
+                    ServiceKind::SystemdUser | ServiceKind::LaunchdAgent
+                ))
         {
             return Err(ServiceError::HostProfileUnavailable {
                 code: "browser_host_unsupported",
-                detail: "browser hosting requires a Linux user service in the explicitly selected graphical logind session",
+                detail: "browser hosting requires a Linux graphical user service or a macOS host LaunchAgent in the current graphical login",
             });
         }
         let encoder_selected = self.validate_run_args()?;

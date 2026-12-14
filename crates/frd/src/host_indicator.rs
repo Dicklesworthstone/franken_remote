@@ -139,7 +139,7 @@ pub fn run_with_policy_encoder_and_quality(
 }
 
 /// Keep the actual Stop sharing surface alive through browser desktop cleanup.
-#[cfg(all(host_stack, target_os = "linux"))]
+#[cfg(all(host_stack, any(target_os = "linux", target_os = "macos")))]
 #[allow(clippy::too_many_arguments)]
 pub fn run_browser(
     options: &Options,
@@ -163,7 +163,7 @@ pub fn run_browser(
 }
 
 /// The original host's local quality preference reaches its browser source.
-#[cfg(all(host_stack, target_os = "linux"))]
+#[cfg(all(host_stack, any(target_os = "linux", target_os = "macos")))]
 #[allow(clippy::too_many_arguments)]
 pub fn run_browser_with_quality(
     options: &Options,
@@ -182,7 +182,7 @@ pub fn run_browser_with_quality(
 
 /// Browser observation with the same original monitored consent surface as
 /// native sessions. The independent Stop Sharing window remains visible.
-#[cfg(all(host_stack, target_os = "linux"))]
+#[cfg(all(host_stack, any(target_os = "linux", target_os = "macos")))]
 #[allow(clippy::too_many_arguments)]
 pub fn run_browser_with_desktop_approval(
     options: &Options,
@@ -208,7 +208,7 @@ pub fn run_browser_with_desktop_approval(
 }
 
 /// Local consent does not replace the configured adaptive source policy.
-#[cfg(all(host_stack, target_os = "linux"))]
+#[cfg(all(host_stack, any(target_os = "linux", target_os = "macos")))]
 #[allow(clippy::too_many_arguments)]
 pub fn run_browser_with_desktop_approval_and_quality(
     options: &Options,

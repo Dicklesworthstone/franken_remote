@@ -323,7 +323,13 @@ mod tests {
         };
         let catalog = Catalog::new(9, &[large], &ProtocolLimits::ABSOLUTE).unwrap();
         let selected = catalog.selection(large.handle).unwrap();
-        for encoder in [Encoder::Nvenc, Encoder::Vaapi, Encoder::SoftwareExplicit] {
+        for encoder in [
+            Encoder::Nvenc,
+            Encoder::Vaapi,
+            Encoder::SoftwareExplicit,
+            #[cfg(target_os = "macos")]
+            Encoder::VideoToolbox,
+        ] {
             let (choice, config) = choose_source(
                 &catalog,
                 Some(selected),

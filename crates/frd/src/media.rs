@@ -157,7 +157,7 @@ impl ObservationControl {
     /// control socket. This cannot borrow a native renewer, a control grant,
     /// or another accepted TCP connection's authority. Reservation is sticky:
     /// closing this socket requires a new admitted observation session.
-    #[cfg(target_os = "linux")]
+    #[cfg(all(host_stack, any(target_os = "linux", target_os = "macos")))]
     pub(crate) fn claim_browser_renewal(
         &self,
         session: fr_core::ids::RemoteSessionId,

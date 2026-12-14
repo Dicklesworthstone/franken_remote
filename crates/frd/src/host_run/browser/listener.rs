@@ -44,6 +44,7 @@ pub(super) async fn serve(
     let installed = install(
         options,
         port,
+        report,
         api,
         identity,
         node,
@@ -135,6 +136,7 @@ async fn catch_serving(
 async fn install(
     options: &Options,
     port: u16,
+    report: &Reporter,
     api: &LocalApi,
     identity: &NativeServerIdentity,
     node: NodeIdentity,
@@ -148,14 +150,18 @@ async fn install(
     identity
         .check_bind_node(broker, &node)
         .map_err(Error::Tailnet)?;
-    let addresses: Vec<_> = node
-        .addresses()
-        .iter()
-        .map(|ip| std::net::SocketAddr::new(*ip, port))
+    let (enforcement, protected, interface) =
+        crate::host_run::ingress_plan(options, report, broker, node.addresses()).await?;
+    // Native interface/kernel reads can wait. They never renew the original
+    // OS session, saved-policy epoch, certificate or installed-node evidence.
+    gate.check()?;
+    identity
+        .check_bind_node(broker, &node)
+        .map_err(Error::Tailnet)?;
+    let addresses: Vec<_> = protected
+        .into_iter()
+        .map(|ip| std::net::SocketAddr::new(ip, port))
         .collect();
-    if addresses.is_empty() || addresses.len() > fr_transport::native_accept::MAX_ADDRESSES {
-        return Err(Error::NoTailnetAddress);
-    }
     // Preserve the first snapshot while acquiring a same-node sibling for each
     // rule. Matching IP addresses alone cannot authorize another daemon/node.
     let mut siblings = Vec::with_capacity(addresses.len() - 1);
@@ -168,11 +174,9 @@ async fn install(
         );
         gate.check()?;
     }
-    let enforcement =
-        ingress::Enforcement::detect(std::path::Path::new(ingress::helper::DEFAULT_SOCKET));
     for (&address, node) in addresses.iter().zip(std::iter::once(node).chain(siblings)) {
         gate.check()?;
-        let mut config = ingress::Configuration::new(address, &options.interface)
+        let mut config = ingress::Configuration::new(address, &interface)
             .map_err(Error::Ingress)?
             .protocols(ingress::Protocols::TCP)
             .enforcement(enforcement.clone())

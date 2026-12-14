@@ -1,4 +1,5 @@
 //! Browser CLI boundaries: requested native effects are refused before startup.
+use super::browser::Host;
 use super::*;
 use std::path::PathBuf;
 
@@ -12,8 +13,101 @@ fn selected() -> RunOptions {
 }
 fn code(options: &RunOptions, approval: Approval, bundled: bool) -> Option<&'static str> {
     options
-        .browser_refusal(approval, bundled)
+        .browser_refusal_for(approval, bundled, Host::Linux)
         .map(|(code, _)| code)
+}
+
+#[test]
+fn macos_browser_uses_the_native_helper_resolution_path() {
+    let mut options = RunOptions {
+        browser_port: Some(8444),
+        ..RunOptions::default()
+    };
+    for approval in [Approval::None, Approval::Local] {
+        assert_eq!(
+            options.browser_refusal_for(approval, true, Host::MacOs),
+            None
+        );
+        assert_eq!(
+            options
+                .browser_refusal_for(approval, false, Host::MacOs)
+                .map(|(code, _)| code),
+            Some("browser_client_unavailable"),
+        );
+    }
+    assert!(options.session_monitor.is_none());
+    assert!(options.observation_indicator.is_none());
+    options.audio = true;
+    assert_eq!(
+        options.browser_refusal_for(Approval::Local, true, Host::MacOs),
+        None
+    );
+    options.headless = true;
+    assert_eq!(
+        options
+            .browser_refusal_for(Approval::Local, true, Host::MacOs)
+            .map(|(code, _)| code),
+        Some("browser_session_monitor_required"),
+    );
+}
+
+#[test]
+fn macos_browser_keeps_native_effects_and_listener_conflicts_explicit() {
+    let mut options = RunOptions {
+        browser_port: Some(8444),
+        ..RunOptions::default()
+    };
+    let changes: [fn(&mut RunOptions); 10] = [
+        |o| o.input_agent = Some(PathBuf::from("/private/fr-input-agent")),
+        |o| o.control = true,
+        |o| o.clipboard = true,
+        |o| o.microphone = true,
+        |o| o.files = Some(PathBuf::from("/private/drop")),
+        |o| o.send.push(PathBuf::from("/private/file")),
+        |o| o.send_control = Some("live".into()),
+        |o| o.sync_source = Some(PathBuf::from("/private/source")),
+        |o| o.sync_destination = Some(PathBuf::from("/private/destination")),
+        |o| o.directory = true,
+    ];
+    for change in changes {
+        let mut selected = RunOptions {
+            browser_port: Some(8444),
+            ..RunOptions::default()
+        };
+        change(&mut selected);
+        assert_eq!(
+            selected
+                .browser_refusal_for(Approval::None, true, Host::MacOs)
+                .map(|(code, _)| code),
+            Some("browser_feature_unsupported"),
+        );
+    }
+    options.port = Some(8443);
+    assert_eq!(
+        options
+            .browser_refusal_for(Approval::None, true, Host::MacOs)
+            .map(|(code, _)| code),
+        Some("browser_profile_conflict"),
+    );
+}
+
+#[test]
+fn unimplemented_host_platform_cannot_be_enabled_by_a_bundle_or_audio() {
+    let mut options = selected();
+    options.audio = true;
+    for approval in [Approval::None, Approval::Local] {
+        assert_eq!(
+            options
+                .browser_refusal_for(approval, true, Host::Unsupported)
+                .map(|(code, _)| code),
+            Some("browser_host_unsupported"),
+        );
+    }
+    options.browser_port = None;
+    assert_eq!(
+        options.browser_refusal_for(Approval::Local, false, Host::Unsupported),
+        None
+    );
 }
 
 #[test]

@@ -1100,11 +1100,19 @@ run_cargo() {
 build_browser_host() {
   local output="$1" args=("$SRC_DIR/scripts/build-browser-host.cjs")
   if ! command -v node >/dev/null 2>&1 || ! node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 18 ? 0 : 1)'; then
-    install_linux_packages browser || die "Linux browser hosting needs Node.js 18 or later to build and test its client"
+    if [ "$OS" = "darwin" ]; then
+      if [ "$PKG" = "brew" ] && [ "$NO_DEPS" -eq 0 ] && ask_yn "Browser hosting needs Node.js 18 or later. Install it with Homebrew?" y; then
+        run_with_spinner "Installing Node.js" brew install node || die "Could not install Node.js for the browser client build"
+      else
+        die "Browser hosting needs Node.js 18 or later to build and test its client (brew install node)"
+      fi
+    else
+      install_linux_packages browser || die "Browser hosting needs Node.js 18 or later to build and test its client"
+    fi
   fi
   command -v node >/dev/null 2>&1 || die "Node.js is required for the browser client build"
   node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 18 ? 0 : 1)' ||
-    die "Linux browser hosting needs Node.js 18 or later"
+    die "Browser hosting needs Node.js 18 or later"
   # --no-deps may reuse an exact installed/cached generator, but never installs
   # one. The recipe keeps any new CLI under the build cache, not ~/.cargo/bin.
   if [ "$NO_DEPS" -eq 0 ]; then args+=(--install-tools); fi
@@ -1120,7 +1128,7 @@ build_browser_host() {
 }
 
 build_from_source() {
-  local ref
+  local ref browser_bundle=""
   ref=$(source_ref)
   ensure_build_prerequisites
   checkout_source "$ref"
@@ -1149,7 +1157,17 @@ build_from_source() {
     local bins=(--bin fr)
     if [ "$CLIENT_ONLY" -eq 0 ]; then
       bins+=(--bin fr-media-worker --bin fr-input-agent --bin fr-session-monitor)
-      run_cargo build --release --locked -p frd --features macos-host --bin frd
+      if [ -f "$SRC_DIR/scripts/build-browser-host.cjs" ]; then
+        browser_bundle="$TMP/browser-bundle"
+        build_browser_host "$browser_bundle" || return 1
+        # Both later Cargo invocations can rebuild frd as a dependency. Keep
+        # this installation's tested pair through the entire native family.
+        local FR_WEB_ASSET_DIR="$browser_bundle"
+        export FR_WEB_ASSET_DIR
+      else
+        # Explicit historical refs retain their original native build path.
+        run_cargo build --release --locked -p frd --features macos-host --bin frd
+      fi
     fi
     [ "$AUDIO" -eq 1 ] && bins+=(--bin fr-opus-worker --bin fr-audio-worker)
     run_cargo build --release --locked -p fr-native --features "$features" "${bins[@]}"
@@ -1160,7 +1178,6 @@ build_from_source() {
   else
     local features="linux-desktop,linux-displays,linux-input-monitors,linux-input-agent,linux-clipboard,linux-audio,linux-microphone,linux-session-monitor"
     local bins=(--bin fr --bin fr-media-worker --bin fr-opus-worker --bin fr-audio-worker)
-    local browser_bundle=""
     if [ "$CLIENT_ONLY" -eq 0 ]; then
       features+=",linux-microphone-playout"
       bins+=(--bin fr-input-agent --bin fr-session-monitor --bin fr-microphone-worker --bin fr-observation-indicator)

@@ -34,7 +34,7 @@ function harness(options = {}) {
     function execute(name, args, childEnv) {
         const scriptProcess = {
             argv: [process.execPath, path.join(root, "scripts", name), ...args],
-            execPath: process.execPath, platform: "linux", env: childEnv, exitCode: 0,
+            execPath: process.execPath, platform: options.platform || "linux", env: childEnv, exitCode: 0,
         };
         vm.runInNewContext(recipes.get(name), {
             __dirname: path.join(root, "scripts"), process: scriptProcess,
@@ -107,6 +107,33 @@ test("the exact existing generator builds and tests the pair before embedding it
     assert.equal(fs.readFileSync(path.join(run.output, "package.json"), "utf8"), '{"type":"module","private":true}\n');
 });
 
+test("macOS embeds the same tested WASM pair in a native macos-host build", () => {
+    for (const tools of [{ pathVersion: version }, { installTools: true }]) {
+        const run = harness({ platform: "darwin", ...tools });
+        assert.equal(run.result.status, 0, run.messages.join("\n"));
+        const host = hostCalls(run);
+        assert.equal(host.length, 1);
+        assert.deepEqual(host[0].args, [
+            "build", "--release", "--locked", "-p", "frd", "--bin", "frd",
+            "--features", "macos-host", "--target-dir", run.target,
+        ]);
+        assert.equal(host[0].env.FR_WEB_ASSET_DIR, run.output);
+        const wasm = run.calls.find((call) => call.command === "cargo" && call.args.includes("fr-web"));
+        assert.ok(wasm.args.includes("wasm32-unknown-unknown"));
+        assert.ok(!wasm.args.includes("macos-host"));
+        assert.ok(run.calls.findIndex((call) => call.args.includes("--test")) < run.calls.indexOf(host[0]));
+    }
+});
+
+test("unsupported native platforms refuse before provisioning or building", () => {
+    for (const platform of ["win32", "freebsd"]) {
+        const run = harness({ platform, installTools: true });
+        assert.equal(run.result.status, 1);
+        assert.equal(run.calls.length, 0);
+        assert.equal(fs.existsSync(run.output), false);
+    }
+});
+
 test("an exact cached generator takes precedence over a mismatched global CLI without installation", () => {
     const run = harness({ pathVersion: "0.0.1", cachedVersion: version });
     assert.equal(run.result.status, 0, run.messages.join("\n"));
@@ -154,10 +181,15 @@ test("the browser recipe rejects the wrong compiler before any host build", () =
 });
 
 test("WASM compilation, generation and generated-package test failures never fall back to an assetless host", () => {
-    for (const failure of ["wasmBuildFails", "generatorFails", "testsFail"]) {
-        const run = harness({ pathVersion: version, [failure]: true });
-        assert.equal(run.result.status, 1, failure);
-        assert.equal(hostCalls(run).length, 0, failure);
+    for (const platform of ["linux", "darwin"]) {
+        for (const failure of ["wasmBuildFails", "generatorFails", "testsFail"]) {
+            const run = harness({ platform, pathVersion: version, [failure]: true });
+            assert.equal(run.result.status, 1, failure);
+            assert.equal(hostCalls(run).length, 0, failure);
+            // Refusing the platform before the failed stage is not evidence
+            // that a supported host preserves its generation/test gate.
+            assert.ok(run.calls.some((call) => call.args.includes("fr-web")));
+        }
     }
 });
 

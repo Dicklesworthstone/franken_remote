@@ -1,4 +1,6 @@
-use super::super::{InstallOptions, ServiceError, ServiceKind, render_launchd_plist};
+use super::super::{
+    InstallOptions, ServiceError, ServiceKind, ServiceListener, render_launchd_plist,
+};
 use crate::host_policy::{Approval, Sharing, options::RunOptions};
 use std::path::PathBuf;
 
@@ -158,5 +160,248 @@ fn installed_playback_enable_is_preserved_without_inventing_a_pulse_source_or_mi
                 ..
             })
         ));
+    }
+}
+
+fn browser_options(encoder: &str) -> InstallOptions {
+    InstallOptions {
+        kind: ServiceKind::LaunchdAgent,
+        listener: ServiceListener::Browser,
+        service_port: 9444,
+        exec_path: PathBuf::from("/local/frd"),
+        dry_run: true,
+        run_args: vec!["--encoder".into(), encoder.into()],
+        ..InstallOptions::default()
+    }
+}
+
+fn assert_browser_bundle_gate(options: &InstallOptions) {
+    let result = options.validate();
+    if crate::broker::browser_assets::BrowserAssets::bundled() {
+        result.unwrap();
+    } else {
+        assert!(matches!(
+            result,
+            Err(ServiceError::HostProfileUnavailable {
+                code: "browser_client_unavailable",
+                ..
+            })
+        ));
+    }
+}
+
+#[test]
+fn macos_browser_agent_keeps_consent_playback_and_original_helper_choices() {
+    for (encoder, mode, audio, helpers) in [
+        ("auto", "", false, false),
+        ("videotoolbox", "none", false, false),
+        ("auto", "local", false, false),
+        ("videotoolbox", "local", true, false),
+        ("auto", "local", true, true),
+        ("videotoolbox", "none", false, true),
+    ] {
+        let mut options = browser_options(encoder);
+        options.approval_mode = mode.into();
+        options.sharing_scope = "own-user".into();
+        if audio {
+            options.run_args.push("--audio".into());
+        }
+        if helpers {
+            options.run_args.extend(
+                [
+                    "--worker",
+                    "/local/fr-media-worker",
+                    "--session-monitor",
+                    "/local/fr-session-monitor",
+                    "--observation-indicator",
+                    "/local/fr-observation-indicator",
+                ]
+                .map(str::to_owned),
+            );
+        }
+        let run = emitted(&options);
+        assert_eq!(run.browser_port, Some(9444));
+        assert!(run.port.is_none());
+        assert_eq!(run.selected_encoder().unwrap().unwrap().as_str(), encoder);
+        assert_eq!(run.sharing, Some(Sharing::OwnUser));
+        assert_eq!(
+            run.approval,
+            match mode {
+                "local" => Some(Approval::Local),
+                "none" => Some(Approval::None),
+                _ => None,
+            }
+        );
+        assert_eq!(run.audio, audio);
+        assert!(run.audio_server.is_none() && run.audio_sink.is_none());
+        assert!(!run.control && !run.clipboard && !run.microphone);
+        assert!(!run.headless && run.display.is_none() && run.logind_session.is_none());
+        assert_eq!(run.session_monitor.is_some(), helpers);
+        assert_eq!(run.observation_indicator.is_some(), helpers);
+        // Explicit test availability exercises the profile only. The actual
+        // installer below must inspect its own embedded bundle, even in dry run.
+        assert_eq!(options.validate_browser_run(&run, true), Ok(()));
+        assert_eq!(run.macos_refusal(Approval::Local), None);
+        if mode == "local" {
+            options.validate_local_approval().unwrap();
+        }
+        assert_browser_bundle_gate(&options);
+    }
+}
+
+#[test]
+fn macos_browser_install_cli_requires_its_real_bundle_and_an_explicit_encoder() {
+    let parsed = parse(&[
+        "--user",
+        "--dry-run",
+        "--browser-port",
+        "9444",
+        "--approval",
+        "local",
+        "--",
+        "--encoder",
+        "auto",
+    ]);
+    if crate::broker::browser_assets::BrowserAssets::bundled() {
+        let options = parsed.unwrap();
+        assert_eq!(options.kind, ServiceKind::LaunchdAgent);
+        assert_eq!(options.listener, ServiceListener::Browser);
+        assert_eq!(emitted(&options).approval, Some(Approval::Local));
+        assert_eq!(emitted(&options).browser_port, Some(9444));
+        let report = crate::service_install::install(&options).unwrap();
+        assert_eq!(report.kind, ServiceKind::LaunchdAgent);
+        assert!(
+            report
+                .unit_content
+                .contains("<string>--browser-port</string>")
+        );
+        assert!(
+            report
+                .next_steps
+                .iter()
+                .any(|step| step.contains("active macOS graphical login"))
+        );
+        assert!(
+            report
+                .next_steps
+                .iter()
+                .all(|step| !step.contains("logind") && !step.contains("journal"))
+        );
+    } else {
+        assert!(matches!(
+            parsed,
+            Err(ServiceError::HostProfileUnavailable {
+                code: "browser_client_unavailable",
+                ..
+            })
+        ));
+    }
+    let mut missing = browser_options("auto");
+    missing.run_args.clear();
+    let expected = if crate::broker::browser_assets::BrowserAssets::bundled() {
+        "hardware_hevc_unavailable"
+    } else {
+        "browser_client_unavailable"
+    };
+    assert!(matches!(
+        missing.validate(),
+        Err(ServiceError::HostProfileUnavailable { code, .. }) if code == expected
+    ));
+    let mut contradictory = browser_options("videotoolbox");
+    contradictory.software_explicit = true;
+    assert_eq!(contradictory.validate(), Err(ServiceError::InvalidOptions));
+}
+
+#[test]
+fn macos_browser_agents_refuse_other_services_and_smuggled_listener_authority() {
+    for kind in [ServiceKind::SystemdUser, ServiceKind::SystemdSystem] {
+        let mut options = browser_options("auto");
+        options.kind = kind;
+        assert!(matches!(
+            options.validate(),
+            Err(ServiceError::HostProfileUnavailable {
+                code: "browser_host_unsupported",
+                ..
+            })
+        ));
+    }
+    for kind in [ServiceKind::LaunchdDaemon, ServiceKind::WindowsService] {
+        let mut options = browser_options("auto");
+        options.kind = kind;
+        assert!(matches!(
+            options.validate(),
+            Err(ServiceError::UnsupportedPlatform { .. })
+        ));
+    }
+    for tail in [
+        vec!["--port", "8443"],
+        vec!["--browser-port", "8445"],
+        vec!["--approval", "none"],
+        vec!["--sharing", "tailnet"],
+        vec!["--once"],
+    ] {
+        let mut options = browser_options("auto");
+        options.run_args.extend(tail.into_iter().map(str::to_owned));
+        assert_eq!(options.validate(), Err(ServiceError::InvalidOptions));
+    }
+    for args in [
+        ["--browser-port", "9444", "--port", "8443"],
+        ["--port", "8443", "--browser-port", "9444"],
+    ] {
+        assert_eq!(parse(&args).err(), Some(ServiceError::InvalidOptions));
+    }
+}
+
+#[test]
+fn macos_browser_agents_keep_graphical_lifecycle_and_view_only_refusals() {
+    for (tail, expected) in [
+        (&["--headless"][..], "browser_session_monitor_required"),
+        (
+            &["--input-agent", "/local/fr-input-agent"][..],
+            "browser_feature_unsupported",
+        ),
+        (&["--clipboard"][..], "browser_feature_unsupported"),
+        (
+            &["--microphone", "--input-agent", "/local/fr-input-agent"][..],
+            "browser_feature_unsupported",
+        ),
+    ] {
+        let mut options = browser_options("auto");
+        options
+            .run_args
+            .extend(tail.iter().map(|value| (*value).to_owned()));
+        assert!(matches!(
+            options.validate_browser_run(&emitted(&options), true),
+            Err(ServiceError::HostProfileUnavailable { code, .. }) if code == expected
+        ));
+        assert!(matches!(
+            options.validate(),
+            Err(ServiceError::HostProfileUnavailable { code, .. }) if code == expected
+        ));
+    }
+    for (tail, expected) in [
+        (&["--display", ":0"][..], "no_display"),
+        (
+            &["--logind-session", "c2"][..],
+            "session_monitor_unavailable",
+        ),
+        (
+            &["--audio", "--audio-server", "/run/pulse/native"][..],
+            "audio_source_unsupported",
+        ),
+    ] {
+        let mut options = browser_options("auto");
+        options
+            .run_args
+            .extend(tail.iter().map(|value| (*value).to_owned()));
+        assert_eq!(
+            emitted(&options)
+                .macos_refusal(Approval::None)
+                .map(|(code, _)| code),
+            Some(expected)
+        );
+        // The bundle may refuse first in a development build; neither result
+        // can install a profile whose actual macOS startup is unavailable.
+        assert!(options.validate().is_err());
     }
 }

@@ -17,7 +17,7 @@
 //! Pure safe Rust (`#![forbid(unsafe_code)]`), Asupersync-only (no Tokio, no
 //! third-party web server frameworks).
 
-#[cfg(target_os = "linux")]
+#[cfg(all(host_stack, any(target_os = "linux", target_os = "macos")))]
 pub mod desktop;
 pub mod http;
 pub mod websocket;
@@ -158,7 +158,7 @@ pub struct BrowserIngress {
     config: BrowserIngressConfig,
     policy: BrowserSecurityPolicy,
     sessions: Mutex<HashMap<RemoteSessionId, ActiveBrowserSession>>,
-    #[cfg(target_os = "linux")]
+    #[cfg(all(host_stack, any(target_os = "linux", target_os = "macos")))]
     desktop: Option<desktop::Service>,
 }
 
@@ -171,7 +171,7 @@ impl BrowserIngress {
             config,
             policy,
             sessions: Mutex::new(HashMap::new()),
-            #[cfg(target_os = "linux")]
+            #[cfg(all(host_stack, any(target_os = "linux", target_os = "macos")))]
             desktop: None,
         }
     }
@@ -180,7 +180,7 @@ impl BrowserIngress {
     /// factory. The caller retains its protected listener and original guards.
     /// The first profile is one Observe session with one dedicated media socket.
     #[must_use]
-    #[cfg(target_os = "linux")]
+    #[cfg(all(host_stack, any(target_os = "linux", target_os = "macos")))]
     pub fn with_desktop(mut self, factory: desktop::Factory) -> Self {
         self.config.limits = self.config.limits.negotiated(&browser::limits());
         self.desktop = Some(desktop::Service::new(factory));
@@ -189,7 +189,7 @@ impl BrowserIngress {
 
     /// Advertise playback only for the operator's explicit original audio
     /// profile. The factory must retain that profile for the selected session.
-    #[cfg(target_os = "linux")]
+    #[cfg(all(host_stack, any(target_os = "linux", target_os = "macos")))]
     pub(crate) fn with_desktop_audio(mut self) -> Self {
         if let Some(desktop) = self.desktop.as_mut() {
             desktop.enable_audio();
@@ -199,7 +199,7 @@ impl BrowserIngress {
 
     /// Advertise a fitted picture only when the registered capture factory
     /// implements the existing canonical full-display scaling contract.
-    #[cfg(target_os = "linux")]
+    #[cfg(all(host_stack, any(target_os = "linux", target_os = "macos")))]
     pub(crate) fn with_desktop_picture(mut self) -> Self {
         if let Some(desktop) = self.desktop.as_mut() {
             desktop.enable_picture();
@@ -209,7 +209,7 @@ impl BrowserIngress {
 
     /// The installed run's original policy requires device-attributed consent.
     /// No peer/bootstrap field can select or weaken this requirement.
-    #[cfg(target_os = "linux")]
+    #[cfg(all(host_stack, any(target_os = "linux", target_os = "macos")))]
     pub(crate) fn with_desktop_approval(self, factory: desktop::Factory) -> Self {
         let mut ingress = self.with_desktop(factory);
         if let Some(desktop) = ingress.desktop.as_mut() {
@@ -219,7 +219,7 @@ impl BrowserIngress {
     }
 
     /// Fence desktop delivery synchronously, before aborting TCP task owners.
-    #[cfg(target_os = "linux")]
+    #[cfg(all(host_stack, any(target_os = "linux", target_os = "macos")))]
     pub fn close_desktop(&self) {
         if let Some(desktop) = &self.desktop {
             desktop.close();
@@ -228,7 +228,7 @@ impl BrowserIngress {
 
     /// A closed original source whose receipt needs listener-owned retirement.
     /// The listener keeps driving all socket owners while this cleanup runs.
-    #[cfg(target_os = "linux")]
+    #[cfg(all(host_stack, any(target_os = "linux", target_os = "macos")))]
     pub fn has_closed_desktop(&self) -> bool {
         self.desktop
             .as_ref()
@@ -237,7 +237,7 @@ impl BrowserIngress {
 
     /// Retire only a closed exact original session. Unlike final shutdown,
     /// this leaves admission open after confirmed exit for the next viewer.
-    #[cfg(target_os = "linux")]
+    #[cfg(all(host_stack, any(target_os = "linux", target_os = "macos")))]
     pub async fn retire_closed_desktop(&self, cleanup: &asupersync::cx::Cx) -> std::io::Result<()> {
         if let Some(desktop) = &self.desktop {
             desktop.retire_closed(cleanup).await?;
@@ -247,7 +247,7 @@ impl BrowserIngress {
 
     /// Drain the retained ORIGINAL child after both connection owners ended.
     /// Failure retains custody and keeps the single session slot occupied.
-    #[cfg(target_os = "linux")]
+    #[cfg(all(host_stack, any(target_os = "linux", target_os = "macos")))]
     pub async fn retire_desktop(&self, cleanup: &asupersync::cx::Cx) -> std::io::Result<()> {
         if let Some(desktop) = &self.desktop {
             desktop.retire(cleanup).await?;
@@ -272,7 +272,7 @@ impl BrowserIngress {
         &self,
         session_id: RemoteSessionId,
     ) -> Result<Option<BrowserSessionMetrics>, BrowserIngressError> {
-        #[cfg(target_os = "linux")]
+        #[cfg(all(host_stack, any(target_os = "linux", target_os = "macos")))]
         if let Some(metrics) = self
             .desktop
             .as_ref()
@@ -434,7 +434,7 @@ impl BrowserIngress {
     ///
     /// Every resumed transport poll checks that socket lease. The desktop adds
     /// original observation and local-supervisor gates, including on media.
-    #[cfg(target_os = "linux")]
+    #[cfg(all(host_stack, any(target_os = "linux", target_os = "macos")))]
     pub async fn serve_verified_stream<S: AsyncRead + AsyncWrite + Unpin>(
         &self,
         stream: S,
@@ -514,7 +514,7 @@ impl BrowserIngress {
                 .await
             }
             "/ws/control" => {
-                #[cfg(target_os = "linux")]
+                #[cfg(all(host_stack, any(target_os = "linux", target_os = "macos")))]
                 if self.desktop.is_some()
                     && let Some((peer, cx)) = verified
                 {
@@ -536,7 +536,7 @@ impl BrowserIngress {
                 .await
             }
             "/ws/video" => {
-                #[cfg(target_os = "linux")]
+                #[cfg(all(host_stack, any(target_os = "linux", target_os = "macos")))]
                 if self.desktop.is_some()
                     && let Some((peer, _)) = verified
                 {
@@ -556,7 +556,7 @@ impl BrowserIngress {
                 .await
             }
             "/ws/audio-down" => {
-                #[cfg(target_os = "linux")]
+                #[cfg(all(host_stack, any(target_os = "linux", target_os = "macos")))]
                 if self.desktop.is_some()
                     && let Some((peer, _)) = verified
                 {
@@ -710,7 +710,7 @@ impl BrowserIngress {
         // A nonce is only transport bootstrap. The installed host factory
         // still performs local observation admission before SessionOpened or
         // creating a capture child. No query string ever carries this secret.
-        #[cfg(target_os = "linux")]
+        #[cfg(all(host_stack, any(target_os = "linux", target_os = "macos")))]
         let availability = if role == BrowserSessionRole::Observer && verified.is_some() {
             self.desktop.as_ref().map_or(
                 desktop::Availability::Unavailable,
@@ -719,7 +719,7 @@ impl BrowserIngress {
         } else {
             desktop::Availability::Unavailable
         };
-        #[cfg(target_os = "linux")]
+        #[cfg(all(host_stack, any(target_os = "linux", target_os = "macos")))]
         let body = if availability == desktop::Availability::Available {
             let peer = verified.ok_or_else(|| std::io::Error::other("missing browser peer"))?;
             peer.observe()
@@ -763,7 +763,7 @@ impl BrowserIngress {
                 browser::PROFILE_VERSION,
             )
         };
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(all(host_stack, any(target_os = "linux", target_os = "macos"))))]
         let body = format!(
             "{{\"transport_profile\":\"{}\",\"profile_id\":{},\"profile_version\":{},\"role\":\"{role}\",\"desktop_available\":false,\"refusal_code\":\"browser_session_unavailable\"}}",
             self.transport_profile().diagnostic_label(),

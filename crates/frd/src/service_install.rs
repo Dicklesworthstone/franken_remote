@@ -753,8 +753,12 @@ pub fn install(options: &InstallOptions) -> Result<InstallReport, ServiceError> 
     }
     if options.listener == ServiceListener::Browser {
         next_steps.push(
-            "The browser service requires its embedded Rust/WASM package, the explicitly selected active logind session and the configured Stop sharing indicator on every start. Its journal reports the certified HTTPS URL. After a new login changes the session ID, update the service selection explicitly."
-                .into(),
+            if options.kind == ServiceKind::LaunchdAgent {
+                "The browser LaunchAgent requires its embedded Rust/WASM package, the active macOS graphical login, Screen Recording permission, and the packaged session monitor and Stop sharing indicator on every start. Its per-user frd.log reports the certified HTTPS URL. Local approval uses the native one-use consent dialog when enabled."
+            } else {
+                "The browser service requires its embedded Rust/WASM package, the explicitly selected active logind session and the configured Stop sharing indicator on every start. Its journal reports the certified HTTPS URL. After a new login changes the session ID, update the service selection explicitly."
+            }
+            .into(),
         );
     }
 
@@ -825,7 +829,9 @@ fn launchd_agent_steps(
         ),
         "On its first start macOS asks for Screen Recording for frd (and Accessibility when it controls input). Allow frd under System Settings > Privacy & Security; frd waits for each and starts sharing once it is allowed, and a signed frd keeps the grants across updates.".into(),
     ];
-    if options.run_args.iter().all(|arg| arg != "--input-agent") {
+    if options.listener == ServiceListener::Native
+        && options.run_args.iter().all(|arg| arg != "--input-agent")
+    {
         steps.push(
             "This agent shares the desktop view-only: install with -- --input-agent PATH to allow control.".into(),
         );

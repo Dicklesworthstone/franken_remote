@@ -1,4 +1,4 @@
-//! `frd run`: the installed Linux host service. Composes the existing protected
+//! `frd run`: the installed desktop host service. Composes the existing protected
 //! listener, installed-tailnet admission and native desktop driver; nothing here
 //! adds a transport, runtime, task or authority path. Each loop iteration owns one
 //! OS-share lifetime (capacity-one networking) and is torn down before the next.
@@ -19,7 +19,7 @@
 use fr_wire::sync_job_state::JobMode;
 pub mod approval;
 pub mod audio;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod browser;
 pub mod encoder;
 mod machine_link;
@@ -1632,63 +1632,81 @@ struct Share<'a> {
 /// How ingress is enforced, the node addresses served, and the tunnel interface.
 type IngressPlan = (ingress::Enforcement, Vec<std::net::IpAddr>, String);
 
+/// Native QUIC and browser TCP protect the same installed-node snapshot before
+/// either binds. Protocol choice cannot select another ingress authority.
+#[allow(clippy::unused_async)] // macOS/Windows inspect the kernel asynchronously.
+async fn ingress_plan(
+    options: &Options,
+    report: &Reporter,
+    broker: &Cx,
+    addresses: &[std::net::IpAddr],
+) -> Result<IngressPlan, Error> {
+    if addresses.is_empty() || addresses.len() > native_accept::MAX_ADDRESSES {
+        return Err(Error::NoTailnetAddress);
+    }
+    // Linux: every node address, behind an nft rule on the configured TUN.
+    // Without CAP_NET_ADMIN the root frd ingress-helper owns the rule.
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        let _ = (report, broker);
+        let helper = Path::new(ingress::helper::DEFAULT_SOCKET);
+        Ok((
+            ingress::Enforcement::detect(helper),
+            addresses.to_vec(),
+            options.interface.clone(),
+        ))
+    }
+    // macOS/Windows: only families whose packets the kernel already drops
+    // unless they arrive on the address's own interface. The tunnel holding
+    // those addresses (utun/Wintun) is discovered unless one was named.
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        use ingress::strong_host;
+        let protected = protected_addresses(addresses, report, |ipv6| {
+            strong_host::enforced(broker, ipv6)
+        })
+        .await?;
+        let first = *protected
+            .first()
+            .ok_or(Error::Ingress(ingress::Error::StrongHostOff))?;
+        let interface = if options.interface.is_empty() {
+            strong_host::tunnel_interface(broker, first)
+                .await
+                .map_err(Error::Ingress)?
+        } else {
+            options.interface.clone()
+        };
+        Ok((ingress::Enforcement::StrongHost, protected, interface))
+    }
+}
+
+/// An unavailable kernel read is terminal. Only an explicit negative result
+/// may omit a family, and it must be visible to the local operator.
+#[cfg(any(target_os = "macos", windows, test))]
+async fn protected_addresses<F: Future<Output = Result<bool, ingress::Error>>>(
+    addresses: &[std::net::IpAddr],
+    report: &Reporter,
+    mut enforced: impl FnMut(bool) -> F,
+) -> Result<Vec<std::net::IpAddr>, Error> {
+    let mut protected = Vec::with_capacity(addresses.len());
+    for &ip in addresses {
+        if enforced(ip.is_ipv6()).await.map_err(Error::Ingress)? {
+            protected.push(ip);
+        } else {
+            report(Event::FamilyNotServed { ipv6: ip.is_ipv6() });
+        }
+    }
+    if protected.is_empty() {
+        return Err(Error::Ingress(ingress::Error::StrongHostOff));
+    }
+    Ok(protected)
+}
+
 impl Share<'_> {
     fn cx(&self) -> Result<Cx, Error> {
         self.runtime
             .try_request_cx_with_budget(Budget::INFINITE)
             .map_err(|_| Error::Runtime)
-    }
-
-    /// Linux: every node address, behind an nft rule on the configured TUN
-    /// (without `CAP_NET_ADMIN` the root `frd ingress-helper` owns the rule).
-    /// Ready at once; it is awaited like the macOS plan, which reads sysctls.
-    #[cfg(not(any(target_os = "macos", windows)))]
-    fn ingress_plan(
-        &self,
-        _broker: &Cx,
-        addresses: &[std::net::IpAddr],
-    ) -> std::future::Ready<Result<IngressPlan, Error>> {
-        let helper = std::path::Path::new(ingress::helper::DEFAULT_SOCKET);
-        std::future::ready(Ok((
-            ingress::Enforcement::detect(helper),
-            addresses.to_vec(),
-            self.options.interface.clone(),
-        )))
-    }
-
-    /// macOS and Windows: only the families whose packets the kernel already
-    /// drops unless they arrive on the address's own interface; refuse when
-    /// there are none. The tunnel is the one holding those addresses (utun,
-    /// Wintun) unless one was named.
-    #[cfg(any(target_os = "macos", windows))]
-    async fn ingress_plan(
-        &self,
-        broker: &Cx,
-        addresses: &[std::net::IpAddr],
-    ) -> Result<IngressPlan, Error> {
-        use ingress::strong_host;
-        let mut protected = Vec::with_capacity(addresses.len());
-        for &ip in addresses {
-            if strong_host::enforced(broker, ip.is_ipv6())
-                .await
-                .map_err(Error::Ingress)?
-            {
-                protected.push(ip);
-            } else {
-                (self.report)(Event::FamilyNotServed { ipv6: ip.is_ipv6() });
-            }
-        }
-        let first = *protected
-            .first()
-            .ok_or(Error::Ingress(ingress::Error::StrongHostOff))?;
-        let interface = if self.options.interface.is_empty() {
-            strong_host::tunnel_interface(broker, first)
-                .await
-                .map_err(Error::Ingress)?
-        } else {
-            self.options.interface.clone()
-        };
-        Ok((ingress::Enforcement::StrongHost, protected, interface))
     }
 
     async fn prepare_bind(
@@ -1703,11 +1721,8 @@ impl Share<'_> {
             .node_identity(broker)
             .await
             .map_err(Error::Tailnet)?;
-        if node.addresses().is_empty() {
-            return Err(Error::NoTailnetAddress);
-        }
         let (enforcement, addresses, interface) =
-            self.ingress_plan(broker, node.addresses()).await?;
+            ingress_plan(self.options, self.report, broker, node.addresses()).await?;
         // Metadata and interface qualification can wait. Their successful
         // result cannot renew the original local session's evidence.
         if let Some(cause) = session_ended(self.lifetime) {
@@ -2223,6 +2238,80 @@ mod permission_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strong_host_planning_only_serves_explicitly_protected_families() {
+        let addresses = [
+            "100.80.0.1".parse().unwrap(),
+            "fd7a:115c:a1e0::1".parse().unwrap(),
+        ];
+        for enabled in [[false, false], [true, false], [false, true], [true, true]] {
+            let events = Arc::new(Mutex::new(Vec::new()));
+            let sink = events.clone();
+            let report: Reporter = Arc::new(move |event| sink.lock().unwrap().push(event));
+            let mut probes = Vec::new();
+            let expected: Vec<_> = addresses
+                .into_iter()
+                .filter(|ip: &std::net::IpAddr| enabled[usize::from(ip.is_ipv6())])
+                .collect();
+            let result = {
+                let work = protected_addresses(&addresses, &report, |ipv6| {
+                    probes.push(ipv6);
+                    std::future::ready(Ok(enabled[usize::from(ipv6)]))
+                });
+                let mut work = pin!(work);
+                let mut task = std::task::Context::from_waker(Waker::noop());
+                work.as_mut().poll(&mut task)
+            };
+            if expected.is_empty() {
+                assert_eq!(
+                    result,
+                    Poll::Ready(Err(Error::Ingress(ingress::Error::StrongHostOff)))
+                );
+            } else {
+                assert_eq!(result, Poll::Ready(Ok(expected)));
+            }
+            assert_eq!(probes, [false, true]);
+            assert_eq!(
+                *events.lock().unwrap(),
+                [false, true]
+                    .into_iter()
+                    .filter(|ipv6| !enabled[usize::from(*ipv6)])
+                    .map(|ipv6| Event::FamilyNotServed { ipv6 })
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
+    fn uncertain_kernel_evidence_never_becomes_a_partial_ingress_plan() {
+        let addresses = [
+            "100.80.0.1".parse().unwrap(),
+            "fd7a:115c:a1e0::1".parse().unwrap(),
+        ];
+        let report: Reporter = Arc::new(|_| panic!("uncertain evidence is not an omitted family"));
+        for failed_family in [false, true] {
+            let mut probes = Vec::new();
+            let result = {
+                let work = protected_addresses(&addresses, &report, |ipv6| {
+                    probes.push(ipv6);
+                    std::future::ready(if ipv6 == failed_family {
+                        Err(ingress::Error::CommandUncertain)
+                    } else {
+                        Ok(true)
+                    })
+                });
+                let mut work = pin!(work);
+                let mut task = std::task::Context::from_waker(Waker::noop());
+                work.as_mut().poll(&mut task)
+            };
+            assert_eq!(
+                result,
+                Poll::Ready(Err(Error::Ingress(ingress::Error::CommandUncertain)))
+            );
+            assert_eq!(probes, [false, true][..=usize::from(failed_family)]);
+        }
+    }
 
     #[test]
     fn the_shared_pool_holds_a_whole_repair_horizon_of_pictures_at_120_fps() {

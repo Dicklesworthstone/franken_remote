@@ -1,18 +1,18 @@
 # Browser desktop over HTTPS/WSS
 
-The installed Linux host has an opt-in, view-only browser desktop. It serves the local web application and its compiled Rust/WASM connection owner over the host's Tailscale HTTPS origin, then captures the selected X11 display through the existing supervised HEVC worker.
+Linux and macOS hosts have an opt-in, view-only browser desktop. The host serves the local web application and its compiled Rust/WASM connection owner over its Tailscale HTTPS origin. Linux captures the selected X11 display; macOS uses its existing ScreenCaptureKit/VideoToolbox worker. Both retain the original supervised capture and observation owners.
 
 This is the explicitly degraded WSS profile. Session control and video use separate TCP connections; explicitly selected playback audio has its own third connection. Configuration, recovery and encoded pictures share the video connection, so video remains subject to TCP head-of-line blocking. The profile does not advertise WebTransport or datagrams.
 
 ## Build and start
 
-Linux release archives built from this revision embed the browser client. A full
-Linux `install.sh --from-source` build follows the same recipe, including when
+Linux and macOS release archives built from this revision embed the browser
+client. A full `install.sh --from-source` build follows the same recipe, including when
 `--host` is selected. Client-only installs do not build the browser package or
 need its Node.js/generator tools. Existing published archives are unchanged;
 rebuild or use a release containing this change.
 
-For a direct Linux source build, use Node.js 18 or later and a new output path:
+For a direct Linux or macOS source build, use Node.js 18 or later and a new output path:
 
 ```sh
 node scripts/build-browser-host.cjs --install-tools /absolute/new/browser-bundle
@@ -38,7 +38,9 @@ node scripts/build-web.cjs /absolute/new/browser-bundle
 FR_WEB_ASSET_DIR=/absolute/new/browser-bundle cargo build --locked -p frd
 ```
 
-The second command embeds the generated pair. A build without the pair refuses `--browser-port` before listening or capturing. Build a matching ABI-10 pair for this shell. The loader rejects incompatible packages before bootstrap.
+The second command embeds the generated pair. On macOS, add `--features macos-host` to that Cargo command; the single-command recipe above selects it automatically. Keep `FR_WEB_ASSET_DIR` set when building the native helpers, which can rebuild `frd` as a dependency. A build without the pair refuses `--browser-port` before listening or capturing. Build a matching ABI-10 pair for this shell. The loader rejects incompatible packages before bootstrap.
+
+### Linux host
 
 Install the existing capture worker, logind monitor and observation indicator beside `frd`, or name their absolute paths. The Linux native build needs the existing `linux-displays`, `linux-session-monitor` and `linux-input` platform features. The installed Tailscale daemon must have HTTPS certificate issuance available, and the TCP port must be permitted by the configured ingress helper or protected directly with the required host capability.
 
@@ -58,6 +60,23 @@ frd run \
 ```
 
 The host prints the certified HTTPS URL. Open that URL from an admitted tailnet machine and use the page's explicit connection action. The browser must pass the existing HEVC/WebCodecs qualification checks. The example's hardware-auto selection probes real backends; it does not silently switch to software. An operator can explicitly select the existing CPU developer profile with `--encoder software`.
+
+### macOS host
+
+Install the native process family with the [Mac host installer](macos-host.md#install-the-command-line-host). Full source installations and the checkout installer build the same tested browser package before the native helpers. The checkout installer needs Node.js 18 or later. With the helpers installed beside `frd`, run from the graphical user's login session:
+
+```sh
+frd run --browser-port 8444 --approval local --sharing own-user \
+  --encoder videotoolbox
+```
+
+The native capture worker still needs Screen Recording permission. The host resolves the actual `fr-session-monitor` and `fr-observation-indicator` beside its executable; explicit absolute helper paths remain supported. Missing helpers refuse startup. Omit Linux's `--display`, `--logind-session` and audio sink options. The Mac capture worker provides the display catalog and the browser uses the same display picker described below.
+
+The browser listener uses the native Mac host's [address-family protection](macos-host.md#address-families), including actual Tailscale tunnel discovery and repeated kernel checks. An address family with unsafe ingress is omitted; uncertain evidence or no protected family refuses startup. If only IPv6 is protected, the certified hostname must resolve to the listening IPv6 address from the browser. An IPv4-only DNS answer cannot reach that listener; using a raw IP HTTPS URL does not satisfy the required certificate name and SNI. The host never relaxes ingress to work around this condition.
+
+The original Mac monitor covers the console session, logout, sleep and display sleep. **Graphical screen-lock detection remains unqualified**, as described in [Mac session monitoring](macos-host.md). Browser hosting does not add lock evidence. Actual Mac/Chrome/Safari capture, consent, playback and tailnet behavior still require native qualification.
+
+### Consent and listener selection
 
 To require consent for each browser connection, select `--approval local`
 instead. The same explicitly selected `--observation-indicator` executable
@@ -112,10 +131,11 @@ Before connecting, choose **Native resolution**, **Up to 1920 × 1080**, or
 make a large desktop easier to decode and send over a constrained connection,
 at the cost of fine detail. The whole selected display remains visible.
 
-The Linux host fits the encoded picture inside the selected box using the
-existing capture worker and canonical aspect-ratio rule. It never enlarges a
-smaller display. Capture and source-damage checks still cover the full monitor;
-scaling occurs during the existing BGRA-to-YUV conversion. The choice does not
+Both hosts fit the encoded picture inside the selected box using the existing
+capture worker and canonical aspect-ratio rule. They never enlarge a smaller
+display. Linux capture and source-damage checks still cover the full monitor,
+with scaling during the existing BGRA-to-YUV conversion. macOS keeps the full
+display selection and applies the requested size through ScreenCaptureKit. The choice does not
 change the host's configured frame rate, bitrate, encoder backend or consent.
 
 The request belongs to the original connection and is fixed before the hello.
@@ -170,9 +190,13 @@ an old request cannot authorize fullscreen for a replacement connection.
 Host playback is an optional, separately negotiated part of the same approved
 viewing session. Add `--audio` to the host command, then select **Play host
 audio when connecting** before pressing **Connect**. Both choices default to
-off. The host's existing `--audio-server SOCKET` and `--audio-sink NAME`
+off. On Linux, the host's existing `--audio-server SOCKET` and `--audio-sink NAME`
 options select the PulseAudio/PipeWire playback monitor; the capture scope is
-the selected sink's complete playback, not only the viewed application.
+the selected sink's complete playback, not only the viewed application. On
+macOS, `--audio` uses the installed ScreenCaptureKit/Opus audio worker and
+captures application/system playback, which is not confined to the selected
+display or visible windows. Linux audio-server and sink selectors are refused
+on Mac. See [Mac audio setup](macos-host.md) for worker and Opus prerequisites.
 
 The Connect gesture opens the browser's local output context. Actual host
 capture starts only after the approved desktop is running and the browser
@@ -269,7 +293,7 @@ HTTPS uses the existing verified, atomically rotated certificate owner, with a s
 
 The existing exact-Origin, Host/SNI, Fetch Metadata and bounded HTTP/WebSocket checks remain in front of application authentication. A navigation GET serves static content. A verified same-origin POST can issue a one-use bootstrap nonce, and the control socket must consume it in its bounded first application message. The video socket additionally needs its one-use role ticket and a live admission matching the control socket's complete authenticated peer identity. Matching only an IP address or a session label is insufficient.
 
-The active desktop keeps the original observation owner, selected catalog/source, negotiated decoder binding and worker retirement receipt. Browser visibility/lifecycle invalidation closes that session. Locking, leaving or suspending the selected login, losing the observation indicator, a saved-policy revision, credential failure, or local Stop sharing also ends the run/session through the same original authority. A received host refusal ends automatic recovery. If the transport disappears without a close frame, the browser can only observe the interruption. Any new connection must pass all host checks again.
+The active desktop keeps the original observation owner, selected catalog/source, negotiated decoder binding and worker retirement receipt. Browser visibility/lifecycle invalidation closes that session. Leaving or suspending the selected login, losing the observation indicator, a saved-policy revision, credential failure, or local Stop sharing also ends the run/session through the same original authority. Linux also monitors the selected logind session's lock state; macOS retains its documented console-and-sleep monitoring scope and unqualified graphical-lock boundary. A received host refusal ends automatic recovery. If the transport disappears without a close frame, the browser can only observe the interruption. Any new connection must pass all host checks again.
 
 The browser independently enforces the confirmed host observation deadline
 through conservative clock correlation. Sending a challenge response is not
@@ -378,12 +402,21 @@ head-of-line stall or a capture that has already exceeded its original bound.
 
 ## Current scope and evidence
 
-The implemented profile is **one active, view-only Linux-hosted desktop**, with
+The implemented profile is **one active, view-only Linux- or macOS-hosted desktop**, with
 optional device-attributed local approval and explicit host playback audio.
 Remote input, clipboard, microphone, file transfer, browser channel replacement, shared multi-viewer
 hosting, and HTTP/3 WebTransport are not provided by this profile. Requested
 incompatible host flags receive explicit refusals before startup. Other host
-operating systems are refused by the browser entry point.
+operating systems and macOS builds without `macos-host` are refused by the browser entry point.
+
+The macOS integration reuses the original native capture, audio, consent and
+Stop Sharing workers and the native ingress planner. Added portable policy and
+protected-family tests exercise platform selection and refusal boundaries;
+the existing macOS host workflow includes the newly enabled browser suites.
+Installer and build-orchestration fixtures do not establish a native SDK
+build or live browser session. The local full Cargo check for this integration
+was interrupted by executor disconnection before any product result. The new
+Rust suites remain unexecuted locally.
 
 The ABI-8 sizing and playback release passed **159 source/loader tests under Node**,
 including 20 playback cases, six audio-transport cases and six new picture/DOM
