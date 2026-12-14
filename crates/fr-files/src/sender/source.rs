@@ -24,8 +24,8 @@ use asupersync::{
     cx::Cx,
     net::atp::{
         transport_common::{
-            EntryDigest, EntryMetadata, FileKind, StagedEntryReceive, flat_merkle_root_from_digests,
-            hex_encode, metadata_commitment,
+            EntryDigest, EntryMetadata, FileKind, StagedEntryReceive,
+            flat_merkle_root_from_digests, hex_encode, metadata_commitment,
         },
         transport_tcp::{ManifestEntry, TransferManifest},
     },

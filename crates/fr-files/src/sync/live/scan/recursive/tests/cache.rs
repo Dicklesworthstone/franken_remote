@@ -8,10 +8,9 @@ use std::{
 fn write(root: &Root, name: &str, contents: &[u8], revision: u64) {
     let mut file = File::create(root.0.join(name)).unwrap();
     file.write_all(contents).unwrap();
-    file.set_times(FileTimes::new().set_modified(
-        UNIX_EPOCH + Duration::new(1_700_000_000 + revision, 123_456_789),
-    ))
-    .unwrap();
+    let modified = UNIX_EPOCH + Duration::new(1_700_000_000 + revision, 123_456_789);
+    file.set_times(FileTimes::new().set_modified(modified))
+        .unwrap();
 }
 
 fn precise(root: &Root, name: &str) -> bool {
@@ -41,7 +40,12 @@ fn scan(root: &Root, ledger: &BTreeMap<String, String>, cache: ScanCache) -> Pre
 fn idle_rounds_reuse_descendants_and_periodically_verify_all_bytes() {
     let root = Root::new();
     fs::create_dir_all(root.0.join("project/nested/empty")).unwrap();
-    write(&root, "project/nested/large", &vec![0x5a; 4 * 1024 * 1024], 0);
+    write(
+        &root,
+        "project/nested/large",
+        &vec![0x5a; 4 * 1024 * 1024],
+        0,
+    );
     let fd = root.descriptor();
     let mut full_checks = 0;
     let first = prepare_with_roots(
@@ -141,8 +145,16 @@ fn cached_structure_is_rebuilt_for_renames_empty_kinds_and_new_entries() {
     write(&root, "project/old-name", b"renamed", 0);
     let first = scan(&root, &BTreeMap::new(), ScanCache::default());
     let delivered = ledger(&first);
-    fs::rename(root.0.join("project/old-name"), root.0.join("project/new-name")).unwrap();
-    fs::rename(root.0.join("project/empty-file"), retired.0.join("old-file")).unwrap();
+    fs::rename(
+        root.0.join("project/old-name"),
+        root.0.join("project/new-name"),
+    )
+    .unwrap();
+    fs::rename(
+        root.0.join("project/empty-file"),
+        retired.0.join("old-file"),
+    )
+    .unwrap();
     fs::create_dir(root.0.join("project/empty-file")).unwrap();
     write(&root, "project/new-file", b"new contents", 1);
     let current = scan(&root, &delivered, first.cache);
@@ -165,7 +177,7 @@ fn descriptor_cache_is_bounded_across_all_top_level_trees_and_pages() {
     let delivered = ledger(&first);
     assert_eq!(first.versions.len(), 32);
     let handles = retained_handles(&first.cache.recursive.snapshot.as_ref().unwrap().sources);
-    assert!(handles <= MAX_CACHED_HANDLES);
+    assert!(handles < MAX_CACHED_HANDLES);
     let next = prepare_with_roots(
         root.descriptor().as_fd(),
         SyncLimits::default(),

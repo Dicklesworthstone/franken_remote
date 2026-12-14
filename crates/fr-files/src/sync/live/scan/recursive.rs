@@ -22,8 +22,9 @@ struct Entry {
 }
 
 const MAX_REUSES: u8 = 3;
-// Includes each cached subtree root; uncached sources still use full hashing.
+// Includes the scan root and every cached subtree/file descriptor.
 const MAX_CACHED_HANDLES: usize = 64;
+const MAX_SOURCE_HANDLES: usize = MAX_CACHED_HANDLES - 1;
 
 #[derive(Default)]
 pub(super) struct Cache {
@@ -57,7 +58,15 @@ pub(super) fn prepare(
     after: Option<&str>,
     check: &mut impl FnMut() -> Result<(), SyncError>,
 ) -> Result<PreparedRound, LiveError> {
-    prepare_with_roots(root, limits, ledger, after, None, ScanCache::default(), check)
+    prepare_with_roots(
+        root,
+        limits,
+        ledger,
+        after,
+        None,
+        ScanCache::default(),
+        check,
+    )
 }
 
 pub(super) fn prepare_with_roots(
@@ -174,7 +183,7 @@ fn inspect(
         let mut authority_failure = None;
         let original_cache = previous.remove(&name);
         // Still-pending old subtrees share the same whole-job handle allowance.
-        let cache_room = MAX_CACHED_HANDLES
+        let cache_room = MAX_SOURCE_HANDLES
             .checked_sub(retained + retained_handles(&previous))
             .ok_or(LiveError::Resource)?;
         let snapshot = sender::snapshot_selected_cached(
@@ -202,7 +211,7 @@ fn inspect(
         let handles = source_cache.retained_handles();
         retained = retained
             .checked_add(handles)
-            .filter(|&count| count <= MAX_CACHED_HANDLES)
+            .filter(|&count| count <= MAX_SOURCE_HANDLES)
             .ok_or(LiveError::Resource)?;
         if handles != 0 {
             sources.insert(name.clone(), source_cache);

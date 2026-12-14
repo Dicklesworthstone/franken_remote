@@ -6,8 +6,8 @@ Both directions of native recursive folder delivery now use bounded incremental
 source scans. Every round still enumerates the current tree and enforces current
 authority, paired-root exclusion, structural metadata, byte quotas and node
 limits. Precise same-file evidence can reuse canonical ATP digests for unchanged
-nonempty descendants. The whole job retains at most 64 cached subtree/file
-handles; partial edits and delivery-page boundaries cannot reset the three-round
+nonempty descendants. The whole job retains at most 64 cached descriptors, including the scan and
+subtree roots; partial edits and delivery-page boundaries cannot reset the three-round
 reuse limit. Failed scans discard the cache. Actual transfer preparation retains
 its independent full content verification and original cleanup ownership.
 
@@ -15,9 +15,9 @@ Fourteen filesystem regressions cover canonical tree parity, empty-directory
 structure, sibling edits, inode replacement, root/limit changes, descriptor
 bounds, paging, forced full reads, and cancellation. They are added source
 coverage, not an executed test result or a measured throughput claim. The
-implementation has independent source review; final pinned formatting,
-compilation, strict Clippy and package tests remain pending while the local
-executor is unavailable and hosted jobs await runners. Tracking:
+implementation has independent source review. After executor recovery, pinned
+package formatting and diff checks pass on the integrated source. Exact-toolchain
+compilation, strict Clippy and package tests are in progress. Tracking:
 `fr-sync-incremental-scan-8r4c`.
 
 ## Retain folder transfer refusals through source cleanup (2026-12-13)
@@ -32,8 +32,10 @@ The existing real UDP/TLS quota regression now checks both owning reports and
 the retained refusal after cleanup. Its assertion follows receipt custody into
 the completed batch rather than requiring a transient transfer to remain alive.
 Test fixtures are shared once within the library so the package's strict Clippy
-lane can check this path. Pinned formatting and diff validation pass; compiled
-tests and hosted package gates are pending at this source revision. Tracking:
+lane can check this path. The first hosted attempt passed pinned formatting but
+caught a missing Linux test-fixture import before either Clippy or tests could
+complete; that import is now corrected. Fresh compiled tests and package gates
+remain pending. Tracking:
 `fr-folder-refusal-custody-hvgy`.
 
 ## Keep native clock failures terminal across session wrappers (2026-12-02)

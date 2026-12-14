@@ -295,6 +295,7 @@ fn paused_authorized_sender_sources_stop_without_a_sender_or_network_turn() {
 #[test]
 fn a_callback_cannot_reauthorize_a_retained_offer_after_revoking_original_consent() {
     use super::super::{Outcome, Sender};
+    use crate::native_support;
     use native_support::{Running, runtime};
 
     runtime().block_on(async {

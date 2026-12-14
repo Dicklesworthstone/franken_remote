@@ -419,8 +419,8 @@ empty, or coarse-timestamp files are fully read. Directory structure, byte and
 node quotas, paired-root exclusion, and current authority are checked on every
 walk, including rounds with no pending delivery.
 
-The cache retains at most 64 subtree/file descriptors across the whole job,
-including each retained subtree root. Pending old subtrees and newly built
+The cache retains at most 64 descriptors across the whole job, including the
+scan root and each retained subtree root. Pending old subtrees and newly built
 caches share this allowance; uncached files continue through full hashing.
 Cached digests expire after three reuse rounds, forcing a complete content read
 on the next round. Partial sibling edits and delivery-page boundaries cannot
