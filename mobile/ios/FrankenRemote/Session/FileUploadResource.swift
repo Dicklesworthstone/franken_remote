@@ -79,18 +79,20 @@ final class FileUploadResource: @unchecked Sendable {
     /// Free only asks the native owner to stop. A detached session can still
     /// read files after the UI disappears, including after a cleanup deadline.
     /// Hold the original registry handle and scopes until its separate positive
-    /// source-release witness. MAX_SESSIONS bounds unresolved owners; failed
-    /// cleanup cannot recycle their permissions.
+    /// source-release witness and, when requested, native audio completion.
+    /// MAX_SESSIONS bounds unresolved owners; failed cleanup cannot recycle
+    /// their registry credit or permissions.
     static func retire(handle: FrHandle, resources: [FileUploadResource],
-                       download: FileDownloadResource? = nil) {
+                       download: FileDownloadResource? = nil, playback: Bool = false) {
         _ = fr_session_close(handle)
-        if resources.isEmpty && download == nil {
+        if resources.isEmpty && download == nil && !playback {
             _ = fr_session_free(handle)
             return
         }
         Task.detached(priority: .utility) {
             while !fr_session_upload_sources_released(handle)
-                || (download != nil && !fr_session_download_cleanup_complete(handle)) {
+                || (download != nil && !fr_session_download_cleanup_complete(handle))
+                || (playback && !audioCleanupComplete(handle)) {
                 try? await Task.sleep(for: .milliseconds(250))
             }
             download?.allowExportAfterCleanup()
@@ -98,5 +100,10 @@ final class FileUploadResource: @unchecked Sendable {
                 _ = fr_session_free(handle)
             }
         }
+    }
+
+    private static func audioCleanupComplete(_ handle: FrHandle) -> Bool {
+        var native = FrAudioStatus()
+        return fr_session_audio_status(handle, &native) && native.cleanup_complete
     }
 }

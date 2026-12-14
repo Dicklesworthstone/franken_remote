@@ -624,6 +624,7 @@ dependencies = [
  "fr-core",
  "fr-files",
  "fr-media",
+ "fr-native",
  "fr-tailnet",
  "fr-transport",
  "fr-wire",

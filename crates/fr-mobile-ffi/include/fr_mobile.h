@@ -56,6 +56,14 @@ extern "C" {
 #define FR_UPLOAD_STATUS_MAX_BYTES 16384
 #define FR_DOWNLOAD_STATUS_MAX_BYTES 32768
 
+/* Content-free host-playback absence. A fresh audio epoch may recover from
+ * FAILED/EXPIRED; a local Off/lifecycle stop is permanent for that session. */
+#define FR_AUDIO_NONE 0
+#define FR_AUDIO_NOT_SELECTED 1
+#define FR_AUDIO_STOPPED 2
+#define FR_AUDIO_FAILED 3
+#define FR_AUDIO_EXPIRED 4
+
 /* Event kinds. */
 #define FR_EVENT_STATE 1      /* value: FR_STATE_* */
 #define FR_EVENT_PIN 2        /* a host pin is available: fr_session_copy_pin */
@@ -162,6 +170,38 @@ bool fr_session_clipboard_status(FrHandle handle, FrClipboardStatus *_Nullable o
  * A hidden control or over 300 ms without an answer retires its original owner. */
 int32_t fr_session_clipboard_presence(FrHandle handle, bool visible);
 int32_t fr_session_stop_clipboard(FrHandle handle);
+
+/* Explicit iOS host playback works in either viewing role. Local volume/mute
+ * never opens an audio device or enables microphone/input. A nonzero receive
+ * destination is consumed on every call, including a refused start. Clipboard
+ * and file choices still require config.control. Setup-code starts stay free
+ * of these capabilities; existing FrConfig and start signatures are unchanged. */
+int32_t fr_session_start_with_playback(const FrConfig *_Nullable config,
+    uint32_t mode, bool upload, uint64_t destination, bool clipboard, bool audio,
+    FrHandle *_Nullable out);
+typedef struct FrAudioStatus {
+    bool requested;
+    bool enabled;              /* local choice has not been irreversibly stopped */
+    bool acknowledged;         /* this output acknowledged host configuration */
+    bool active;               /* this generation submitted PCM, not audibility */
+    bool cleanup_complete;     /* original native device disposed AND worker exited */
+    bool muted;
+    uint16_t reserved;
+    uint32_t volume_percent;   /* 0..100, local only */
+    uint32_t reason;           /* FR_AUDIO_* */
+    uint64_t submitted;        /* PCM frames accepted by native output, not audibility */
+    uint64_t dropped_packets;
+    uint64_t resets;
+    uint64_t expired_generations;
+    uint64_t failed_generations;
+} FrAudioStatus;
+bool fr_session_audio_status(FrHandle handle, FrAudioStatus *_Nullable out);
+int32_t fr_session_set_audio_volume(FrHandle handle, uint32_t percent);
+int32_t fr_session_set_audio_muted(FrHandle handle, bool muted);
+/* Synchronous original-owner fence, safe from a native lifecycle callback.
+ * Sound cannot restart in this session; desktop viewing continues. Completion
+ * must still be read from fr_session_audio_status before releasing ownership. */
+int32_t fr_session_stop_audio(FrHandle handle);
 
 typedef struct FrCursor {
     uint64_t generation;
@@ -290,8 +330,10 @@ int32_t fr_session_select_display(FrHandle session, uint64_t token, uint32_t ind
 /* Cancel/dismiss closes only the original still-pending startup. A stale
  * token cannot close a replacement attempt or an already accepted choice. */
 int32_t fr_session_cancel_display(FrHandle session, uint64_t token);
-/* After asking to close: FR_PENDING while running, FR_OK only when the
- * original service AND cleanup succeeded, FR_CLOSED otherwise; FR_STALE
+/* After asking to close: FR_PENDING while running or original requested audio
+ * cleanup remains unconfirmed. FR_OK only when the original service AND
+ * cleanup succeeded; FR_CLOSED only after termination AND audio disposal
+ * without the successful service proof. FR_STALE
  * for an unknown handle. An end event alone is insufficient. Retain the old
  * handle until FR_OK before opening a replacement observing session, with
  * a fresh catalog and no carried-over control request or input. */

@@ -167,19 +167,72 @@ pub extern "C" fn fr_session_cancel_display(handle: FrHandle, token: u64) -> i32
 
 /// A replacement viewing session may start only after `FR_OK`: the original
 /// service and cleanup succeeded following a local close. `FR_PENDING` means
-/// still running; `FR_CLOSED` means finished without that proof. An end event
-/// alone, including `FR_END_OK` after an interrupted dial, proves no cleanup.
+/// still running or original audio disposal remains unconfirmed. `FR_CLOSED`
+/// means finished without the service proof, after any original audio cleanup.
+/// An end event alone, including `FR_END_OK` after an interrupted dial, proves
+/// no cleanup and cannot allow the shell to release a native output's owner.
 #[unsafe(no_mangle)]
 pub extern "C" fn fr_session_reopen_status(handle: FrHandle) -> i32 {
     let Some(session) = lookup(handle) else {
         return FR_STALE;
     };
     let shared = session.shared();
-    if !shared.finished() {
+    completion_status(
+        shared.finished(),
+        shared.orderly_closed(),
+        shared.playback_control(),
+    )
+}
+
+fn completion_status(
+    finished: bool,
+    orderly: bool,
+    playback: Option<&crate::playback_state::Control>,
+) -> i32 {
+    if !finished || playback.is_some_and(|owner| !owner.status().cleanup_complete) {
         FR_PENDING
-    } else if shared.orderly_closed() {
+    } else if orderly {
         FR_OK
     } else {
         FR_CLOSED
+    }
+}
+
+#[cfg(test)]
+mod completion_tests {
+    use super::*;
+    use crate::playback_state::{Control, Receipt};
+
+    #[test]
+    fn terminal_and_stop_receipts_cannot_release_an_uncollected_audio_owner() {
+        for orderly in [false, true] {
+            let audio = Control::default();
+            let (original, _) = audio.begin().unwrap();
+            assert_eq!(completion_status(true, orderly, Some(&audio)), FR_PENDING);
+            audio.stop();
+            assert_eq!(completion_status(true, orderly, Some(&audio)), FR_PENDING);
+            audio.update(
+                original,
+                Receipt {
+                    complete: true,
+                    ..Receipt::default()
+                },
+            );
+            assert_eq!(completion_status(false, orderly, Some(&audio)), FR_PENDING);
+            assert_eq!(
+                completion_status(true, orderly, Some(&audio)),
+                if orderly { FR_OK } else { FR_CLOSED }
+            );
+        }
+    }
+
+    #[test]
+    fn absent_or_unstarted_audio_preserves_the_original_terminal_policy() {
+        let requested = Control::default();
+        for audio in [None, Some(&requested)] {
+            assert_eq!(completion_status(false, false, audio), FR_PENDING);
+            assert_eq!(completion_status(true, false, audio), FR_CLOSED);
+            assert_eq!(completion_status(true, true, audio), FR_OK);
+        }
     }
 }

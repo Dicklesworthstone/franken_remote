@@ -133,6 +133,8 @@ final class RemoteSession: ObservableObject, InputSink {
     /// One original catalog awaiting a choice, published only after approval.
     @Published private(set) var displaySelection: DisplaySelection?
     @Published private(set) var clipboardStatus: ClipboardStatus
+    @Published private(set) var audioStatus: AudioPlaybackStatus
+    let playbackRequested: Bool
     /// Content-free progress belongs to the original upload owner. A local
     /// filename exists only while its explicit choice is on this screen.
     @Published private(set) var uploadStatus: FileUploadStatus?
@@ -155,6 +157,7 @@ final class RemoteSession: ObservableObject, InputSink {
     /// Direct lifecycle fences do not wait for a SwiftUI render or let a
     /// sleep-excluding local clock preserve sharing across suspension.
     private var clipboardLifecycleObservers: [NSObjectProtocol] = []
+    private var audioLifecycleObservers: [NSObjectProtocol] = []
     private(set) var everViewed = false
 
     enum StartError: Error, Equatable {
@@ -163,13 +166,17 @@ final class RemoteSession: ObservableObject, InputSink {
 
     init(host: SavedHost, control: Bool, requestControl: Bool,
          picture: PictureRequest = .hostDefault,
-         download: FileDownloadResource? = nil, clipboard: Bool = true, setup: MachineSetup? = nil) throws {
+         download: FileDownloadResource? = nil, clipboard: Bool = true,
+         audio: Bool = false, setup: MachineSetup? = nil) throws {
         self.host = host
         self.setup = setup
         self.requestedPicture = picture
         self.controlCapable = control
         self.clipboardRequested = control && clipboard
         self.clipboardStatus = ClipboardStatus(requested: control && clipboard)
+        let playbackRequested = AudioPlaybackStatus.requested(audio, verifyingSetup: setup != nil)
+        self.playbackRequested = playbackRequested
+        self.audioStatus = AudioPlaybackStatus(requested: playbackRequested)
         self.wantsControl = control && requestControl
         self.downloadResource = download
         var out: FrHandle = 0
@@ -182,6 +189,11 @@ final class RemoteSession: ObservableObject, InputSink {
                                       picture_height: picture.height)
                 if alternateRoutePin != nil {
                     return fr_session_start_setup(&config, &out)
+                }
+                if playbackRequested {
+                    return fr_session_start_with_playback(&config, UInt32(FR_DISPLAY_CHOOSE),
+                                                          control, download?.token ?? 0,
+                                                          control && clipboard, true, &out)
                 }
                 if control && clipboard {
                     return fr_session_start_with_clipboard(&config, UInt32(FR_DISPLAY_CHOOSE), true,
@@ -217,6 +229,17 @@ final class RemoteSession: ObservableObject, InputSink {
                 }
             }
         }
+        if playbackRequested {
+            let original = handle
+            audioLifecycleObservers = [UIApplication.willResignActiveNotification,
+                                       UIScene.willDeactivateNotification].map { name in
+                NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { _ in
+                    // The immutable original handle only fences its own output.
+                    // No SwiftUI refresh or suspended session task is needed.
+                    _ = fr_session_stop_audio(original)
+                }
+            }
+        }
         if wantsControl {
             _ = fr_session_request_control(handle)
         }
@@ -226,12 +249,17 @@ final class RemoteSession: ObservableObject, InputSink {
         for observer in clipboardLifecycleObservers {
             NotificationCenter.default.removeObserver(observer)
         }
+        for observer in audioLifecycleObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        if playbackRequested { _ = fr_session_stop_audio(handle) }
         if let choice = uploadChoice {
             _ = fr_session_discard_upload_selection(handle, choice.token)
         }
         // Preparation strongly retains this object until its native call has
         // returned. Any prepared-but-unsent descriptor was discarded above.
-        FileUploadResource.retire(handle: handle, resources: uploadResources, download: downloadResource)
+        FileUploadResource.retire(handle: handle, resources: uploadResources,
+                                  download: downloadResource, playback: playbackRequested)
     }
 
     /// Drain pending events. Call on the main thread, once per refresh.
@@ -243,8 +271,33 @@ final class RemoteSession: ObservableObject, InputSink {
         }
         pollDisplays()
         pollClipboard()
+        pollAudio()
         pollUploads()
         pollDownloads()
+    }
+
+    func pollAudio() {
+        guard playbackRequested else { return }
+        var native = FrAudioStatus()
+        guard fr_session_audio_status(handle, &native) else { return }
+        let next = AudioPlaybackStatus(native)
+        if next != audioStatus { audioStatus = next }
+    }
+
+    func setAudioMuted(_ muted: Bool) {
+        guard fr_session_set_audio_muted(handle, muted) == FR_OK else { return }
+        pollAudio()
+    }
+
+    func setAudioVolume(_ percent: Double) {
+        guard let bounded = AudioPlaybackStatus.volumePercent(percent),
+              fr_session_set_audio_volume(handle, bounded) == FR_OK else { return }
+        pollAudio()
+    }
+
+    func stopAudio() {
+        _ = fr_session_stop_audio(handle)
+        pollAudio()
     }
 
     func pollClipboard() {

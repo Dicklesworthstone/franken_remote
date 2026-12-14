@@ -23,6 +23,21 @@ mod ios_clipboard;
 #[cfg(any(test, target_os = "ios"))]
 mod ios_clipboard_policy;
 
+#[cfg(all(target_os = "ios", feature = "session"))]
+mod ios_playback;
+#[cfg(any(
+    test,
+    all(
+        feature = "session",
+        any(
+            target_os = "ios",
+            all(target_os = "macos", feature = "macos-session"),
+            all(windows, feature = "windows-session")
+        )
+    )
+))]
+mod playback_state;
+
 // The real bounded file-choice owner is shared with portable policy tests.
 #[cfg(any(
     test,

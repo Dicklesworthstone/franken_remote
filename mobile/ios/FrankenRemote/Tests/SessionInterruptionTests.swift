@@ -24,6 +24,7 @@ final class SessionInterruptionTests: XCTestCase {
         let store = HostStore(defaults: defaults, isValidName: { _ in true })
         let settings = AppSettings(defaults: defaults)
         settings.controlOnConnect = true
+        settings.playHostAudio = true
         let model = AppModel(store: store, settings: settings, monitor: nil)
         defer { model.disconnect() }
         let code = try XCTUnwrap(MachineLink(text: "fr://studio.tailtest.ts.net:8444?via=fd7a:115c:a1e0::cafe"))
@@ -35,6 +36,7 @@ final class SessionInterruptionTests: XCTestCase {
         let session = try XCTUnwrap(model.session)
         XCTAssertFalse(session.controlCapable)
         XCTAssertFalse(session.clipboardRequested)
+        XCTAssertFalse(session.playbackRequested, "setup verification never enables playback")
         XCTAssertEqual(session.host.port, 8444)
         XCTAssertEqual(session.host.linkAddress, code.address)
         XCTAssertTrue(session.host.dialsDirectly)

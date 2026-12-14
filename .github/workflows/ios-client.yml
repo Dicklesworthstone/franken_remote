@@ -8,7 +8,7 @@ on:
     paths:
       - 'crates/**'
       - 'mobile/ios/FrankenRemote/**'
-      - 'mobile/ios/scripts/build-rust.sh'
+      - 'mobile/ios/scripts/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
@@ -53,6 +53,9 @@ jobs:
       - name: Test the real shared session, file owner and C ABI
         run: |
           set -euo pipefail
+          cc -std=c11 -O2 -Wall -Wextra -Werror \
+            crates/fr-native/tests/ios_audio_policy.c -lm -o "$RUNNER_TEMP/ios-audio-policy"
+          "$RUNNER_TEMP/ios-audio-policy"
           cargo test -p fr-mobile-ffi --features macos-session --locked \
             2>&1 | tee "$RUNNER_TEMP/ios-core-tests.log"
       - name: Check the complete Apple session with strict Clippy

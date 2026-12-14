@@ -888,6 +888,50 @@ fetched live through `fr_directory_fetch` (19 machines from mac-studio's
 `frd run --directory`, run from a second Mac), but not yet from the app's
 own screen.
 
+## Explicit host-audio playback
+
+Settings → Remote audio → **Play host audio** enables playback for the next
+ordinary connection. The default is off, and host setup-code verification
+never requests audio. The host must independently enable playback and approve
+the same observation; audio does not enable control or microphone forwarding.
+The session shows the original output's status, mute, volume and **Off**.
+Off permanently stops sound for that connection while viewing continues.
+
+The app uses the existing native AudioDown transport, bounded jitter buffer,
+Opus packet-loss concealment, drift correction and output worker. iOS output
+uses AVAudioSession and Audio Queue. Readiness requires an advancing native
+sample clock. The actual route rate, I/O duration and output latency determine
+scheduling; preferred settings are requests, not device evidence. Mono/stereo
+10/20 ms frames retain the existing three buffers and 40 ms queue budget.
+Routes that cannot fit within that budget are refused; Bluetooth and AirPlay
+routes are not qualified by this implementation.
+
+Route changes, interruptions and media-service resets retire the original
+output. Hiding after the first audio attempt, backgrounding, closing and Off
+also set a permanent session fence without waiting for the session executor.
+Initial display selection preserves the explicit playback choice before any
+audio attempt starts. Reconnect and display
+replacement retain original queue/decoder/thread cleanup before opening a
+successor. The app keeps the original registry handle while native audio
+completion remains unconfirmed, even when there are no file resources.
+
+`mobile/ios/scripts/build-opus.sh` provisions Opus 1.6.1 from its pinned,
+SHA-256-checked Xiph source into a target-specific cached static archive.
+Set `FR_IOS_OPUS_SOURCE` to an offline copy of that exact archive if needed.
+The build uses iOS 17 SDK targets and disables neural codec enhancements;
+the ordinary Opus decoder and packet-loss concealment remain available.
+Neither Cargo build scripts nor the running app download a codec. The app
+bundles upstream attribution. Unlike desktop's isolated decoder process,
+iOS decoding is native code on the bounded worker and is not a process sandbox.
+
+Source evidence includes eight portable native route/latency/budget tests,
+exact-source playback/volume/cleanup tests, and five input-profile tests covering
+all 16 combinations of playback, clipboard, file directions and precise scrolling.
+C ABI layout checks and pinned formatting also passed. The new Swift playback tests cover opt-in,
+setup exclusion, truthful current-generation state, stop/cleanup and volume
+bounds. Apple SDK/app compilation, XCTest execution and real device playback,
+interruption, background and route qualification remain separate gates.
+
 ## Not done yet
 
 - Control from the app in a live session (touch to pointer, keys) and a
@@ -898,8 +942,8 @@ own screen.
   text-composition interface, and live device qualification of the
   committed-Unicode callback path. The callback and
   negotiation regressions establish source policy, not native OS insertion.
-- Physical-device qualification of the external mouse/trackpad path above,
-  plus audio implementation. Approved display selection, cleanup-confirmed
+- Physical-device qualification of the external mouse/trackpad and audio paths
+  above. Approved display selection, cleanup-confirmed
   switching and native text clipboard integration are implemented above;
   Apple-build and native device clipboard qualification remain outstanding.
 - Release signing, App Store entitlements and a device-tested build.

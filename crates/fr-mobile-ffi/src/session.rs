@@ -295,6 +295,9 @@ pub struct Shared {
     granted: Mutex<Option<Granted>>,
     focus_owner: Mutex<Option<FocusOwner>>,
     clipboard: clipboard::Clipboard,
+    /// Optional iOS playback lifetime. The native output observes this same
+    /// irreversible stop flag independently of the session executor.
+    playback_control: Option<Arc<crate::playback_state::Control>>,
     /// Published only after the original session thread returns normally,
     /// including retained auxiliary cleanup and final receipt collection.
     clipboard_collected: AtomicBool,
@@ -574,6 +577,7 @@ impl Shared {
             clipboard: clipboard::Clipboard::new(
                 control_capable && clipboard && cfg!(any(windows, target_os = "ios")),
             ),
+            playback_control: None,
             clipboard_collected: AtomicBool::new(false),
             upload_sources_released: AtomicBool::new(upload.is_none()),
             upload,
@@ -616,6 +620,7 @@ impl Shared {
     /// is cancelled by the supervisor. Idempotent.
     pub fn close(&self) {
         self.close.store(true, Ordering::SeqCst);
+        self.stop_playback();
         #[cfg(any(target_os = "ios", target_os = "macos"))]
         self.clear_upload_selection();
         // Fence new native input immediately, but retain the original source
@@ -809,6 +814,13 @@ impl Shared {
         if !visible {
             self.clipboard.hide(was);
             if was {
+                // Initial layout and display selection may cover the surface
+                // before the admitted observer constructs its first output.
+                // A genuine hide after any audio attempt retires playback;
+                // close, foreground loss and Off always fence it immediately.
+                if let Some(playback) = &self.playback_control {
+                    playback.stop_if_attempted();
+                }
                 self.cancel_upload();
                 self.cancel_download();
                 self.hides.fetch_add(1, Ordering::SeqCst);
@@ -842,6 +854,7 @@ impl Shared {
             self.active.store(true, Ordering::SeqCst);
             return true;
         }
+        self.stop_playback();
         self.retire_control_request();
         let mut slot = self
             .granted
@@ -869,6 +882,15 @@ impl Shared {
     /// The app is in the foreground (see [`Shared::set_active`]).
     pub fn active(&self) -> bool {
         self.active.load(Ordering::SeqCst)
+    }
+    #[cfg(any(target_os = "ios", target_os = "macos"))]
+    pub(crate) fn playback_control(&self) -> Option<&crate::playback_state::Control> {
+        self.playback_control.as_deref()
+    }
+    fn stop_playback(&self) {
+        if let Some(control) = &self.playback_control {
+            control.stop();
+        }
     }
     /// The legacy native/FFI choice can wait for this attempt's first view.
     /// Hiding, attempt retirement and reconnect discard it; they never carry
@@ -1781,13 +1803,13 @@ pub struct Session {
 }
 impl Session {
     pub fn start(config: Config) -> std::io::Result<Self> {
-        Self::start_inner(config, false, None)
+        Self::start_inner(config, false, None, None)
     }
     /// Start with a native UI owner for frd's admitted local cursor requests.
     /// The caller must service this session's exchange and complete its native
     /// cleanup before destroying the UI. The C ABI keeps its existing path.
     pub fn start_with_local_cursor(config: Config) -> std::io::Result<Self> {
-        Self::start_inner(config, true, None)
+        Self::start_inner(config, true, None, None)
     }
     /// Explicit playback on the original observing or controlling connection.
     /// The factory runs on the session thread after host admission, and every
@@ -1796,12 +1818,21 @@ impl Session {
         config: Config,
         playback: PlaybackFactory,
     ) -> std::io::Result<Self> {
-        Self::start_inner(config, true, Some(playback))
+        Self::start_inner(config, true, Some(playback), None)
+    }
+    /// The C app keeps its existing native cursor path. Playback uses the same
+    /// admitted observer and retained cleanup as desktop shell factories.
+    #[cfg(target_os = "ios")]
+    pub(crate) fn start_with_playback(config: Config) -> std::io::Result<Self> {
+        let control = Arc::new(crate::playback_state::Control::default());
+        let factory = crate::ios_playback::factory(Arc::clone(&control));
+        Self::start_inner(config, false, Some(factory), Some(control))
     }
     fn start_inner(
         config: Config,
         native_cursor: bool,
         playback: Option<PlaybackFactory>,
+        playback_control: Option<Arc<crate::playback_state::Control>>,
     ) -> std::io::Result<Self> {
         if !config.control && (config.upload.is_some() || config.download.is_some()) {
             return Err(std::io::Error::new(
@@ -1837,6 +1868,7 @@ impl Session {
             config.upload.clone(),
             config.download.clone(),
         );
+        shared.playback_control = playback_control;
         if native_cursor && config.control {
             shared.local_cursor = Some(local_cursor::Hub::default());
         }
@@ -1914,6 +1946,7 @@ fn finish_with_reconnect(
     detail: Option<String>,
     reconnect_ready: bool,
 ) {
+    shared.stop_playback();
     #[cfg(any(target_os = "ios", target_os = "macos"))]
     shared.clear_upload_selection();
     shared.clipboard.stop();

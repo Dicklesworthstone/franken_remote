@@ -203,7 +203,12 @@ final class AppModel: ObservableObject {
         reconnectOffer = nil
         startError = nil
         session?.close()
-        if let original = session { retireReceiver(original) }
+        if let original = session {
+            retireReceiver(original)
+            if original.playbackRequested, retiringSession?.original !== original {
+                trackRetirement(original)
+            }
+        }
         session = nil
         subscriptions.removeAll()
         cancelStart()
@@ -336,7 +341,8 @@ final class AppModel: ObservableObject {
         do {
             let next = try RemoteSession(host: host, control: control,
                                          requestControl: control && (requestControl ?? settings.controlOnConnect),
-                                         picture: picture, download: download, clipboard: clipboard, setup: setup)
+                                         picture: picture, download: download, clipboard: clipboard,
+                                         audio: settings.playHostAudio, setup: setup)
             if let setup {
                 next.$observedPin.combineLatest(next.$phase)
                     .compactMap { pin, phase in phase.isViewing ? pin : nil }

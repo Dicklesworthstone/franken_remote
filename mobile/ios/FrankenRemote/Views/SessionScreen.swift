@@ -71,6 +71,7 @@ struct SessionScreen: View {
         }
         .overlay(alignment: .bottom) {
             VStack(spacing: 8) {
+                AudioPlaybackBar(session: session)
                 ClipboardBar(session: session,
                              visible: scenePhase == .active && !model.switchingDisplay
                                  && displayPicker == nil && !displayPickerVisible

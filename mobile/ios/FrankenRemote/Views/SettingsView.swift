@@ -55,6 +55,13 @@ struct SettingsView: View {
                     Text("Choose a smaller picture to use less data on your next connection. The host may send a different size when sharing a stream.")
                 }
                 Section {
+                    Toggle("Play host audio", isOn: $settings.playHostAudio)
+                } header: {
+                    Text("Remote audio")
+                } footer: {
+                    Text("Play the computer's shared sound on your next connection when the host allows it. Mute and volume are available during viewing. Leaving the app stops playback.")
+                }
+                Section {
                     NavigationLink("Set up a computer") { HostSetupView() }
                 }
             }

@@ -26,6 +26,26 @@ _Static_assert(offsetof(FrConfig, picture_width) == 24, "FrConfig layout");
 _Static_assert(offsetof(FrConfig, picture_height) == 28, "FrConfig layout");
 _Static_assert(sizeof(bool) == 1, "C bool is Rust bool");
 _Static_assert(sizeof(FrHandle) == 8, "FrHandle is u64");
+_Static_assert(sizeof(FrAudioStatus) == 56, "FrAudioStatus size");
+_Static_assert(offsetof(FrAudioStatus, cleanup_complete) == 4, "FrAudioStatus cleanup");
+_Static_assert(offsetof(FrAudioStatus, volume_percent) == 8, "FrAudioStatus volume");
+_Static_assert(offsetof(FrAudioStatus, reason) == 12, "FrAudioStatus reason");
+_Static_assert(offsetof(FrAudioStatus, submitted) == 16, "FrAudioStatus counts");
+_Static_assert(_Generic(&fr_session_start_with_playback,
+    int32_t (*_Nonnull)(const FrConfig *_Nullable, uint32_t, bool, uint64_t, bool, bool, FrHandle *_Nullable): 1, default: 0),
+    "fr_session_start_with_playback signature");
+_Static_assert(_Generic(&fr_session_audio_status,
+    bool (*_Nonnull)(FrHandle, FrAudioStatus *_Nullable): 1, default: 0),
+    "fr_session_audio_status signature");
+_Static_assert(_Generic(&fr_session_set_audio_volume,
+    int32_t (*_Nonnull)(FrHandle, uint32_t): 1, default: 0),
+    "fr_session_set_audio_volume signature");
+_Static_assert(_Generic(&fr_session_set_audio_muted,
+    int32_t (*_Nonnull)(FrHandle, bool): 1, default: 0),
+    "fr_session_set_audio_muted signature");
+_Static_assert(_Generic(&fr_session_stop_audio,
+    int32_t (*_Nonnull)(FrHandle): 1, default: 0),
+    "fr_session_stop_audio signature");
 _Static_assert(sizeof(FrClipboardStatus) == 40, "FrClipboardStatus size");
 _Static_assert(offsetof(FrClipboardStatus, received_submitted) == 16, "FrClipboardStatus layout");
 _Static_assert(_Generic(&fr_session_start_with_clipboard,

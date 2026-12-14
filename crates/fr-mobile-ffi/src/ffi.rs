@@ -24,10 +24,16 @@ use std::{
     },
 };
 
+mod audio;
 mod clipboard;
 mod display;
 mod download;
 mod upload;
+pub use audio::{
+    FR_AUDIO_EXPIRED, FR_AUDIO_FAILED, FR_AUDIO_NONE, FR_AUDIO_NOT_SELECTED, FR_AUDIO_STOPPED,
+    FrAudioStatus, fr_session_audio_status, fr_session_set_audio_muted,
+    fr_session_set_audio_volume, fr_session_start_with_playback, fr_session_stop_audio,
+};
 pub use clipboard::{
     FrClipboardStatus, fr_session_clipboard_presence, fr_session_clipboard_status,
     fr_session_start_with_clipboard, fr_session_stop_clipboard,
@@ -380,6 +386,30 @@ unsafe fn start(
     setup: bool,
     out: *mut FrHandle,
 ) -> i32 {
+    // SAFETY: forwarded configuration/string/output contract.
+    unsafe {
+        start_with_audio(
+            config, display, upload, download, clipboard, setup, false, out,
+        )
+    }
+}
+
+/// # Safety
+/// The configuration, strings and output obey `fr_session_start`'s contract.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one checked implementation for the additive start ABI"
+)]
+unsafe fn start_with_audio(
+    config: *const FrConfig,
+    display: crate::session::DisplayChoice,
+    upload: bool,
+    download: Option<Arc<crate::session::Download>>,
+    clipboard: bool,
+    setup: bool,
+    audio: bool,
+    out: *mut FrHandle,
+) -> i32 {
     // SAFETY: NULL or valid per contract.
     let (Some(config), false) = (unsafe { config.as_ref() }, out.is_null()) else {
         return FR_INVALID;
@@ -387,8 +417,13 @@ unsafe fn start(
     if (upload || download.is_some() || clipboard) && !config.control {
         return FR_INVALID;
     }
-    if setup && (config.control || !config.direct) {
+    if setup
+        && (config.control || !config.direct || audio || clipboard || upload || download.is_some())
+    {
         return FR_INVALID;
+    }
+    if (audio || clipboard) && !cfg!(target_os = "ios") {
+        return FR_UNSUPPORTED;
     }
     // SAFETY: forwarded contract.
     let Some((host, pin)) = (unsafe { destination(config) }) else {
@@ -411,7 +446,7 @@ unsafe fn start(
         _ => return FR_INVALID,
     };
     let Some(handle) = register(|| {
-        Session::start(Config {
+        let selected = Config {
             target,
             port: config.port,
             control: config.control,
@@ -420,7 +455,12 @@ unsafe fn start(
             download,
             picture,
             display,
-        })
+        };
+        #[cfg(target_os = "ios")]
+        if audio {
+            return Session::start_with_playback(selected);
+        }
+        Session::start(selected)
     }) else {
         return FR_BUSY;
     };

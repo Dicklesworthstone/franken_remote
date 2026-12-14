@@ -49,6 +49,11 @@ windows = { version = "=0.62.2", features = [
     "Win32_System_Com",
 ] }
 
+# iOS uses the existing bounded native output worker and libopus adapter.
+# No desktop CLI, capture or microphone feature enters the app dependency graph.
+[target.'cfg(target_os = "ios")'.dependencies]
+fr-native = { path = "../fr-native", default-features = false, optional = true, features = ["ios-audio"] }
+
 [dependencies]
 # The session (frd's viewer stack): the iOS build passes `--features session`
 # (see mobile/ios/scripts/build-rust.sh). On macOS, `macos-session` also turns
@@ -62,7 +67,7 @@ serde_json = { workspace = true, optional = true }
 
 [features]
 default = []
-session = ["dep:frd", "dep:fr-files", "dep:fr-transport", "dep:serde_json"]
+session = ["dep:frd", "dep:fr-files", "dep:fr-transport", "dep:serde_json", "dep:fr-native"]
 macos-session = ["session", "frd/macos-viewer"]
 # The session core for the Windows client (no C ABI there yet).
 windows-session = ["session", "frd/windows-viewer"]

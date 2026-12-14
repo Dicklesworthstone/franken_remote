@@ -6,6 +6,93 @@ use fr_tailnet::Error as T;
 use frd::native_connection::Error as C;
 
 #[test]
+fn initial_invisible_surface_does_not_spend_the_explicit_playback_choice() {
+    let mut shared = Shared::new();
+    let control = Arc::new(crate::playback_state::Control::default());
+    let native_stop = control.fence();
+    shared.playback_control = Some(Arc::clone(&control));
+    // The C session starts invisible. SwiftUI may assign/layout its surface
+    // before reporting the first active view; that is not a foreground loss.
+    shared.set_visible(false);
+    shared.set_visible(false);
+    assert!(!native_stop.load(Ordering::Acquire));
+    // The initial display picker can cover a previously visible connecting
+    // surface. Its catalog selection precedes the playback factory.
+    shared.set_visible(true);
+    shared.set_visible(false);
+    assert!(!native_stop.load(Ordering::Acquire));
+    shared.set_visible(true);
+    let (owner, _) = control.begin().unwrap();
+    assert!(control.status().enabled);
+    shared.set_visible(false);
+    assert!(native_stop.load(Ordering::Acquire));
+    shared.set_visible(true);
+    assert!(control.begin().is_none());
+    assert!(!control.status().cleanup_complete);
+    control.update(
+        owner,
+        crate::playback_state::Receipt {
+            complete: true,
+            ..crate::playback_state::Receipt::default()
+        },
+    );
+    assert!(control.status().cleanup_complete);
+}
+
+#[test]
+fn close_and_foreground_loss_stop_audio_before_the_first_surface_or_output() {
+    let fences: [fn(&Shared); 2] = [Shared::close, |shared| {
+        let _ = shared.set_active(false);
+    }];
+    for fence in fences {
+        let mut shared = Shared::new();
+        let control = Arc::new(crate::playback_state::Control::default());
+        shared.playback_control = Some(Arc::clone(&control));
+        fence(&shared);
+        shared.set_visible(true);
+        assert!(control.stopped());
+        assert!(control.begin().is_none());
+        assert!(control.status().cleanup_complete);
+    }
+}
+
+#[test]
+fn original_playback_is_fenced_by_hide_close_and_foreground_loss_before_executor_cleanup() {
+    let fences: [fn(&Shared); 3] = [
+        Shared::close,
+        |shared| shared.set_visible(false),
+        |shared| {
+            let _ = shared.set_active(false);
+        },
+    ];
+    for fence in fences {
+        let mut shared = Shared::new();
+        let control = Arc::new(crate::playback_state::Control::default());
+        let native_stop = control.fence();
+        let (owner, _) = control.begin().unwrap();
+        shared.playback_control = Some(Arc::clone(&control));
+        shared.set_visible(true);
+        fence(&shared);
+        assert!(native_stop.load(Ordering::Acquire));
+        shared.set_visible(true);
+        assert!(shared.set_active(true));
+        assert!(
+            control.begin().is_none(),
+            "foreground cannot revive original audio"
+        );
+        assert!(!control.status().cleanup_complete);
+        control.update(
+            owner,
+            crate::playback_state::Receipt {
+                complete: true,
+                ..crate::playback_state::Receipt::default()
+            },
+        );
+        assert!(control.status().cleanup_complete);
+    }
+}
+
+#[test]
 fn failures_map_to_the_apps_end_codes() {
     let cases = [
         (

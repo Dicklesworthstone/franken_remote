@@ -22,6 +22,10 @@ fn main() {
     build_macos_session_monitor();
     build_macos_observation_indicator();
     link_clang_runtime();
+    build_linux_media();
+}
+
+fn build_linux_media() {
     println!("cargo:rerun-if-changed=src/bridge.c");
     println!("cargo:rerun-if-changed=src/x11_image.c");
     println!("cargo:rerun-if-changed=src/x11_image.h");

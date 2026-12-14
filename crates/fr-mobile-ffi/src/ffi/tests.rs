@@ -81,6 +81,11 @@ fn every_header_constant_matches_the_rust_value() {
         expected.push((name.to_owned(), value.into()));
     }
     for (name, value) in [
+        ("FR_AUDIO_NONE", FR_AUDIO_NONE),
+        ("FR_AUDIO_NOT_SELECTED", FR_AUDIO_NOT_SELECTED),
+        ("FR_AUDIO_STOPPED", FR_AUDIO_STOPPED),
+        ("FR_AUDIO_FAILED", FR_AUDIO_FAILED),
+        ("FR_AUDIO_EXPIRED", FR_AUDIO_EXPIRED),
         ("FR_DISPLAY_PRIMARY", FR_DISPLAY_PRIMARY),
         ("FR_DISPLAY_CHOOSE", FR_DISPLAY_CHOOSE),
         ("FR_EVENT_STATE", kind::STATE),
@@ -226,6 +231,75 @@ fn a_receive_destination_is_spent_even_when_start_refuses_the_role_or_mode() {
         }
         assert_eq!(fr_download_destination_discard(token), FR_STALE);
     }
+    let mut token = 0;
+    let mut handle = 91;
+    // SAFETY: the original local path and outputs remain valid. Invalid mode
+    // prevents session construction, but cannot leave receive consent reusable.
+    unsafe {
+        assert_eq!(
+            fr_download_destination_prepare(path.as_ptr(), 8, 16, &raw mut token),
+            FR_OK
+        );
+        assert_eq!(
+            fr_session_start_with_playback(
+                &raw const view_only,
+                u32::MAX,
+                false,
+                token,
+                false,
+                true,
+                &raw mut handle,
+            ),
+            FR_INVALID
+        );
+        assert_eq!(handle, 91);
+        assert_eq!(
+            fr_session_start_with_playback(
+                &raw const view_only,
+                FR_DISPLAY_CHOOSE,
+                false,
+                token,
+                false,
+                true,
+                &raw mut handle,
+            ),
+            FR_STALE
+        );
+    }
+    assert_eq!(fr_download_destination_discard(token), FR_STALE);
+}
+
+#[test]
+fn audio_bridge_keeps_stale_handles_and_invalid_starts_from_changing_outputs() {
+    let mut status = FrAudioStatus {
+        submitted: 91,
+        volume_percent: 37,
+        ..FrAudioStatus::default()
+    };
+    let original = status;
+    let mut handle = 92;
+    // SAFETY: every output is a live local or NULL; no valid session is named.
+    unsafe {
+        assert!(!fr_session_audio_status(0, &raw mut status));
+        assert!(!fr_session_audio_status(u64::MAX, core::ptr::null_mut()));
+        assert_eq!(
+            fr_session_start_with_playback(
+                core::ptr::null(),
+                FR_DISPLAY_CHOOSE,
+                false,
+                0,
+                false,
+                true,
+                &raw mut handle,
+            ),
+            FR_INVALID
+        );
+    }
+    assert_eq!(status, original);
+    assert_eq!(handle, 92);
+    assert_eq!(fr_session_set_audio_volume(0, 50), FR_STALE);
+    assert_eq!(fr_session_set_audio_muted(0, true), FR_STALE);
+    assert_eq!(fr_session_stop_audio(0), FR_STALE);
 }
 
 #[test]
@@ -253,6 +327,11 @@ fn clipboard_bridge_refuses_stale_handles_without_mutating_the_output() {
 
 #[test]
 fn struct_layouts_match_the_headers_static_assertions() {
+    assert_eq!(size_of::<FrAudioStatus>(), 56);
+    assert_eq!(offset_of!(FrAudioStatus, cleanup_complete), 4);
+    assert_eq!(offset_of!(FrAudioStatus, volume_percent), 8);
+    assert_eq!(offset_of!(FrAudioStatus, reason), 12);
+    assert_eq!(offset_of!(FrAudioStatus, submitted), 16);
     // The same numbers src/abi_check.c asserts against the header at build.
     assert_eq!(size_of::<FrHandle>(), 8);
     assert_eq!(size_of::<FrClipboardStatus>(), 40);

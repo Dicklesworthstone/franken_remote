@@ -13,6 +13,7 @@
 #   FR_CARGO_TARGET_DIR  cargo target directory (default: <repo>/target/ios-app)
 #   FR_CARGO_CONFIG      extra `cargo --config` file (e.g. a local [patch])
 #   FR_CARGO_JOBS        maximum concurrent Cargo jobs (default: 2)
+#   FR_IOS_OPUS_SOURCE  offline pinned Opus 1.6.1 source tarball (optional)
 #
 # Debug builds use cargo's dev profile at opt-level 2 (fast enough for live
 # video and QUIC); Release uses the workspace release profile (LTO).
@@ -35,6 +36,7 @@ fi
 # A toolchain's own cargo (`rustup which cargo`) finds rustc beside it.
 cargo_bin=$(cd "$(dirname "$cargo")" && pwd)
 target_dir=${FR_CARGO_TARGET_DIR:-$repo/target/ios-app}
+case "$target_dir" in /*) ;; *) target_dir="$repo/$target_dir" ;; esac
 platform=${PLATFORM_NAME:?PLATFORM_NAME must be set}
 archs=${ARCHS:-arm64}
 configuration=${CONFIGURATION:-Debug}
@@ -63,6 +65,13 @@ for arch in $archs; do
         *) echo "error: build-rust.sh: unsupported architecture '$arch' for $platform" >&2; exit 1 ;;
     esac
     echo "build-rust.sh: fr-mobile-ffi for $triple ($profile_dir)"
+    # Each target links its own verified Opus archive, cached by SDK/compiler.
+    opus_library=$(env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+        TMPDIR="${TMPDIR:-/tmp}" \
+        DEVELOPER_DIR="${DEVELOPER_DIR:-$(xcode-select -p)}" \
+        FR_CARGO_JOBS="${FR_CARGO_JOBS:-2}" \
+        FR_IOS_OPUS_SOURCE="${FR_IOS_OPUS_SOURCE:-}" \
+        sh "$script_dir/build-opus.sh" "$triple" "$target_dir/opus-sdk")
     # A clean environment: Xcode's SDKROOT and compiler settings are for the
     # app, not for cargo's host build scripts. xcrun (via DEVELOPER_DIR)
     # selects each SDK explicitly.
@@ -81,6 +90,7 @@ for arch in $archs; do
         CARGO_BUILD_JOBS="${FR_CARGO_JOBS:-2}" \
         CARGO_PROFILE_DEV_OPT_LEVEL=2 \
         CARGO_PROFILE_DEV_DEBUG=line-tables-only \
+        FR_NATIVE_OPUS_LIBRARY_DIR="$opus_library" \
         "$cargo" ${FR_CARGO_CONFIG:+--config} ${FR_CARGO_CONFIG:+"$FR_CARGO_CONFIG"} \
             build --locked -p fr-mobile-ffi --lib --features session \
             --target "$triple" $profile_args)
